@@ -1,0 +1,12 @@
+{
+  "name": "hourpay",
+  "private": true,
+  "workspaces": ["apps/*"],
+  "scripts": {
+    "dev:api": "npm run dev -w @hourpay/api",
+    "dev:web": "npm run dev -w @hourpay/web",
+    "test": "npm test -w @hourpay/api",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "build": "npm run build --workspaces --if-present"
+  }
+}

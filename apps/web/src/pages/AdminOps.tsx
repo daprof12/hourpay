@@ -1,0 +1,860 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { Link, useParams, useSearchParams } from "react-router-dom";
+import { Avatar } from "../Avatar";
+import { BackButton } from "../Back";
+import { api, ApiError, naira, when } from "../api";
+import { useApp } from "../App";
+import { useAdminCounts } from "../AdminShell";
+import { fmtPhone } from "./Login";
+import { StarRow } from "../Stars";
+import { SkillPicker, refreshCategories, useCategories } from "../Skills";
+
+const errOf = (e: unknown, d: string) => (e as ApiError).problem?.title ?? d;
+const date = (iso: string) => new Date(iso).toLocaleDateString("en-NG", { day: "numeric", month: "short", year: "numeric" });
+const hrs = (m: number) => `${(m / 60).toFixed(2).replace(/\.00$/, "")} h`;
+
+export function AdminPage({ title, sub, actions, back, children }: { title: string; sub?: string; actions?: ReactNode; back?: { to: string; label: string }; children: ReactNode }) {
+  return (
+    <section className="stack admin-page">
+      {back && <BackButton to={back.to} label={back.label} />}
+      <div className="page-head"><div><h1>{title}</h1>{sub && <p className="muted small">{sub}</p>}</div>{actions}</div>
+      {children}
+    </section>
+  );
+}
+
+export function UserLink({ id, name, phone }: { id?: string | null; name?: string | null; phone?: string | null }) {
+  const label = name ?? (phone ? fmtPhone(phone) : "Unknown");
+  return id ? <Link to={`/admin/users/${id}`} className="strong">{label}</Link> : <b>{label}</b>;
+}
+
+/**
+ * Confirmation sheet for any admin action that needs a written reason (kept in the audit log).
+ * `extra` renders above the reason box (e.g. a minutes field).
+ */
+export function ReasonSheet({ title, body, cta, danger, placeholder, extra, minLen = 10, onClose, onConfirm }: {
+  title: string; body?: ReactNode; cta: string; danger?: boolean; placeholder?: string; extra?: ReactNode; minLen?: number;
+  onClose: () => void; onConfirm: (reason: string) => Promise<void>;
+}) {
+  const [reason, setReason] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function go() {
+    setBusy(true);
+    setErr("");
+    try {
+      await onConfirm(reason.trim());
+      onClose();
+    } catch (e) { setErr(errOf(e, "Couldn't save")); } finally { setBusy(false); }
+  }
+  return (
+    <div className="scrim" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="sheet stack" role="dialog" aria-label={title}>
+        <div className="handle" />
+        <h2>{title}</h2>
+        {body}
+        {extra}
+        <label className="field"><span>Reason (kept in the audit log)</span>
+          <textarea className="input" rows={3} value={reason} onChange={(e) => setReason(e.target.value)} placeholder={placeholder} autoFocus />
+        </label>
+        {err && <p className="err" role="alert">{err}</p>}
+        <div className="row">
+          <button className="btn ghost" onClick={onClose}>Cancel</button>
+          <button className={`btn grow ${danger ? "danger" : "primary"}`} disabled={busy || reason.trim().length < minLen} onClick={go}>{busy ? "Saving…" : cta}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ Users
+interface UserRow { id: string; name: string | null; phone: string; role: string; kycLevel: number; status: string; handle: string | null; createdAt: string; skills: number; jobsPosted: number; shiftsPaid: number; availableKobo: number }
+
+export function AdminUsers() {
+  const [params, setParams] = useSearchParams();
+  const q = params.get("q") ?? "";
+  const status = params.get("status") ?? "";
+  const [term, setTerm] = useState(q);
+  const [list, setList] = useState<UserRow[] | null>(null);
+  useEffect(() => {
+    const t = setTimeout(() => setParams((p) => { const n = new URLSearchParams(p); term ? n.set("q", term) : n.delete("q"); return n; }, { replace: true }), 300);
+    return () => clearTimeout(t);
+  }, [term]);
+  useEffect(() => {
+    const s = new URLSearchParams(Object.entries({ q, status }).filter(([, v]) => v));
+    api<UserRow[]>("GET", `/v1/admin/users?${s}`).then(setList);
+  }, [q, status]);
+
+  return (
+    <AdminPage title="Users" sub="Everyone on Hourpay: workers, hirers and staff.">
+      <div className="row wrap">
+        <input className="input grow" type="search" placeholder="Search by name, phone or profile link" value={term} onChange={(e) => setTerm(e.target.value)} aria-label="Search users" />
+        <div className="seg nocap" role="group" aria-label="Status">
+          {[["", "All"], ["active", "Active"], ["suspended", "Suspended"]].map(([v, l]) => (
+            <button key={v} aria-pressed={status === v} onClick={() => setParams((p) => { const n = new URLSearchParams(p); v ? n.set("status", v) : n.delete("status"); return n; })}>{l}</button>
+          ))}
+        </div>
+      </div>
+      {list === null ? <p className="muted">Loading…</p> : list.length === 0 ? <p className="muted">No users match.</p> : (
+        <div className="table-wrap card flush">
+          <table className="admin-table">
+            <thead><tr><th>User</th><th>ID</th><th className="num">Skills</th><th className="num">Jobs posted</th><th className="num">Shifts paid</th><th className="num">Wallet</th><th>Joined</th></tr></thead>
+            <tbody>
+              {list.map((u) => (
+                <tr key={u.id} className={u.status === "suspended" ? "retired" : ""}>
+                  <td>
+                    <UserLink id={u.id} name={u.name ?? "(no name yet)"} />
+                    {u.role === "admin" && <span className="admin-tag sm">Staff</span>}
+                    {u.status === "suspended" && <span className="stamp danger sm-stamp">Suspended</span>}
+                    <div className="small muted mono">{fmtPhone(u.phone)}</div>
+                  </td>
+                  <td>{u.kycLevel >= 1 ? <span className="stamp verified sm-stamp">Verified</span> : <span className="small muted">Phone only</span>}</td>
+                  <td className="num mono">{u.skills}</td>
+                  <td className="num mono">{u.jobsPosted}</td>
+                  <td className="num mono">{u.shiftsPaid}</td>
+                  <td className="num mono">{naira(u.availableKobo)}</td>
+                  <td className="small muted">{date(u.createdAt)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </AdminPage>
+  );
+}
+
+const SHIFT_LABEL: Record<string, string> = {
+  scheduled: "Scheduled", arrived: "At the door", in_progress: "On shift", awaiting_approval: "Awaiting approval", disputed: "Disputed",
+  approved: "Paid", left_safely: "Left safely", handshake_failed: "Not admitted", voided: "Not paid",
+};
+const SAFETY_LABEL: Record<string, string> = {
+  sos: "SOS pressed", whatsapp_sos: "Safety words on WhatsApp", leave_safely: "Left safely", handshake_mismatch: "Wrong person at the door", handshake_timeout: "Door Handshake timed out",
+  checkin_missed: "No answer to \"Are you safe?\"", checkin_answered: "Answered the safety check",
+};
+
+export function AdminUserDetail() {
+  const { id } = useParams();
+  const { me, toast } = useApp();
+  const { refresh } = useAdminCounts();
+  const [u, setU] = useState<any>(null);
+  const [err, setErr] = useState("");
+  const [sheet, setSheet] = useState<null | "suspend" | "reinstate" | "make-admin" | "remove-admin" | "remove-photo">(null);
+  const [reviews, setReviews] = useState<any[]>([]);
+  const [moderate, setModerate] = useState<any>(null);
+  const load = () => {
+    api("GET", `/v1/admin/users/${id}`).then(setU).catch((e) => setErr(errOf(e, "Not found")));
+    api("GET", `/v1/admin/users/${id}/reviews`).then(setReviews).catch(() => {});
+  };
+  useEffect(() => { load(); }, [id]);
+  if (err) return <AdminPage title="User"><p className="err">{err}</p></AdminPage>;
+  if (!u) return <p className="muted">Loading…</p>;
+  const self = me?.id === u.id;
+
+  return (
+    <AdminPage
+      back={{ to: "/admin/users", label: "Users" }}
+      title={u.name ?? "(no name yet)"}
+      sub={`${fmtPhone(u.phone)} · joined ${date(u.createdAt)}`}
+    >
+      <div className="row wrap admin-user-head">
+        <Avatar name={u.name} url={u.avatarUrl} size="lg" />
+        {u.status === "suspended" ? <span className="stamp danger">Suspended</span> : <span className="stamp approved">Active</span>}
+        {u.kycLevel >= 1 ? <span className="stamp verified">{u.kycLevel >= 3 ? "Verified+" : `Level ${u.kycLevel}`}{u.ninLast4 ? ` · NIN ••${u.ninLast4}` : ""}</span> : <span className="stamp pending">Phone only</span>}
+        {u.role === "admin" && <span className="stamp">Staff{u.protectedAdmin ? " · founding" : ""}</span>}
+        {u.handle && u.profilePublic && <a className="small" href={`/p/${u.handle}`} target="_blank" rel="noopener noreferrer">Public profile ↗</a>}
+      </div>
+      {u.status === "suspended" && <p className="banner danger small">Suspended {u.suspendedAt && when(u.suspendedAt)}: {u.suspendedReason}</p>}
+
+      <div className="admin-cols">
+        <div className="stack">
+          <div className="card stack">
+            <h2>Account</h2>
+            <dl className="kv">
+              <dt>Wallet</dt><dd className="mono">{naira(u.availableKobo)}</dd>
+              <dt>Owes Hourpay</dt><dd>{u.commission.owedKobo > 0
+                ? <><b className={`mono ${u.commission.blocked ? "danger-text" : ""}`}>{naira(u.commission.owedKobo)}</b>{u.commission.dueBy && <span className="small muted"> · due {date(u.commission.dueBy)}</span>}{u.commission.blocked && <span className="small danger-text"> · {u.commission.reason === "overdue" ? "overdue, " : "over the limit, "}can't take cash/transfer jobs</span>}</>
+                : <span className="muted">Nothing</span>}{" "}<span className="small muted">· {u.commission.acceptsCash ? "takes" : "doesn't take"} cash/transfer jobs</span></dd>
+              {u.cashRecord.of > 0 && <><dt>Pays workers</dt><dd>On time {u.cashRecord.paid} of {u.cashRecord.of} cash/transfer days{u.cashRecord.unpaid > 0 && <span className="danger-text"> · {u.cashRecord.unpaid} confirmed unpaid{u.cashRecord.blocked ? ", wallet-only now" : ""}</span>}</dd></>}
+              <dt>Skills</dt><dd>{u.skills.length ? u.skills.map((s: any) => <span key={s.category} className="chip">{s.name} · {naira(s.rateKobo, { perHour: true })}{s.vettedUntil ? " · Vetted" : ""}</span>) : <span className="muted">None</span>}</dd>
+              <dt>Businesses</dt><dd>{u.businesses.length ? u.businesses.map((b: any) => <Link key={b.id} to="/admin/businesses" className="chip">{b.name} · {b.status}</Link>) : <span className="muted">None</span>}</dd>
+            </dl>
+            {!self && (
+              <div className="row wrap">
+                {u.status === "suspended"
+                  ? <button className="btn primary sm" onClick={() => setSheet("reinstate")}>Reinstate account</button>
+                  : !u.protectedAdmin && <button className="btn danger sm" onClick={() => setSheet("suspend")}>Suspend account</button>}
+                {u.role === "admin"
+                  ? !u.protectedAdmin && <button className="btn ghost sm" onClick={() => setSheet("remove-admin")}>Remove staff access</button>
+                  : u.kycLevel >= 1 && u.status === "active" && <button className="btn ghost sm" onClick={() => setSheet("make-admin")}>Make staff (admin)</button>}
+                {u.avatarUrl && <button className="btn ghost sm" onClick={() => setSheet("remove-photo")}>Remove photo</button>}
+              </div>
+            )}
+            {self && <p className="muted small">This is you. Another admin has to change your account.</p>}
+          </div>
+
+          <div className="card stack">
+            <h2>Work as a worker <span className="muted small">(last 20 shifts)</span></h2>
+            {u.shifts.length === 0 ? <p className="muted small">No shifts.</p> : (
+              <ul className="ledger">
+                {u.shifts.map((s: any) => (
+                  <li key={s.id}><div><b>{s.title}</b><span className="small muted">Day {s.day} · {when(s.scheduledStart)}{s.minutes != null ? ` · ${hrs(s.minutes)}` : ""}</span></div>
+                    {s.status === "disputed" ? <Link to="/admin/disputes" className="stamp danger">Disputed</Link> : <span className="small">{SHIFT_LABEL[s.status] ?? s.status}</span>}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          <div className="card stack">
+            <h2>Jobs posted <span className="muted small">(last 20)</span></h2>
+            {u.jobs.length === 0 ? <p className="muted small">None.</p> : (
+              <ul className="ledger">
+                {u.jobs.map((j: any) => <li key={j.id}><div><b>{j.title}</b><span className="small muted">{j.area} · {naira(j.rateKobo, { perHour: true })} · {j.filled}/{j.headcount} filled · {date(j.createdAt)}</span></div><span className="small">{j.status}</span></li>)}
+              </ul>
+            )}
+          </div>
+        </div>
+
+        <div className="stack">
+          <div className="card stack">
+            <h2>Safety & support</h2>
+            {u.safety.length + u.tickets.length === 0 && <p className="muted small">Nothing recorded.</p>}
+            <ul className="ledger">
+              {u.safety.map((s: any) => <li key={s.id}><div><b>{SAFETY_LABEL[s.kind] ?? s.kind}</b><span className="small muted">{when(s.createdAt)}{s.note ? ` · ${s.note}` : ""}</span></div><Link to="/admin/safety" className="small">{s.status}</Link></li>)}
+              {u.tickets.map((t: any) => <li key={t.id}><div><b className="mono">{t.ref}</b><span className="small muted">WhatsApp ticket · {when(t.updated_at)}</span></div><Link to={`/admin/support?ticket=${t.id}`} className="small">{t.status}</Link></li>)}
+            </ul>
+          </div>
+          <div className="card stack">
+            <h2>Payouts</h2>
+            {u.withdrawals.length === 0 ? <p className="muted small">No withdrawals.</p> : (
+              <ul className="ledger">{u.withdrawals.map((w: any) => <li key={w.id}><div><b className="mono">{naira(w.amountKobo)}</b><span className="small muted">{w.bank} · {when(w.createdAt)}</span></div><span className="small">{w.status}</span></li>)}</ul>
+            )}
+          </div>
+          <div className="card stack">
+            <h2>Ratings & reviews</h2>
+            {reviews.length === 0 ? <p className="muted small">None yet.</p> : (
+              <ul className="ledger">
+                {reviews.map((r) => (
+                  <li key={r.id} className={r.hidden ? "retired" : ""}>
+                    <div>
+                      <span className="small"><StarRow rating={r.rating} /> {r.received ? <>from <UserLink {...r.reviewer} /></> : "given"} · {r.direction === "hirer_to_worker" ? "as worker" : "as hirer"}{r.received ? "" : " (by this user)"}</span>
+                      {r.comment && <span className="small">"{r.comment}"</span>}
+                      <span className="small muted">{r.job} · {date(r.createdAt)}{r.hidden ? ` · hidden: ${r.hiddenReason}` : ""}</span>
+                    </div>
+                    <button className="linklike small" onClick={() => setModerate(r)}>{r.hidden ? "Restore" : "Hide"}</button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          <div className="card stack">
+            <h2>History</h2>
+            {u.history.length === 0 ? <p className="muted small">No recorded actions.</p> : (
+              <ul className="ledger">{u.history.map((h: any) => <li key={h.id}><div><b className="mono small">{h.action}</b><span className="small muted">{h.actor ?? "System"} · {when(h.at)}{h.detail?.reason ? ` · "${h.detail.reason}"` : ""}</span></div></li>)}</ul>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {moderate && (
+        <ReasonSheet title={moderate.hidden ? "Restore this review?" : "Hide this review?"} danger={!moderate.hidden} cta={moderate.hidden ? "Restore" : "Hide review"}
+          placeholder={moderate.hidden ? "e.g. Appeal reviewed; the review is fair" : "e.g. Insulting language / about something other than the work"}
+          body={<p className="small">{moderate.hidden ? "It will count towards the rating and show on the profile again." : "It stops counting towards the rating and disappears from the public profile. It's kept for the record. Only hide reviews that are abusive, false or not about the work, never because they're negative."}</p>}
+          onClose={() => setModerate(null)}
+          onConfirm={async (reason) => { await api("POST", `/v1/admin/reviews/${moderate.id}`, { hidden: !moderate.hidden, reason }); toast(moderate.hidden ? "Review restored" : "Review hidden"); load(); }} />
+      )}
+      {sheet === "suspend" && (
+        <ReasonSheet title={`Suspend ${u.name ?? "this user"}?`} danger cta="Suspend now" placeholder="e.g. Fake NIN reported by two hirers; confirmed with NIMC"
+          body={<p className="small">They're signed out at once and can't log in. Their live jobs are hidden from workers. They get an SMS with the support WhatsApp number so they can appeal.</p>}
+          onClose={() => setSheet(null)}
+          onConfirm={async (reason) => { await api("POST", `/v1/admin/users/${u.id}/status`, { action: "suspend", reason }); toast("Account suspended"); load(); refresh(); }} />
+      )}
+      {sheet === "reinstate" && (
+        <ReasonSheet title={`Reinstate ${u.name ?? "this user"}?`} cta="Reinstate" placeholder="e.g. Appeal reviewed; ID re-checked and genuine"
+          onClose={() => setSheet(null)}
+          onConfirm={async (reason) => { await api("POST", `/v1/admin/users/${u.id}/status`, { action: "reinstate", reason }); toast("Account active again"); load(); refresh(); }} />
+      )}
+      {sheet === "make-admin" && (
+        <ReasonSheet title="Give staff access?" cta="Make admin" placeholder="e.g. New support agent, Lagos office"
+          body={<p className="small">They'll be able to see personal data, move money through dispute decisions and suspend accounts. Only do this for Hourpay employees.</p>}
+          onClose={() => setSheet(null)}
+          onConfirm={async (reason) => { await api("POST", `/v1/admin/users/${u.id}/role`, { role: "admin", reason }); toast("Staff access given"); load(); }} />
+      )}
+      {sheet === "remove-photo" && (
+        <ReasonSheet title="Remove this profile photo?" danger cta="Remove photo" placeholder="e.g. Not a photo of the person; shows a phone number"
+          body={<div className="row"><Avatar name={u.name} url={u.avatarUrl} size="xl" /><p className="small">For photos that are offensive, aren't of the person, or show contact details. They get an SMS and can add another.</p></div>}
+          onClose={() => setSheet(null)}
+          onConfirm={async (reason) => { await api("POST", `/v1/admin/users/${u.id}/avatar/remove`, { reason }); toast("Photo removed"); load(); }} />
+      )}
+      {sheet === "remove-admin" && (
+        <ReasonSheet title="Remove staff access?" danger cta="Remove access" placeholder="e.g. Left the company"
+          onClose={() => setSheet(null)}
+          onConfirm={async (reason) => { await api("POST", `/v1/admin/users/${u.id}/role`, { role: "user", reason }); toast("Staff access removed"); load(); }} />
+      )}
+    </AdminPage>
+  );
+}
+
+// ------------------------------------------------------------------ Jobs
+const JOB_STATUS: [string, string][] = [["live", "Live"], ["draft", "Not funded"], ["filled", "Filled"], ["completed", "Completed"], ["cancelled", "Removed / cancelled"], ["", "All"]];
+
+export function AdminJobs() {
+  const { toast } = useApp();
+  const [status, setStatus] = useState("live");
+  const [q, setQ] = useState("");
+  const [list, setList] = useState<any[] | null>(null);
+  const [remove, setRemove] = useState<any>(null);
+  const load = () => {
+    const s = new URLSearchParams(Object.entries({ status, q: q.trim().length >= 2 ? q.trim() : "" }).filter(([, v]) => v));
+    api("GET", `/v1/admin/jobs?${s}`).then(setList);
+  };
+  useEffect(() => { const t = setTimeout(load, 250); return () => clearTimeout(t); }, [status, q]);
+
+  return (
+    <AdminPage title="Jobs" sub="Every posted job. Take down anything unsafe, fake or against the rules.">
+      <div className="row wrap">
+        <input className="input grow" type="search" placeholder="Search title, hirer or area" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search jobs" />
+        <select className="input auto" value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Status">
+          {JOB_STATUS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+        </select>
+      </div>
+      {list === null ? <p className="muted">Loading…</p> : list.length === 0 ? <p className="muted">No jobs.</p> : (
+        <div className="stack">
+          {list.map((j) => (
+            <div key={j.id} className="card stack">
+              <div className="row-between">
+                <div><b>{j.title}</b><div className="small muted">{j.categoryName}{j.custom ? " (custom)" : ""} · {j.place} · {naira(j.rateKobo, { perHour: true })} × {j.hoursPerDay} h × {j.days} day{j.days > 1 ? "s" : ""}</div></div>
+                <span className={`stamp ${j.status === "live" ? "approved" : j.status === "cancelled" ? "danger" : "pending"}`}>{j.status}</span>
+              </div>
+              <div className="small">
+                Hirer <UserLink id={j.hirer.id} name={j.hirer.name} phone={j.hirer.phone} /> {j.hirer.status === "suspended" && <span className="danger-text">(suspended)</span>}
+                {" · "}{j.filled}/{j.headcount} filled · {j.pendingOffers} offer{j.pendingOffers === 1 ? "" : "s"} waiting {j.directHire ? <> · <span className="stamp vetted">Direct hire</span></> : null} · {j.paymentMethod && j.paymentMethod !== "wallet" ? <span className="stamp cash">{j.paymentMethod === "cash" ? "Cash" : "Transfer"} · no escrow</span> : <>escrow <span className="mono">{naira(j.escrowKobo)}</span></>} · posted {date(j.createdAt)}
+              </div>
+              {j.removedReason && <p className="small muted">Removed: {j.removedReason}</p>}
+              {["live", "draft"].includes(j.status) && <div><button className="btn ghost sm danger-text" onClick={() => setRemove(j)}>Take down</button></div>}
+            </div>
+          ))}
+        </div>
+      )}
+      {remove && (
+        <ReasonSheet title={`Take down "${remove.title}"?`} danger cta="Take down and refund" placeholder="e.g. Asks workers to pay a registration fee (scam)"
+          body={<p className="small">The job disappears from the feed and waiting offers expire. {remove.escrowKobo > 0 ? <><b className="mono">{naira(remove.escrowKobo)}</b> of unfilled escrow goes back to the hirer's wallet. </> : ""}Workers already confirmed keep their shifts: handle those in Disputes. The hirer gets an SMS.</p>}
+          onClose={() => setRemove(null)}
+          onConfirm={async (reason) => { const r = await api<{ refundedKobo: number }>("POST", `/v1/admin/jobs/${remove.id}/remove`, { reason }); toast(`Job removed${r.refundedKobo ? `, ${naira(r.refundedKobo)} refunded` : ""}`); load(); }} />
+      )}
+    </AdminPage>
+  );
+}
+
+// ------------------------------------------------------------------ Disputes
+/**
+ * Skills hirers asked for that aren't on the list, grouped by wording. Staff map them to a listed skill (so workers with
+ * that skill see the jobs) or add the skill to the list first. Repeated requests are the signal to add it.
+ */
+export function AdminCustomRequests() {
+  const { toast } = useApp();
+  const { refresh } = useAdminCounts();
+  const cats = useCategories();
+  const [list, setList] = useState<any[] | null>(null);
+  const [groups, setGroups] = useState<string[]>([]);
+  const [target, setTarget] = useState<Record<string, string>>({});
+  const [add, setAdd] = useState<null | { skill: string; name: string; group: string; floor: string }>(null);
+  const [err, setErr] = useState("");
+  const load = () => api<any[]>("GET", "/v1/admin/custom-requests").then(setList);
+  useEffect(() => { load(); api<{ groups: string[] }>("GET", "/v1/admin/categories").then((r) => setGroups(r.groups)); }, []);
+
+  async function map(skill: string, category: string) {
+    const r = await api<{ moved: number; name: string }>("POST", "/v1/admin/custom-requests/map", { skill, category });
+    toast(`${r.moved} job${r.moved === 1 ? "" : "s"} moved to ${r.name}`);
+    load(); refresh();
+  }
+  async function create() {
+    setErr("");
+    try {
+      const c = await api<{ slug: string }>("POST", "/v1/admin/categories", {
+        name: add!.name.trim(), group: add!.group, rateFloorKobo: Math.round(Number(add!.floor) * 100), highSafety: false,
+        assessmentMode: "physical", assessmentFeeKobo: 5000_00, passMark: 70, active: true,
+      });
+      refreshCategories();
+      await map(add!.skill, c.slug);
+      setAdd(null);
+    } catch (e) { setErr(errOf(e, "Couldn't add the skill")); }
+  }
+
+  return (
+    <AdminPage title="Custom requests" sub="Skills hirers asked for that aren't on the list. They go to every nearby worker. When a skill keeps coming up, add it so workers can list it, get matched and get vetted.">
+      {list === null ? <p className="muted">Loading…</p> : list.length === 0 ? <p className="muted">No custom requests waiting.</p> : (
+        <div className="stack">
+          {list.map((r) => (
+            <div key={r.key} className="card stack">
+              <div className="row-between">
+                <div><b>{r.skill}</b><div className="small muted">{r.places.join(", ") || "–"} · last asked {date(r.latest)}</div></div>
+                <span className="stamp pending">{r.jobs} job{r.jobs === 1 ? "" : "s"}</span>
+              </div>
+              <div className="small">{r.live} live · {r.hirers} hirer{r.hirers === 1 ? "" : "s"} · {r.offers} offer{r.offers === 1 ? "" : "s"} from workers · avg <span className="mono">{naira(r.avgRateKobo)}</span>/h, top <span className="mono">{naira(r.topRateKobo)}</span>/h</div>
+              <div className="row wrap">
+                <div className="grow"><SkillPicker options={cats.map((c) => ({ slug: c.slug, name: c.name, group: c.group }))} value={target[r.key] ?? ""} onChange={(s) => setTarget((t) => ({ ...t, [r.key]: s }))} allLabel="Map to a listed skill…" /></div>
+                <button className="btn secondary sm" disabled={!target[r.key]} onClick={() => map(r.skill, target[r.key]).catch((e) => toast(errOf(e, "Couldn't move")))}>Move jobs</button>
+                <button className="btn primary sm" onClick={() => { setErr(""); setAdd({ skill: r.skill, name: r.skill, group: groups.includes("Construction & trades") ? "Construction & trades" : groups[0] ?? "Other", floor: "1000" }); }}>Add as new skill</button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      {add && (
+        <div className="scrim" onClick={(e) => e.target === e.currentTarget && setAdd(null)}>
+          <div className="sheet stack" role="dialog" aria-label="Add skill"><div className="handle" />
+            <h2>Add "{add.skill}" to the skills list</h2>
+            <label className="field"><span>Skill name</span><input className="input" value={add.name} maxLength={60} onChange={(e) => setAdd({ ...add, name: e.target.value })} /></label>
+            <label className="field"><span>Group</span>
+              <select className="input" value={add.group} onChange={(e) => setAdd({ ...add, group: e.target.value })}>{groups.map((g) => <option key={g}>{g}</option>)}</select>
+            </label>
+            <label className="field"><span>Minimum hourly rate (₦)</span><input className="input mono" inputMode="numeric" value={add.floor} onChange={(e) => setAdd({ ...add, floor: e.target.value.replace(/[^\d]/g, "") })} /></label>
+            <p className="muted small">Its {list?.find((r) => r.skill === add.skill)?.jobs ?? ""} waiting job(s) move to the new skill. Workers can then add it to their profile. Set its skills test, fee and safety flag on the Skills page.</p>
+            {err && <p className="err" role="alert">{err}</p>}
+            <div className="row"><button className="btn ghost" onClick={() => setAdd(null)}>Cancel</button><button className="btn primary grow" disabled={add.name.trim().length < 2 || Number(add.floor) < 100} onClick={create}>Add skill and move jobs</button></div>
+          </div>
+        </div>
+      )}
+    </AdminPage>
+  );
+}
+
+const OUTCOME: Record<string, string> = { pay_full: "Paid in full", pay_partial: "Part-paid", refund: "Refunded to hirer", cash_paid: "Worker was paid", cash_unpaid: "Hirer didn't pay" };
+type Outcome = "pay_full" | "pay_partial" | "refund" | "cash_paid" | "cash_unpaid";
+
+export function AdminDisputes() {
+  const { toast } = useApp();
+  const { refresh } = useAdminCounts();
+  const [tab, setTab] = useState<"open" | "decided">("open");
+  const [list, setList] = useState<any[] | null>(null);
+  const [decide, setDecide] = useState<{ d: any; outcome: Outcome } | null>(null);
+  const [minutes, setMinutes] = useState("");
+  const load = () => api("GET", `/v1/admin/disputes?status=${tab}`).then(setList);
+  useEffect(() => { setList(null); load(); }, [tab]);
+
+  const open = (d: any, outcome: Outcome) => { setMinutes(String(Math.round(d.billableMinutes / 2 / 15) * 15 || 60)); setDecide({ d, outcome }); };
+  const partialKobo = (d: any, m: number) => Math.round((d.rateKobo * m) / 60 * 0.95);
+
+  return (
+    <AdminPage title="Disputes" sub="Shifts where the worker or hirer disagreed. Payment is frozen until you decide. Promise: a call to both sides within 4 hours.">
+      <div className="seg nocap" role="group" aria-label="Show">
+        <button aria-pressed={tab === "open"} onClick={() => setTab("open")}>Waiting for a decision</button>
+        <button aria-pressed={tab === "decided"} onClick={() => setTab("decided")}>Decided</button>
+      </div>
+      {list === null ? <p className="muted">Loading…</p> : list.length === 0 ? <div className="empty"><h3>{tab === "open" ? "No open disputes" : "No decisions yet"}</h3></div> : list.map((d) => (
+        <div key={d.shiftId} className="card stack">
+          <div className="row-between">
+            <div><b>{d.title}</b> <span className="muted small">· day {d.day} · {d.area}</span></div>
+            {d.decision ? <span className="stamp approved">{OUTCOME[d.decision.outcome]}</span> : <span className="stamp danger">On hold</span>}
+          </div>
+          <div className="grid2 small">
+            <div><span className="lbl">Worker</span><UserLink {...d.worker} /> <a className="mono muted" href={`tel:${d.worker.phone}`}>{fmtPhone(d.worker.phone)}</a></div>
+            <div><span className="lbl">Hirer</span><UserLink {...d.hirer} /> <a className="mono muted" href={`tel:${d.hirer.phone}`}>{fmtPhone(d.hirer.phone)}</a></div>
+          </div>
+          {d.reason && <p className="quote small">"{d.reason}" <span className="muted">· raised by the {d.raisedBy ?? "user"}{d.raisedAt ? `, ${when(d.raisedAt)}` : ""}</span></p>}
+          <dl className="kv">
+            <dt>Clocked</dt><dd>{d.clockInAt ? when(d.clockInAt) : "–"} → {d.clockOutAt ? when(d.clockOutAt) : "–"} ({d.clockInProof === "qr" ? "hirer's QR" : "face check"})</dd>
+            <dt>Billable</dt><dd className="mono">{hrs(d.billableMinutes)} of {hrs(d.maxMinutes)} agreed · {naira(d.rateKobo, { perHour: true })}</dd>
+            {d.paymentMethod && d.paymentMethod !== "wallet"
+              ? <><dt>Paid by</dt><dd>{d.paymentMethod === "cash" ? "Cash" : "Bank transfer"}, outside Hourpay (no escrow){d.notPaid ? <b className="danger-text"> · worker says they weren't paid</b> : ""}</dd></>
+              : <><dt>At stake</dt><dd className="mono">{naira(d.amounts.workerNet)} to the worker ({naira(d.amounts.releaseTotal)} from escrow)</dd></>}
+            {d.decision && <><dt>Decision</dt><dd>{hrs(d.decision.minutes)} paid · {d.decision.by} · {when(d.decision.at)}<br /><span className="muted">"{d.decision.note}"</span></dd></>}
+          </dl>
+          {!d.decision && d.notPaid && (
+            <div className="row wrap">
+              <button className="btn primary sm" onClick={() => open(d, "cash_paid")}>The worker was paid</button>
+              <button className="btn ghost sm danger-text" onClick={() => open(d, "cash_unpaid")}>The hirer didn't pay</button>
+            </div>
+          )}
+          {!d.decision && !d.notPaid && (
+            <div className="row wrap">
+              <button className="btn primary sm" disabled={d.billableMinutes <= 0} onClick={() => open(d, "pay_full")}>Pay in full</button>
+              <button className="btn secondary sm" onClick={() => open(d, "pay_partial")}>Pay part</button>
+              <button className="btn ghost sm danger-text" onClick={() => open(d, "refund")}>Refund hirer</button>
+            </div>
+          )}
+        </div>
+      ))}
+      {decide && (
+        <ReasonSheet
+          title={decide.outcome === "cash_paid" ? "Close the day as paid?" : decide.outcome === "cash_unpaid" ? "Record that the hirer didn't pay?" : decide.outcome === "pay_full" ? "Pay the worker in full?" : decide.outcome === "pay_partial" ? "Pay part of the shift" : "Refund the hirer?"}
+          cta={decide.outcome === "cash_paid" ? "Close as paid" : decide.outcome === "cash_unpaid" ? "Record non-payment" : decide.outcome === "refund" ? "Refund hirer" : "Release payment"} danger={decide.outcome === "refund" || decide.outcome === "cash_unpaid"}
+          placeholder="What both sides said, and why you decided this way"
+          body={<p className="small">{decide.outcome === "cash_paid"
+            ? <>Hourpay's commission is added to what {decide.d.worker.name} owes, as for any paid day.</>
+            : decide.outcome === "cash_unpaid"
+              ? <>The day is voided: {decide.d.worker.name} owes no commission for it. It counts against {decide.d.hirer.name}; after two, they can only pay through the wallet. Help the worker recover the money directly.</>
+            : decide.outcome === "pay_full"
+            ? <>Releases <b className="mono">{naira(decide.d.amounts.workerNet)}</b> to {decide.d.worker.name} for {hrs(decide.d.billableMinutes)}.</>
+            : decide.outcome === "refund"
+              ? <>{decide.d.worker.name} isn't paid for this shift. The money goes back to {decide.d.hirer.name} when the booking ends.</>
+              : <>Pays only the time you set; the rest returns to the hirer when the booking ends.</>} Both sides get an SMS. This can't be undone.</p>}
+          extra={decide.outcome === "pay_partial" ? (
+            <label className="field"><span>Minutes to pay (max {decide.d.maxMinutes})</span>
+              <input className="input mono" inputMode="numeric" value={minutes} onChange={(e) => setMinutes(e.target.value.replace(/\D/g, ""))} />
+              <small className="muted">{hrs(Number(minutes) || 0)} → about <b className="mono">{naira(partialKobo(decide.d, Number(minutes) || 0))}</b> to the worker after the 5% fee.</small>
+            </label>
+          ) : undefined}
+          onClose={() => setDecide(null)}
+          onConfirm={async (note) => {
+            await api("POST", `/v1/admin/disputes/${decide.d.shiftId}/resolve`, { outcome: decide.outcome, note, ...(decide.outcome === "pay_partial" ? { minutes: Number(minutes) } : {}) });
+            toast("Decision saved. Both sides have been told");
+            load();
+            refresh();
+          }} />
+      )}
+    </AdminPage>
+  );
+}
+
+// ------------------------------------------------------------------ Safety
+export function AdminSafety() {
+  const { toast } = useApp();
+  const { refresh } = useAdminCounts();
+  const [status, setStatus] = useState("active");
+  const [list, setList] = useState<any[] | null>(null);
+  const [resolve, setResolve] = useState<any>(null);
+  const load = () => api("GET", `/v1/admin/safety-events?status=${status}`).then(setList);
+  useEffect(() => { load(); const t = setInterval(load, 15_000); return () => clearInterval(t); }, [status]);
+  const ack = async (id: string) => { await api("POST", `/v1/admin/safety-events/${id}`, { status: "acknowledged" }); toast("Marked as being handled"); load(); refresh(); };
+  const urgent = (k: string) => ["sos", "whatsapp_sos", "handshake_mismatch", "checkin_missed"].includes(k);
+
+  return (
+    <AdminPage title="Safety alerts" sub="SOS presses, safety words on WhatsApp, wrong person at the door, and people who left a job early. Call the person first.">
+      <div className="seg nocap" role="group" aria-label="Show">
+        {[["active", "Needs action"], ["acknowledged", "Being handled"], ["resolved", "Resolved"]].map(([v, l]) => <button key={v} aria-pressed={status === v} onClick={() => setStatus(v)}>{l}</button>)}
+      </div>
+      {list === null ? <p className="muted">Loading…</p> : list.length === 0 ? <div className="empty"><h3>All clear</h3><p className="muted small">Nothing here.</p></div> : list.map((e) => (
+        <div key={e.id} className={`card stack ${urgent(e.kind) && e.status === "open" ? "alert-card" : ""}`}>
+          <div className="row-between">
+            <div><b>{SAFETY_LABEL[e.kind] ?? e.kind}</b><div className="small muted">{when(e.createdAt)}</div></div>
+            <span className={`stamp ${e.status === "resolved" ? "approved" : e.status === "open" ? "danger" : "pending"}`}>{e.status === "open" ? "New" : e.status}</span>
+          </div>
+          {e.user && <p className="small">From <UserLink {...e.user} /> · <a className="mono" href={`tel:${e.user.phone}`}>Call {fmtPhone(e.user.phone)}</a></p>}
+          {e.job && <p className="small">At "{e.job.title}", {e.job.area}. Other party: {e.job.otherParty ?? "–"} {e.job.otherPhone && <a className="mono" href={`tel:${e.job.otherPhone}`}>{fmtPhone(e.job.otherPhone)}</a>}</p>}
+          <div className="row wrap small">
+            {e.lat != null && <a href={`https://maps.google.com/?q=${e.lat},${e.lng}`} target="_blank" rel="noopener noreferrer">Where it was pressed ↗</a>}
+            {e.lastSeen && <a href={`https://maps.google.com/?q=${e.lastSeen.lat},${e.lastSeen.lng}`} target="_blank" rel="noopener noreferrer">Last phone location{e.lastSeen.at ? ` (${when(e.lastSeen.at)})` : ""} ↗</a>}
+            {e.lastSeen && ["in_progress", "arrived"].includes(e.lastSeen.shiftStatus) && <span className="stamp pending">Shift still running · updates every minute</span>}
+          </div>
+          {e.note && <p className="quote small">"{e.note}"</p>}
+          {e.handledBy && <p className="small muted">{e.status === "resolved" ? "Resolved" : "Picked up"} by {e.handledBy} · {when(e.handledAt)}{e.resolution ? ` · ${e.resolution}` : ""}</p>}
+          {e.status !== "resolved" && (
+            <div className="row wrap">
+              {e.status === "open" && <button className="btn primary sm" onClick={() => ack(e.id)}>I'm handling this</button>}
+              <button className="btn secondary sm" onClick={() => setResolve(e)}>Resolve</button>
+              {e.user && <Link className="btn ghost sm" to={`/admin/users/${e.user.id}`}>Open account</Link>}
+            </div>
+          )}
+        </div>
+      ))}
+      {resolve && (
+        <ReasonSheet title="Resolve safety alert" cta="Mark resolved" placeholder="Who you spoke to, what happened and what was done (e.g. police contacted, account suspended)"
+          onClose={() => setResolve(null)}
+          onConfirm={async (note) => { await api("POST", `/v1/admin/safety-events/${resolve.id}`, { status: "resolved", note }); toast("Resolved"); load(); refresh(); }} />
+      )}
+    </AdminPage>
+  );
+}
+
+// ------------------------------------------------------------------ Payouts & ledger
+const ENTRY_LABEL: Record<string, string> = {
+  commission_payment: "Commission paid", direct_settlement: "Cash/transfer day", job_funding: "Job funded", engagement_escrow: "Worker confirmed", shift_release: "Shift paid", escrow_refund: "Escrow refunded", withdrawal: "Withdrawal",
+  payout_settled: "Payout settled", payout_reversed: "Payout failed, returned", funding: "Wallet top-up", assessment_fee: "Assessment fee paid",
+  assessment_refund: "Assessment refunded", assessment_settled: "Assessment settled", training_payment: "Course fee paid", training_payout: "Course paid to provider", training_refund: "Course refunded",
+};
+
+export function AdminPayouts() {
+  const { toast } = useApp();
+  const { refresh } = useAdminCounts();
+  const [status, setStatus] = useState("processing");
+  const [list, setList] = useState<any[] | null>(null);
+  const [fin, setFin] = useState<any>(null);
+  const [act, setAct] = useState<{ w: any; action: "settle" | "fail" } | null>(null);
+  const load = () => {
+    api("GET", `/v1/admin/withdrawals${status ? `?status=${status}` : ""}`).then(setList);
+    api("GET", "/v1/admin/finance").then(setFin);
+  };
+  useEffect(() => { load(); }, [status]);
+  const b = fin?.balances;
+
+  return (
+    <AdminPage title="Payouts & ledger" sub="Withdrawals to banks, money held in escrow, revenue, and the ledger health check.">
+      {fin && (
+        <>
+          {fin.ledgerHealthy
+            ? <p className="banner ok small"><b>Ledger balanced.</b> Every account's balance matches the sum of its entries.</p>
+            : <p className="banner danger small"><b>{fin.mismatches.length} account(s) don't match their entries.</b> Stop payouts and escalate to engineering.</p>}
+          <div className="tile-grid">
+            {[["Users' wallets", b.userWallets], ["Escrow: open jobs", b.jobEscrow], ["Escrow: booked work", b.engagementEscrow], ["Escrow: tests & courses", b.assessmentEscrow + b.trainingEscrow],
+              ["Payouts in transit", b.payoutsInTransit], ["Job fee revenue", b.feeRevenue], ["Assessment revenue", b.assessmentRevenue], ["Training revenue", b.trainingRevenue]].map(([l, v]) => (
+              <div key={l} className="tile card"><span className="mono tile-v sm">{naira(Math.abs(v))}</span><span className="small muted">{l}</span></div>
+            ))}
+          </div>
+        </>
+      )}
+      <div className="card stack">
+        <div className="row-between"><h2>Withdrawals</h2>
+          <select className="input auto" value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Status">
+            <option value="processing">Processing</option><option value="failed">Failed</option><option value="settled">Settled</option><option value="">All</option>
+          </select>
+        </div>
+        {status === "processing" && <p className="muted small">In the sandbox payouts settle at once. In production a payout waits here until the bank confirms it. If one is stuck for over 24 hours, check with the payment provider, then settle it or fail it (failing returns the money to the user's wallet).</p>}
+        {list?.length === 0 && <p className="muted small">None.</p>}
+        <ul className="ledger">
+          {list?.map((w) => (
+            <li key={w.id}>
+              <div>
+                <b className="mono">{naira(w.amountKobo)}</b>
+                <span className="small"><UserLink {...w.user} /> → {w.bankName} {w.accountNo} ({w.accountName})</span>
+                <span className="small muted">{when(w.createdAt)}{w.failureReason ? ` · ${w.failureReason}` : ""}</span>
+              </div>
+              {w.status === "processing" ? (
+                <div className="row">
+                  <button className="btn secondary sm" onClick={() => setAct({ w, action: "settle" })}>Settled</button>
+                  <button className="btn ghost sm danger-text" onClick={() => setAct({ w, action: "fail" })}>Failed</button>
+                </div>
+              ) : <span className={`stamp ${w.status === "settled" ? "approved" : "danger"}`}>{w.status}</span>}
+            </li>
+          ))}
+        </ul>
+      </div>
+      <CommissionDebts />
+      {fin && (
+        <div className="card stack">
+          <h2>Latest money movements</h2>
+          <ul className="ledger">
+            {fin.entries.map((e: any) => <li key={e.id}><div><b>{ENTRY_LABEL[e.kind] ?? e.kind.replace(/_/g, " ")}</b><span className="small muted">{e.memo ? `${e.memo} · ` : ""}{when(e.at)}</span></div><span className="mono">{naira(e.amountKobo)}</span></li>)}
+          </ul>
+        </div>
+      )}
+      {act && (
+        <ReasonSheet title={act.action === "settle" ? "Mark payout as settled?" : "Mark payout as failed?"} danger={act.action === "fail"}
+          cta={act.action === "settle" ? "Mark settled" : "Fail and return money"}
+          placeholder={act.action === "settle" ? "e.g. Provider confirmed session ID 0000…" : "e.g. Bank returned: account dormant"}
+          body={<p className="small">{naira(act.w.amountKobo)} to {act.w.accountName}. {act.action === "fail" ? "The money goes back to their Hourpay wallet and they get an SMS." : ""}</p>}
+          onClose={() => setAct(null)}
+          onConfirm={async (reason) => { await api("POST", `/v1/admin/withdrawals/${act.w.id}`, { action: act.action, reason }); toast(act.action === "settle" ? "Marked settled" : "Payout failed; money returned"); load(); refresh(); }} />
+      )}
+    </AdminPage>
+  );
+}
+
+/** Commission workers owe from cash/transfer jobs. Paid from their next wallet money; past ₦5,000 or 7 days, cash jobs pause. */
+function CommissionDebts() {
+  const [d, setD] = useState<any>(null);
+  useEffect(() => { api("GET", "/v1/admin/commission-debts").then(setD).catch(() => {}); }, []);
+  if (!d) return null;
+  return (
+    <div className="card stack">
+      <div className="row-between"><h2>Commission owed (cash & transfer jobs)</h2><span className="mono strong">{naira(d.totalKobo)}</span></div>
+      <p className="muted small">Taken automatically from the worker's next wallet money. Over {naira(d.limitKobo)} or {d.days} days old, they can't take new cash or transfer jobs.</p>
+      {d.users.length === 0 ? <p className="muted small">Nobody owes anything.</p> : (
+        <ul className="ledger">
+          {d.users.map((u: any) => (
+            <li key={u.id}>
+              <div><UserLink id={u.id} name={u.name} phone={u.phone} /><span className="small muted">since {when(u.since)} · due {when(u.dueBy)}</span></div>
+              <span className="row"><b className="mono">{naira(u.owedKobo)}</b>{u.blocked && <span className="stamp danger">Paused</span>}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ Audit log
+export function AdminAudit() {
+  const [q, setQ] = useState("");
+  const [rows, setRows] = useState<any[] | null>(null);
+  const [more, setMore] = useState(true);
+  const fetchPage = async (before?: number) => {
+    const s = new URLSearchParams(Object.entries({ q: q.trim(), before: before ? String(before) : "" }).filter(([, v]) => v));
+    const r = await api<any[]>("GET", `/v1/admin/audit?${s}`);
+    setMore(r.length === 100);
+    return r;
+  };
+  useEffect(() => { const t = setTimeout(() => fetchPage().then(setRows), 250); return () => clearTimeout(t); }, [q]);
+
+  return (
+    <AdminPage title="Audit log" sub="Every staff action and sensitive user action, newest first. It can't be edited.">
+      <input className="input" type="search" placeholder="Filter by action (e.g. vetting, user.suspend, dispute), target id or person" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Filter audit log" />
+      {rows === null ? <p className="muted">Loading…</p> : rows.length === 0 ? <p className="muted">Nothing matches.</p> : (
+        <div className="table-wrap card flush">
+          <table className="admin-table">
+            <thead><tr><th>When</th><th>Who</th><th>Action</th><th>Target</th><th>Detail</th></tr></thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.id}>
+                  <td className="small nowrap">{when(r.at)}</td>
+                  <td className="small">{r.actorId ? <UserLink id={r.actorId} name={r.actor} /> : "System"}{r.byStaff && <span className="admin-tag sm">Staff</span>}</td>
+                  <td className="mono small">{r.action}</td>
+                  <td className="mono small clip-sm">{r.target}</td>
+                  <td className="small">{r.detail ? (r.detail.reason ?? r.detail.note ?? JSON.stringify(r.detail)) : ""}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {rows && more && rows.length > 0 && <button className="btn ghost" onClick={async () => { const r = await fetchPage(rows[rows.length - 1].id); setRows([...rows, ...r]); }}>Load older</button>}
+    </AdminPage>
+  );
+}
+
+// ------------------------------------------------------------------ Settings
+export function AdminSettings() {
+  const [s, setS] = useState<any>(null);
+  useEffect(() => { api("GET", "/v1/admin/settings").then(setS); }, []);
+  if (!s) return <p className="muted">Loading…</p>;
+  const wa = s.support.whatsappNumber;
+  return (
+    <AdminPage title="Settings" sub="How Hourpay is configured. These values come from the server's environment; engineering changes them in a deploy.">
+      <div className="admin-cols">
+        <div className="stack">
+          <div className="card stack">
+            <h2>Support on WhatsApp</h2>
+            <dl className="kv">
+              <dt>Number</dt><dd><a className="mono strong" href={`https://wa.me/${wa.replace(/\D/g, "")}`} target="_blank" rel="noopener noreferrer">{fmtPhone(wa)}</a> <span className="muted small">({wa})</span></dd>
+              <dt>Inbox</dt><dd>{s.support.whatsappConnected ? <span className="ok-text">Connected to the WhatsApp Cloud API: replies go out from the console</span> : <span className="warn-text">Not connected yet: replies are logged only. Set WHATSAPP_TOKEN and WHATSAPP_PHONE_NUMBER_ID.</span>}</dd>
+            </dl>
+            <p className="muted small">Shown to users under Me → Help, on the login screen, and in every SMS about suspensions, disputes and job removals.</p>
+            <Link className="btn secondary sm" to="/admin/support">Open support inbox</Link>
+          </div>
+          <div className="card stack">
+            <h2>Fees</h2>
+            <dl className="kv">
+              <dt>Hirer fee</dt><dd className="mono">{s.fees.employerPct}% on top of pay</dd>
+              <dt>Worker fee</dt><dd className="mono">{s.fees.workerPct}% of pay</dd>
+              <dt>Training</dt><dd className="mono">{s.fees.trainingCommissionPct}% commission</dd>
+              <dt>Practical test</dt><dd className="mono">{s.fees.centreSharePct}% to the centre, {100 - s.fees.centreSharePct}% Hourpay</dd>
+            </dl>
+          </div>
+          <div className="card stack">
+            <h2>Staff</h2>
+            <ul className="ledger">{s.admins.map((a: any) => <li key={a.id}><div><UserLink id={a.id} name={a.name} phone={a.phone} /><span className="small muted mono">{fmtPhone(a.phone)}</span></div><span className="small muted">{a.founding ? "Founding (ADMIN_PHONES)" : "Added in console"}</span></li>)}</ul>
+            <p className="muted small">To add staff, open their account under Users and choose "Make staff". They must be ID-verified.</p>
+          </div>
+        </div>
+        <div className="stack">
+          <div className="card stack">
+            <h2>Safety & identity</h2>
+            <dl className="kv">
+              <dt>Face check provider</dt><dd className="mono">{s.safety.livenessProvider}</dd>
+              <dt>Match threshold</dt><dd className="mono">{s.safety.matchThreshold}</dd>
+              <dt>Clock-in geofence</dt><dd className="mono">{s.safety.geofenceM} m</dd>
+              <dt>Large Transaction Shield</dt><dd className="mono">{naira(s.safety.defaultShieldKobo)} default, {naira(s.safety.maxShieldKobo)} max</dd>
+            </dl>
+          </div>
+          <div className="card stack">
+            <h2>Vetting</h2>
+            <dl className="kv">
+              <dt>Badge lasts</dt><dd className="mono">{s.vetting.validityMonths} months</dd>
+              <dt>Retake after fail</dt><dd className="mono">{s.vetting.retakeCooldownDays} days</dd>
+              <dt>Online test</dt><dd className="mono">{s.vetting.onlineQuestions} questions, {s.vetting.onlineMinutes} min</dd>
+              <dt>Smallest question bank</dt><dd className="mono">{s.vetting.minBankSize}</dd>
+            </dl>
+          </div>
+          <div className="card stack">
+            <h2>Marketplace</h2>
+            <dl className="kv">
+              <dt>Offers expire after</dt><dd className="mono">{s.marketplace.offerTtlHours} h</dd>
+              <dt>Counter-offer rounds</dt><dd className="mono">{s.marketplace.maxCounterRounds}</dd>
+              <dt>AI job drafts</dt><dd>{s.ai.enabled ? <span className="mono">On · {s.ai.model}</span> : "Off (template fallback)"}</dd>
+            </dl>
+          </div>
+        </div>
+      </div>
+    </AdminPage>
+  );
+}
+
+// ------------------------------------------------------------------ Assessment centres: quality and audits
+interface CentreQ {
+  id: string; name: string; city: string; state: string; status: string; results: number; passes: number; passPct: number | null; assessors: number;
+  auditsPending: number; voided: number; heldKobo: number; laterRating: number | null; laterProblems: number; flags: string[];
+}
+const CENTRE_FLAG: Record<string, string> = {
+  pass_rate_high: "Pass rate far above the network",
+  vetted_workers_disputed: "Workers it vetted have disputes or no-shows",
+  vetted_workers_low_rated: "Workers it vetted are rated low",
+  results_voided: "Has voided results",
+};
+
+/** How each centre's passes hold up, and the audit queue: sampled or flagged practicals waiting for a decision. */
+export function AdminCentres() {
+  const { toast } = useApp();
+  const [q, setQ] = useState<{ networkPassPct: number; centres: CentreQ[] } | null>(null);
+  const [audits, setAudits] = useState<any[] | null>(null);
+  const [act, setAct] = useState<{ id: string; name: string; decision: "clear" | "void" } | null>(null);
+  const load = () => {
+    api<typeof q>("GET", "/v1/admin/centres/quality").then(setQ);
+    api<any[]>("GET", "/v1/admin/assessments/audits").then(setAudits);
+  };
+  useEffect(() => { load(); }, []);
+
+  return (
+    <AdminPage title="Centres & audits" sub="Assessment centres' records, and practicals picked for a Hourpay audit before the centre is paid.">
+      <div className="card stack">
+        <h3>Audit queue {audits && <span className="muted">({audits.length})</span>}</h3>
+        <p className="muted small">About 1 in 10 practical passes is picked at random, plus any you flag. Re-test the worker (a call, a short online check or a mystery visit). <b>Clear</b> pays the centre when its 14-day hold ends. <b>Void</b> removes the Vetted badge and the centre loses its share.</p>
+        {audits?.length === 0 && <p className="muted small">Nothing waiting.</p>}
+        <ul className="ledger">
+          {audits?.map((a) => (
+            <li key={a.id}>
+              <span><b>{a.candidate.name}</b> · {a.categoryName}<br />
+                <span className="small muted">{a.centre?.name} · assessed by {a.assessor ?? "?"} · {a.decidedAt && when(a.decidedAt)} · practical {a.practicalScore}%</span>
+                {a.assessorNotes && <><br /><span className="small">"{a.assessorNotes}"</span></>}</span>
+              <span className="row">
+                <button className="btn secondary sm" onClick={() => setAct({ id: a.id, name: a.candidate.name, decision: "clear" })}>Clear</button>
+                <button className="btn ghost sm danger-text" onClick={() => setAct({ id: a.id, name: a.candidate.name, decision: "void" })}>Void</button>
+              </span>
+            </li>
+          ))}
+        </ul>
+      </div>
+
+      <div className="card stack">
+        <h3>Centres</h3>
+        {q && <p className="muted small">Network pass rate for practicals: <b>{q.networkPassPct}%</b>. A centre is flagged when it's {20} points above that over 10+ results, or when the workers it vetted later do badly.</p>}
+        <div className="table-wrap">
+          <table className="statement-table">
+            <thead><tr><th>Centre</th><th className="num">Results</th><th className="num">Pass rate</th><th className="num">Assessors</th><th className="num">Later rating</th><th className="num">Later problems</th><th className="num">Held</th><th>Flags</th></tr></thead>
+            <tbody>
+              {q?.centres.map((c) => (
+                <tr key={c.id}>
+                  <td><b>{c.name}</b><br /><span className="small muted">{c.city}, {c.state}{c.status !== "approved" ? ` · ${c.status}` : ""}</span></td>
+                  <td className="num mono">{c.results}</td>
+                  <td className="num mono">{c.passPct == null ? "–" : `${c.passPct}%`}</td>
+                  <td className="num mono">{c.assessors}</td>
+                  <td className="num mono">{c.laterRating ?? "–"}</td>
+                  <td className="num mono">{c.laterProblems}</td>
+                  <td className="num mono">{naira(c.heldKobo)}</td>
+                  <td>{c.flags.length ? c.flags.map((f) => <span key={f} className="stamp danger small">{CENTRE_FLAG[f] ?? f}</span>) : <span className="muted small">None</span>}{c.auditsPending > 0 && <span className="small"> · {c.auditsPending} in audit</span>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="muted small">To stop a centre taking new candidates, suspend it in <Link to="/admin/businesses">Businesses</Link>. To audit any practical (for example after a complaint), use <b>Flag for audit</b> on it in <Link to="/admin/vetting">Vetting</Link> while the centre's share is still held.</p>
+      </div>
+
+      {act && (
+        <ReasonSheet
+          title={act.decision === "clear" ? `Clear ${act.name}'s result` : `Void ${act.name}'s result`}
+          body={<p className="muted small">{act.decision === "clear" ? "The centre is paid when its hold ends." : "The Vetted badge comes off now and the centre's share stays with Hourpay. The candidate isn't refunded."}</p>}
+          cta={act.decision === "clear" ? "Clear result" : "Void result"} danger={act.decision === "void"}
+          placeholder={act.decision === "clear" ? "e.g. Called and asked 5 trade questions: answered well" : "e.g. Mystery visit: couldn't do the basics"}
+          minLen={5}
+          onClose={() => setAct(null)}
+          onConfirm={async (note) => {
+            await api("POST", `/v1/admin/assessments/${act.id}/audit`, { decision: act.decision, note });
+            toast(act.decision === "clear" ? "Result cleared" : "Result voided and badge removed");
+            load();
+          }}
+        />
+      )}
+    </AdminPage>
+  );
+}

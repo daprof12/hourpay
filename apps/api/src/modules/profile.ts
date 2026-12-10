@@ -1,0 +1,109 @@
+import type { FastifyInstance } from "fastify";
+import { z } from "zod";
+import type { Db } from "../db.js";
+import { config } from "../config.js";
+import { ApiError, bad } from "../lib/util.js";
+import { requireUser } from "./auth.js";
+import { assure } from "./liveness/policy.js";
+import { loadPrefs } from "./locations.js";
+import { ensureHandle } from "./profiles.js";
+import { NG_LOCATIONS, findCity } from "../lib/ngLocations.js";
+import { avatarUrl } from "./avatars.js";
+
+export function profileRoutes(app: FastifyInstance, db: Db) {
+  app.get("/v1/categories", async () =>
+    (await db.query(`SELECT slug, name, group_name AS "group", high_safety AS "highSafety", rate_floor_kobo AS "rateFloorKobo" FROM categories WHERE active ORDER BY group_name, name`)),
+  );
+
+  app.get("/v1/me", { preHandler: requireUser }, async (req) => {
+    // Every user gets a shareable profile link; created once a name exists.
+    const pre = await db.one(`SELECT handle, name FROM users WHERE id=$1`, [req.user!.id]);
+    if (!pre.handle && pre.name) await ensureHandle(db, req.user!.id);
+    const u = await db.one(`SELECT * FROM users WHERE id=$1`, [req.user!.id]);
+    const skills = await db.query(
+      `SELECT s.category, c.name, s.rate_kobo AS "rateKobo", s.radius_km AS "radiusKm", s.lat, s.lng,
+              s.vetted_until AS "vettedUntil", (s.vetted_until > now()) IS TRUE AS vetted
+         FROM worker_skills s JOIN categories c ON c.slug = s.category WHERE s.user_id=$1`,
+      [u.id],
+    );
+    const lastPass = await db.one(
+      `SELECT decided_at FROM liveness_checks WHERE user_id=$1 AND result='pass' ORDER BY decided_at DESC LIMIT 1`,
+      [u.id],
+    );
+    return {
+      id: u.id, phone: u.phone, name: u.name, role: u.role, kycLevel: u.kyc_level, ninVerified: u.nin_verified,
+      ninLast4: u.nin_last4, shieldKobo: Number(u.shield_kobo), extraSafety: u.extra_safety, skills,
+      lastFaceCheckAt: lastPass?.decided_at ?? null, handle: u.handle, avatarUrl: avatarUrl(u.id, u.avatar_at),
+    };
+  });
+
+  app.put("/v1/me", { preHandler: requireUser }, async (req) => {
+    const b = z
+      .object({
+        name: z.string().trim().min(2).max(80).optional(),
+        extraSafety: z.boolean().optional(),
+        shieldKobo: z.number().int().min(1_000_00).max(config.liveness.maxShieldKobo).optional(),
+      })
+      .parse(req.body);
+    const u = await db.one(`SELECT shield_kobo FROM users WHERE id=$1`, [req.user!.id]);
+    // Lowering the shield (more protection) is free; raising it (less protection) needs a fresh face check.
+    if (b.shieldKobo !== undefined && b.shieldKobo > Number(u.shield_kobo)) await assure(db, req.user!, "raise_shield");
+    await db.query(
+      `UPDATE users SET name = COALESCE($2, name), extra_safety = COALESCE($3, extra_safety), shield_kobo = COALESCE($4, shield_kobo) WHERE id=$1`,
+      [req.user!.id, b.name ?? null, b.extraSafety ?? null, b.shieldKobo ?? null],
+    );
+    if (b.name) await ensureHandle(db, req.user!.id); // every worker gets a shareable profile link as soon as they have a name
+    return { ok: true };
+  });
+
+  /**
+   * NIN verification. Production: call the NIMC-licensed verifier and compare name/DOB; store only the
+   * last 4 digits + provider token (never the raw NIN). Dev: accepts any 11-digit NIN except 00000000000.
+   */
+  app.post("/v1/kyc/nin", { preHandler: requireUser }, async (req) => {
+    const b = z.object({ nin: z.string().regex(/^\d{11}$/, "NIN must be 11 digits"), fullName: z.string().trim().min(3) }).parse(req.body);
+    if (config.isProd) throw new ApiError(503, "kyc_unconfigured", "NIN verification provider not configured");
+    if (b.nin === "00000000000") throw bad("We couldn't find that NIN. Check the number on your slip or card");
+    await db.query(`UPDATE users SET nin_verified = true, nin_last4 = $2, name = COALESCE(name, $3) WHERE id=$1`, [
+      req.user!.id, b.nin.slice(-4), b.fullName,
+    ]);
+    return { ninVerified: true, next: "Complete a face check to reach Level 1" };
+  });
+
+  app.put("/v1/me/skills/:category", { preHandler: requireUser }, async (req) => {
+    const category = (req.params as any).category as string;
+    const b = z
+      .object({ rateKobo: z.number().int().positive(), radiusKm: z.number().int().min(1).max(100).default(10), lat: z.number().optional(), lng: z.number().optional() })
+      .parse(req.body);
+    const cat = await db.one(`SELECT * FROM categories WHERE slug=$1 AND active`, [category]);
+    if (!cat) throw bad("Unknown or retired skill");
+    if (b.rateKobo < Number(cat.rate_floor_kobo)) throw bad(`Rate can't be below ₦${Number(cat.rate_floor_kobo) / 100}/h`);
+    // Where the worker is based: GPS if given, else their last detected location, else the first area they chose.
+    let { lat, lng } = b;
+    if (lat === undefined || lng === undefined) {
+      const p = await loadPrefs(db, req.user!.id);
+      const a = p.areas[0];
+      const c = p.base ?? (a ? (a.city ? findCity(a.state, a.city) : NG_LOCATIONS.find((x) => x.state === a.state)?.cities[0]) : undefined);
+      if (!c) throw bad("Turn on location, or choose your states and cities first");
+      ({ lat, lng } = c);
+    }
+    await db.query(
+      `INSERT INTO worker_skills (user_id, category, rate_kobo, radius_km, lat, lng) VALUES ($1,$2,$3,$4,$5,$6)
+       ON CONFLICT (user_id, category) DO UPDATE SET rate_kobo=$3, radius_km=$4, lat=$5, lng=$6`,
+      [req.user!.id, category, b.rateKobo, b.radiusKm, lat, lng],
+    );
+    // Removing a skill and adding it back doesn't lose a Vetted badge that's still on a valid certificate.
+    await db.query(
+      `UPDATE worker_skills s SET vetted_at=c.issued_at, vetted_until=c.valid_until, vetted_assessment_id=c.assessment_id
+         FROM certificates c WHERE s.user_id=$1 AND s.category=$2 AND c.user_id=s.user_id AND c.category=s.category
+          AND c.revoked_at IS NULL AND c.valid_until > now() AND s.vetted_until IS NULL`,
+      [req.user!.id, category],
+    );
+    return { ok: true };
+  });
+
+  app.delete("/v1/me/skills/:category", { preHandler: requireUser }, async (req) => {
+    await db.query(`DELETE FROM worker_skills WHERE user_id=$1 AND category=$2`, [req.user!.id, (req.params as any).category]);
+    return { ok: true };
+  });
+}

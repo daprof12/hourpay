@@ -1,0 +1,247 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { config } from "../../config.js";
+import { ApiError } from "../../lib/util.js";
+
+/**
+ * Payment service providers (PSPs) for money in (deposits) and money out (withdrawals to a Nigerian bank account).
+ *
+ *  - Paystack    https://paystack.com/docs/api   amounts in kobo; webhook signed with HMAC-SHA512 of the raw body
+ *  - Flutterwave https://developer.flutterwave.com/docs  (v3) amounts in naira; webhook carries the "secret hash" you set
+ *  - Sandbox     no keys set (dev and tests): everything succeeds at once, nothing leaves the machine
+ *
+ * Test keys (sk_test_…, FLWSECK_TEST-…) talk to each provider's own sandbox, so the same code is used for testing
+ * and live; only the keys change. Whatever the provider says, a deposit is only credited after we verify it with
+ * the provider's API (or a signed webhook), and only for the amount it confirms.
+ */
+export type ProviderName = "paystack" | "flutterwave" | "sandbox";
+export type PayStatus = "success" | "failed" | "pending";
+
+export interface DepositInit { reference: string; amountKobo: number; email: string; name: string | null; phone: string; callbackUrl: string }
+export interface Bank { code: string; name: string }
+export interface TransferInit { reference: string; amountKobo: number; bankCode: string; accountNo: string; accountName: string; narration: string }
+/** What a provider's webhook told us, after its signature checked out. */
+export type WebhookEvent =
+  | { type: "deposit"; reference: string; status: PayStatus }
+  | { type: "transfer"; reference: string; status: PayStatus; reason?: string }
+  | { type: "ignored" };
+
+export interface PaymentProvider {
+  name: ProviderName;
+  initDeposit(d: DepositInit): Promise<{ checkoutUrl: string; providerRef?: string }>;
+  verifyDeposit(reference: string): Promise<{ status: PayStatus; amountKobo: number; providerRef?: string; channel?: string }>;
+  listBanks(): Promise<Bank[]>;
+  resolveAccount(accountNo: string, bankCode: string): Promise<{ accountName: string }>;
+  transfer(t: TransferInit): Promise<{ status: PayStatus; providerRef?: string; reason?: string }>;
+  verifyTransfer(reference: string): Promise<{ status: PayStatus; reason?: string }>;
+  parseWebhook(headers: Record<string, unknown>, rawBody: string): WebhookEvent;
+}
+
+// Swappable for tests, so no test ever calls a real provider.
+let doFetch: typeof fetch = (...a) => fetch(...a);
+export function setPaymentFetch(f: typeof fetch | null) { doFetch = f ?? ((...a) => fetch(...a)); }
+
+const pspError = (provider: string, message: string, status = 502) =>
+  new ApiError(status, "payment_provider_error", message || `${provider} didn't respond. Try again in a minute`, { provider });
+
+async function callJson(provider: string, url: string, init: RequestInit & { secret: string }): Promise<any> {
+  let res: Response;
+  try {
+    res = await doFetch(url, {
+      ...init,
+      headers: { authorization: `Bearer ${init.secret}`, "content-type": "application/json", accept: "application/json", ...(init.headers ?? {}) },
+      signal: AbortSignal.timeout(20_000),
+    });
+  } catch {
+    throw pspError(provider, `${provider} didn't respond. Try again in a minute`);
+  }
+  const text = await res.text();
+  let body: any = null;
+  try { body = text ? JSON.parse(text) : null; } catch { /* not JSON */ }
+  if (!res.ok) throw pspError(provider, body?.message ?? `${provider} error ${res.status}`, res.status >= 500 ? 502 : 400);
+  return body;
+}
+
+const sameText = (a: string, b: string) => {
+  const x = Buffer.from(a), y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+export class PaystackProvider implements PaymentProvider {
+  name = "paystack" as const;
+  private base = "https://api.paystack.co";
+  constructor(private secret: string) {}
+  private req(path: string, init: RequestInit = {}) { return callJson("Paystack", this.base + path, { ...init, secret: this.secret }); }
+
+  async initDeposit(d: DepositInit) {
+    const r = await this.req("/transaction/initialize", {
+      method: "POST",
+      body: JSON.stringify({
+        email: d.email, amount: d.amountKobo, currency: "NGN", reference: d.reference, callback_url: d.callbackUrl,
+        channels: ["bank_transfer", "ussd", "card", "bank"], metadata: { phone: d.phone, name: d.name },
+      }),
+    });
+    return { checkoutUrl: r.data.authorization_url as string, providerRef: r.data.access_code as string };
+  }
+  async verifyDeposit(reference: string) {
+    const r = await this.req(`/transaction/verify/${encodeURIComponent(reference)}`);
+    const s = r.data?.status as string;
+    const ok = s === "success" && r.data.currency === "NGN";
+    return { status: ok ? "success" : s === "failed" || s === "abandoned" || s === "reversed" ? "failed" : "pending", amountKobo: Number(r.data?.amount ?? 0), providerRef: String(r.data?.id ?? ""), channel: r.data?.channel } as const;
+  }
+  async listBanks() {
+    const r = await this.req("/bank?country=nigeria&currency=NGN&perPage=200");
+    return (r.data as any[]).filter((b) => b.active !== false).map((b) => ({ code: String(b.code), name: String(b.name) }));
+  }
+  async resolveAccount(accountNo: string, bankCode: string) {
+    const r = await this.req(`/bank/resolve?account_number=${accountNo}&bank_code=${encodeURIComponent(bankCode)}`);
+    return { accountName: String(r.data.account_name) };
+  }
+  async transfer(t: TransferInit) {
+    const rec = await this.req("/transferrecipient", {
+      method: "POST",
+      body: JSON.stringify({ type: "nuban", name: t.accountName, account_number: t.accountNo, bank_code: t.bankCode, currency: "NGN" }),
+    });
+    const r = await this.req("/transfer", {
+      method: "POST",
+      body: JSON.stringify({ source: "balance", amount: t.amountKobo, recipient: rec.data.recipient_code, reference: t.reference, reason: t.narration, currency: "NGN" }),
+    });
+    return { status: mapPaystackTransfer(r.data?.status), providerRef: String(r.data?.transfer_code ?? "") };
+  }
+  async verifyTransfer(reference: string) {
+    const r = await this.req(`/transfer/verify/${encodeURIComponent(reference)}`);
+    return { status: mapPaystackTransfer(r.data?.status), reason: r.data?.reason };
+  }
+  parseWebhook(headers: Record<string, unknown>, raw: string): WebhookEvent {
+    const sig = String(headers["x-paystack-signature"] ?? "");
+    const want = createHmac("sha512", this.secret).update(raw).digest("hex");
+    if (!sig || !sameText(sig, want)) throw new ApiError(401, "bad_signature", "Invalid webhook signature");
+    const b = JSON.parse(raw);
+    const ref = String(b.data?.reference ?? "");
+    switch (b.event) {
+      case "charge.success": return { type: "deposit", reference: ref, status: "success" };
+      case "transfer.success": return { type: "transfer", reference: ref, status: "success" };
+      case "transfer.failed":
+      case "transfer.reversed": return { type: "transfer", reference: ref, status: "failed", reason: b.data?.reason ?? b.event };
+      default: return { type: "ignored" };
+    }
+  }
+}
+function mapPaystackTransfer(s: string | undefined): PayStatus {
+  if (s === "success") return "success";
+  if (s === "failed" || s === "reversed" || s === "abandoned" || s === "rejected") return "failed";
+  return "pending"; // pending, received, otp, queued
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+export class FlutterwaveProvider implements PaymentProvider {
+  name = "flutterwave" as const;
+  private base = "https://api.flutterwave.com/v3";
+  constructor(private secret: string, private webhookHash: string) {}
+  private req(path: string, init: RequestInit = {}) { return callJson("Flutterwave", this.base + path, { ...init, secret: this.secret }); }
+
+  async initDeposit(d: DepositInit) {
+    const r = await this.req("/payments", {
+      method: "POST",
+      body: JSON.stringify({
+        tx_ref: d.reference, amount: d.amountKobo / 100, currency: "NGN", redirect_url: d.callbackUrl,
+        payment_options: "banktransfer,ussd,card", customer: { email: d.email, phonenumber: d.phone, name: d.name ?? "Hourpay customer" },
+        customizations: { title: "Hourpay", description: "Add money to your Hourpay wallet" },
+      }),
+    });
+    return { checkoutUrl: r.data.link as string };
+  }
+  async verifyDeposit(reference: string) {
+    const r = await this.req(`/transactions/verify_by_reference?tx_ref=${encodeURIComponent(reference)}`);
+    const s = String(r.data?.status ?? "").toLowerCase();
+    const ok = s === "successful" && r.data.currency === "NGN";
+    return { status: ok ? "success" : s === "failed" || s === "cancelled" ? "failed" : "pending", amountKobo: Math.round(Number(r.data?.amount ?? 0) * 100), providerRef: String(r.data?.id ?? ""), channel: r.data?.payment_type } as const;
+  }
+  async listBanks() {
+    const r = await this.req("/banks/NG");
+    return (r.data as any[]).map((b) => ({ code: String(b.code), name: String(b.name) }));
+  }
+  async resolveAccount(accountNo: string, bankCode: string) {
+    const r = await this.req("/accounts/resolve", { method: "POST", body: JSON.stringify({ account_number: accountNo, account_bank: bankCode }) });
+    return { accountName: String(r.data.account_name) };
+  }
+  async transfer(t: TransferInit) {
+    const r = await this.req("/transfers", {
+      method: "POST",
+      body: JSON.stringify({
+        account_bank: t.bankCode, account_number: t.accountNo, amount: t.amountKobo / 100, currency: "NGN", debit_currency: "NGN",
+        narration: t.narration, reference: t.reference, beneficiary_name: t.accountName,
+      }),
+    });
+    return { status: mapFlwTransfer(r.data?.status), providerRef: String(r.data?.id ?? "") };
+  }
+  async verifyTransfer(reference: string) {
+    const r = await this.req(`/transfers?reference=${encodeURIComponent(reference)}`);
+    const t = Array.isArray(r.data) ? r.data[0] : r.data;
+    return { status: mapFlwTransfer(t?.status), reason: t?.complete_message };
+  }
+  parseWebhook(headers: Record<string, unknown>, raw: string): WebhookEvent {
+    const hash = String(headers["verif-hash"] ?? "");
+    if (!this.webhookHash || !hash || !sameText(hash, this.webhookHash)) throw new ApiError(401, "bad_signature", "Invalid webhook signature");
+    const b = JSON.parse(raw);
+    const d = b.data ?? {};
+    if (b.event === "charge.completed") return { type: "deposit", reference: String(d.tx_ref ?? ""), status: String(d.status).toLowerCase() === "successful" ? "success" : "failed" };
+    if (b.event === "transfer.completed" || b["event.type"] === "Transfer") {
+      return { type: "transfer", reference: String(d.reference ?? ""), status: mapFlwTransfer(d.status), reason: d.complete_message };
+    }
+    return { type: "ignored" };
+  }
+}
+function mapFlwTransfer(s: string | undefined): PayStatus {
+  const x = String(s ?? "").toUpperCase();
+  if (x === "SUCCESSFUL") return "success";
+  if (x === "FAILED") return "failed";
+  return "pending"; // NEW, PENDING
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+/** No keys: money "arrives" and "leaves" at once. Dev and tests only; refused in production. */
+export class SandboxProvider implements PaymentProvider {
+  name = "sandbox" as const;
+  static banks: Bank[] = [
+    { code: "058", name: "Guaranty Trust Bank" }, { code: "044", name: "Access Bank" }, { code: "011", name: "First Bank of Nigeria" },
+    { code: "033", name: "United Bank For Africa" }, { code: "057", name: "Zenith Bank" }, { code: "035", name: "Wema Bank" },
+    { code: "50515", name: "Moniepoint MFB" }, { code: "999992", name: "OPay" }, { code: "50211", name: "Kuda Bank" }, { code: "100004", name: "PalmPay" },
+  ];
+  /** The sandbox account name is whoever the API says owns the account (set per test), else "Test Account". */
+  static names = new Map<string, string>();
+  async initDeposit(d: DepositInit) {
+    const u = new URL(d.callbackUrl);
+    u.searchParams.set("reference", d.reference);
+    u.searchParams.set("sandbox", "1");
+    return { checkoutUrl: u.toString() };
+  }
+  async verifyDeposit(reference: string) { return { status: "success" as const, amountKobo: -1, providerRef: `sbx_${reference}`, channel: "sandbox" }; }
+  async listBanks() { return SandboxProvider.banks; }
+  async resolveAccount(accountNo: string) { return { accountName: SandboxProvider.names.get(accountNo) ?? "Test Account" }; }
+  async transfer(t: TransferInit) { return { status: "success" as const, providerRef: `sbx_${t.reference}` }; }
+  async verifyTransfer() { return { status: "success" as const }; }
+  parseWebhook(): WebhookEvent { return { type: "ignored" }; }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+const cache = new Map<string, PaymentProvider>();
+export function providers(): PaymentProvider[] {
+  const out: PaymentProvider[] = [];
+  const p = config.payments;
+  if (p.paystackSecret) out.push(cache.get("paystack") ?? cache.set("paystack", new PaystackProvider(p.paystackSecret)).get("paystack")!);
+  if (p.flutterwaveSecret) out.push(cache.get("flutterwave") ?? cache.set("flutterwave", new FlutterwaveProvider(p.flutterwaveSecret, p.flutterwaveWebhookHash)).get("flutterwave")!);
+  if (out.length === 0 && !config.isProd) out.push(cache.get("sandbox") ?? cache.set("sandbox", new SandboxProvider()).get("sandbox")!);
+  return out;
+}
+export function provider(name?: string | null): PaymentProvider {
+  const all = providers();
+  if (all.length === 0) throw new ApiError(503, "payments_not_configured", "Payments aren't set up yet. Contact Hourpay support");
+  return (name && all.find((p) => p.name === name)) || all[0];
+}
+/** Withdrawals go through the payout provider (PAYOUT_PROVIDER), else the first configured. */
+export function payoutProvider(): PaymentProvider {
+  return provider(config.payments.payoutProvider);
+}
+/** Tests only: forget built providers after changing keys in config. */
+export function resetProviders() { cache.clear(); }

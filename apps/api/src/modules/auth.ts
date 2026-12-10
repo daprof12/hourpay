@@ -1,0 +1,149 @@
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import { SignJWT, jwtVerify } from "jose";
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import type { Db } from "../db.js";
+import { config } from "../config.js";
+import { ApiError, bad, normalizeNgPhone, randomDigits, randomToken, sha256 } from "../lib/util.js";
+import { sendSms } from "./messaging.js";
+
+export interface AuthUser {
+  id: string;
+  phone: string;
+  role: string;
+  deviceId: string;
+}
+declare module "fastify" {
+  interface FastifyRequest {
+    user?: AuthUser;
+  }
+}
+
+const key = new TextEncoder().encode(config.jwtSecret);
+
+async function issueTokens(db: Db, userId: string, role: string, phone: string, deviceId: string, family = randomUUID()) {
+  const accessToken = await new SignJWT({ role, phone, did: deviceId })
+    .setProtectedHeader({ alg: "HS256" })
+    .setSubject(userId)
+    .setIssuedAt()
+    .setExpirationTime(`${config.accessTtlSec}s`)
+    .sign(key);
+  const refreshToken = randomToken();
+  await db.query(
+    `INSERT INTO refresh_tokens (token_hash, user_id, device_id, family, expires_at)
+     VALUES ($1,$2,$3,$4, now() + make_interval(secs => $5))`,
+    [sha256(refreshToken), userId, deviceId, family, config.refreshTtlSec],
+  );
+  return { accessToken, refreshToken, expiresIn: config.accessTtlSec };
+}
+
+export function deviceIdOf(req: FastifyRequest): string {
+  const d = req.headers["x-device-id"];
+  if (typeof d !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(d)) throw bad("Missing or invalid X-Device-Id header");
+  return d;
+}
+
+// Set by authRoutes: lets requireUser see suspensions and role changes at once, not only at the next token refresh.
+let authDb: Db | null = null;
+
+/** preHandler: requires a valid access token issued to the calling device, for an account that isn't suspended. */
+export async function requireUser(req: FastifyRequest) {
+  const h = req.headers.authorization;
+  if (!h?.startsWith("Bearer ")) throw new ApiError(401, "unauthenticated", "Please log in");
+  try {
+    const { payload } = await jwtVerify(h.slice(7), key, { algorithms: ["HS256"] });
+    const deviceId = deviceIdOf(req);
+    if (payload.did !== deviceId) throw new Error("device mismatch");
+    req.user = { id: String(payload.sub), phone: String(payload.phone), role: String(payload.role), deviceId };
+  } catch {
+    throw new ApiError(401, "unauthenticated", "Your session has expired. Please log in again");
+  }
+  // One indexed primary-key read per request. At scale, cache it for ~30 s (Redis) and bust the cache on change.
+  if (authDb) {
+    const u = await authDb.one<{ status: string; role: string }>(`SELECT status, role FROM users WHERE id=$1`, [req.user!.id]);
+    if (!u) throw new ApiError(401, "unauthenticated", "Please log in again");
+    if (u.status === "suspended") throw new ApiError(403, "account_suspended", "This account is suspended. Contact Hourpay support on WhatsApp");
+    req.user!.role = u.role;
+  }
+}
+export async function requireAdmin(req: FastifyRequest) {
+  await requireUser(req);
+  if (req.user!.role !== "admin") throw new ApiError(403, "forbidden", "Admins only");
+}
+
+export function authRoutes(app: FastifyInstance, db: Db) {
+  authDb = db;
+  // Per-phone cooldown + attempt limits below; per-IP/device limits belong at the edge (Cloudflare WAF).
+  app.post("/v1/auth/otp/request", async (req) => {
+    const { phone: raw } = z.object({ phone: z.string() }).parse(req.body);
+    const phone = normalizeNgPhone(raw);
+    const prev = await db.one(`SELECT sent_at FROM otps WHERE phone=$1 AND sent_at > now() - interval '60 seconds'`, [phone]);
+    if (prev) throw new ApiError(429, "otp_cooldown", "Please wait a minute before requesting another code");
+    const code = randomDigits(6);
+    await db.query(
+      `INSERT INTO otps (phone, code_hash, expires_at, attempts, sent_at) VALUES ($1,$2, now() + interval '5 minutes', 0, now())
+       ON CONFLICT (phone) DO UPDATE SET code_hash=EXCLUDED.code_hash, expires_at=EXCLUDED.expires_at, attempts=0, sent_at=now()`,
+      [phone, sha256(`${phone}:${code}`)],
+    );
+    await sendSms(phone, `Your Hourpay code is ${code}. It expires in 5 minutes. Never share it with anyone.`);
+    return { phone, expiresInSec: 300, ...(config.otpDevEcho ? { devCode: code } : {}) };
+  });
+
+  app.post("/v1/auth/otp/verify", async (req) => {
+    const body = z.object({ phone: z.string(), code: z.string().regex(/^\d{6}$/) }).parse(req.body);
+    const phone = normalizeNgPhone(body.phone);
+    const deviceId = deviceIdOf(req);
+    const otp = await db.one(`SELECT * FROM otps WHERE phone=$1`, [phone]);
+    if (!otp || new Date(otp.expires_at) < new Date()) throw new ApiError(400, "otp_expired", "That code has expired. Request a new one");
+    if (otp.attempts >= 5) throw new ApiError(429, "otp_locked", "Too many wrong attempts. Request a new code");
+    if (otp.code_hash !== sha256(`${phone}:${body.code}`)) {
+      await db.query(`UPDATE otps SET attempts = attempts + 1 WHERE phone=$1`, [phone]);
+      throw new ApiError(400, "otp_invalid", "That code is not correct");
+    }
+    await db.query(`DELETE FROM otps WHERE phone=$1`, [phone]);
+    const role = config.adminPhones.includes(phone) ? "admin" : "user";
+    const user = await db.one<{ id: string; role: string; status: string }>(
+      `INSERT INTO users (phone, role) VALUES ($1,$2)
+       ON CONFLICT (phone) DO UPDATE SET role = CASE WHEN $2='admin' THEN 'admin' ELSE users.role END
+       RETURNING id, role, status`,
+      [phone, role],
+    );
+    if (user!.status === "suspended") throw new ApiError(403, "account_suspended", "This account is suspended. Contact Hourpay support on WhatsApp");
+    const dev = await db.one(
+      `INSERT INTO devices (id, user_id) VALUES ($1,$2)
+       ON CONFLICT (user_id, id) DO UPDATE SET last_seen = now() RETURNING (xmax = 0) AS inserted`,
+      [deviceId, user!.id],
+    );
+    const tokens = await issueTokens(db, user!.id, user!.role, phone, deviceId);
+    return { ...tokens, userId: user!.id, newDevice: Boolean(dev?.inserted) };
+  });
+
+  // Rotating refresh tokens; reuse of an old token revokes the whole family (stolen-token defence).
+  app.post("/v1/auth/refresh", async (req) => {
+    const { refreshToken } = z.object({ refreshToken: z.string() }).parse(req.body);
+    const deviceId = deviceIdOf(req);
+    const r = await db.tx(async (q) => {
+      const t = await q.one(`SELECT * FROM refresh_tokens WHERE token_hash=$1 FOR UPDATE`, [sha256(refreshToken)]);
+      if (!t || t.revoked || new Date(t.expires_at) < new Date() || t.device_id !== deviceId) {
+        throw new ApiError(401, "unauthenticated", "Please log in again");
+      }
+      // Reuse of an already-rotated token means it was copied: report it and revoke AFTER this transaction,
+      // because throwing in here would roll the revocation back.
+      if (t.used_at) return { reusedFamily: t.family as string };
+      await q.query(`UPDATE refresh_tokens SET used_at = now() WHERE token_hash=$1`, [t.token_hash]);
+      const u = await q.one(`SELECT id, role, phone, status FROM users WHERE id=$1`, [t.user_id]);
+      if (u.status === "suspended") throw new ApiError(403, "account_suspended", "This account is suspended. Contact Hourpay support on WhatsApp");
+      return { tokens: await issueTokens({ ...db, query: q.query, one: q.one } as Db, u.id, u.role, u.phone, deviceId, t.family) };
+    });
+    if ("reusedFamily" in r) {
+      await db.query(`UPDATE refresh_tokens SET revoked = true WHERE family=$1`, [r.reusedFamily]);
+      throw new ApiError(401, "token_reuse", "Session ended for your security. Please log in again");
+    }
+    return r.tokens;
+  });
+
+  app.post("/v1/auth/logout", { preHandler: requireUser }, async (req) => {
+    await db.query(`UPDATE refresh_tokens SET revoked = true WHERE user_id=$1 AND device_id=$2`, [req.user!.id, req.user!.deviceId]);
+    return { ok: true };
+  });
+}

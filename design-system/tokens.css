@@ -1,0 +1,293 @@
+/* ==========================================================================
+   Hourpay Design Tokens · v1.0
+   Concept: "The Time Card" — paper, ink, rubber stamps and receipts.
+   Three tiers: primitive → semantic → component. Apps use semantic/component only.
+   Theme: [data-theme="light" | "dark"] on <html>; defaults follow the OS.
+   ========================================================================== */
+
+/* ---------- 1. Primitives (never used directly in components) ---------- */
+:root {
+  /* Paper (warm neutrals) */
+  --p-paper-0: #fffdf8;
+  --p-paper-50: #f5f1e8;
+  --p-paper-100: #ece6d8;
+  --p-paper-200: #d9d1c0;
+  --p-paper-300: #bfb6a3;
+
+  /* Ink (green-black neutrals) */
+  --p-ink-950: #0d100e;
+  --p-ink-900: #111412;
+  --p-ink-850: #181c19;
+  --p-ink-800: #20251f;
+  --p-ink-700: #2e352f;
+  --p-ink-600: #4a514c;
+  --p-ink-500: #626862;
+  --p-ink-400: #8d8a80;
+  --p-ink-300: #b9b5a9;
+  --p-ink-100: #ede8dc;
+
+  /* Kola green (brand) */
+  --p-kola-900: #0b2f25;
+  --p-kola-800: #0f4a3b;
+  --p-kola-700: #155e4b;
+  --p-kola-500: #2b8a6c;
+  --p-kola-300: #4fbf97;
+  --p-kola-100: #dcebe4;
+
+  /* Ochre (hour / money highlight) */
+  --p-ochre-700: #8a5a00;
+  --p-ochre-500: #d99a1e;
+  --p-ochre-300: #e8b04a;
+  --p-ochre-100: #f8e9c6;
+
+  /* Clay (warmth, secondary accent) */
+  --p-clay-700: #8f3d20;
+  --p-clay-500: #b5532f;
+  --p-clay-100: #f3dfd4;
+
+  /* Signals */
+  --p-red-700: #a32a19;
+  --p-red-600: #c0321f;
+  --p-red-400: #ff6b57;
+  --p-red-100: #f8dcd6;
+  --p-green-700: #1e7a46;
+  --p-green-300: #6fd39a;
+  --p-blue-700: #2b5c9e;
+  --p-blue-300: #8db8f0;
+
+  /* Type */
+  --font-sans: "Schibsted Grotesk", "Segoe UI", Roboto, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+
+  /* Type scale (1.200 minor third, 16px base, mobile) */
+  --text-xs: 0.75rem;    /* 12 — meta, legal */
+  --text-sm: 0.875rem;   /* 14 — secondary */
+  --text-md: 1rem;       /* 16 — body (never smaller for inputs) */
+  --text-lg: 1.125rem;   /* 18 — emphasised body */
+  --text-xl: 1.375rem;   /* 22 — section title */
+  --text-2xl: 1.75rem;   /* 28 — screen title */
+  --text-3xl: 2.25rem;   /* 36 — money hero */
+  --leading-tight: 1.15;
+  --leading-normal: 1.45;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+  --tracking-caps: 0.08em;
+
+  /* Space (4-pt) */
+  --space-0: 0;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+
+  /* Radius — modest; Hourpay is paper, not pills */
+  --radius-xs: 2px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 16px;
+  --radius-full: 999px;
+
+  /* Borders */
+  --border-hair: 1px;
+  --border-strong: 1.5px;
+  --border-stamp: 2px;
+
+  /* Motion */
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-in-out: cubic-bezier(0.6, 0, 0.3, 1);
+  --dur-fast: 120ms;
+  --dur-base: 200ms;
+  --dur-slow: 320ms;
+
+  /* Layout */
+  --tap-min: 48px;
+  --container-max: 1200px;
+  --bp-sm: 480px;   /* reference only — use in media queries */
+  --bp-md: 768px;
+  --bp-lg: 1024px;
+  --bp-xl: 1280px;
+
+  /* Elevation (z) */
+  --z-base: 0;
+  --z-sticky: 100;
+  --z-nav: 200;
+  --z-sheet: 300;
+  --z-toast: 400;
+  --z-sos: 500;
+}
+
+/* ---------- 2. Semantic tokens: LIGHT (default) ---------- */
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+
+  --bg-canvas: var(--p-paper-50);
+  --bg-surface: var(--p-paper-0);
+  --bg-sunken: var(--p-paper-100);
+  --bg-inverse: var(--p-ink-900);
+
+  --text-primary: #1b1f1c;
+  --text-secondary: var(--p-ink-600);
+  --text-muted: var(--p-ink-500);
+  --text-inverse: var(--p-ink-100);
+  --text-on-brand: #ffffff;
+  --text-on-accent: #1b1f1c;
+
+  --line-subtle: var(--p-paper-200);
+  --line-strong: var(--p-paper-300);
+  --line-ink: #1b1f1c;
+
+  --brand: var(--p-kola-700);
+  --brand-hover: var(--p-kola-800);
+  --brand-pressed: var(--p-kola-900);
+  --brand-soft: var(--p-kola-100);
+  --brand-text: var(--p-kola-700);
+
+  --accent: var(--p-ochre-500);
+  --accent-soft: var(--p-ochre-100);
+  --accent-text: var(--p-ochre-700);
+
+  --warm: var(--p-clay-500);
+  --warm-soft: var(--p-clay-100);
+
+  --success: var(--p-green-700);
+  --success-soft: #dcefe2;
+  --warning: var(--p-ochre-700);
+  --warning-soft: var(--p-ochre-100);
+  --danger: var(--p-red-600);
+  --danger-soft: var(--p-red-100);
+  --info: var(--p-blue-700);
+  --info-soft: #dde7f5;
+
+  --sos-bg: var(--p-red-600);
+  --sos-bg-pressed: var(--p-red-700);
+  --sos-text: #ffffff;
+
+  --focus-ring: #1b1f1c;
+  --focus-ring-offset: var(--p-paper-0);
+
+  --shadow-sheet: 0 -8px 24px rgba(27, 31, 28, 0.12);
+  --shadow-raise: 0 1px 0 rgba(27, 31, 28, 0.06), 0 2px 8px rgba(27, 31, 28, 0.06);
+  --scrim: rgba(17, 20, 18, 0.48);
+}
+
+/* ---------- 2b. Semantic tokens: DARK ---------- */
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg-canvas: var(--p-ink-900);
+  --bg-surface: var(--p-ink-850);
+  --bg-sunken: var(--p-ink-950);
+  --bg-inverse: var(--p-paper-50);
+
+  --text-primary: var(--p-ink-100);
+  --text-secondary: var(--p-ink-300);
+  --text-muted: var(--p-ink-400);
+  --text-inverse: #1b1f1c;
+  --text-on-brand: #0b1f18;
+  --text-on-accent: #1b1f1c;
+
+  --line-subtle: var(--p-ink-700);
+  --line-strong: #414a43;
+  --line-ink: var(--p-ink-100);
+
+  --brand: var(--p-kola-300);
+  --brand-hover: #6fd1ad;
+  --brand-pressed: #3aa881;
+  --brand-soft: #173a2f;
+  --brand-text: var(--p-kola-300);
+
+  --accent: var(--p-ochre-300);
+  --accent-soft: #3a2c10;
+  --accent-text: var(--p-ochre-300);
+
+  --warm: #d77650;
+  --warm-soft: #3b2217;
+
+  --success: var(--p-green-300);
+  --success-soft: #16301f;
+  --warning: var(--p-ochre-300);
+  --warning-soft: #3a2c10;
+  --danger: var(--p-red-400);
+  --danger-soft: #3d1a15;
+  --info: var(--p-blue-300);
+  --info-soft: #172840;
+
+  --sos-bg: #d63a26;
+  --sos-bg-pressed: #b52f1d;
+  --sos-text: #ffffff;
+
+  --focus-ring: var(--p-ochre-300);
+  --focus-ring-offset: var(--p-ink-900);
+
+  --shadow-sheet: 0 -8px 24px rgba(0, 0, 0, 0.5);
+  --shadow-raise: 0 0 0 1px var(--p-ink-700);
+  --scrim: rgba(0, 0, 0, 0.6);
+}
+
+/* Follow OS when no explicit choice */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    color-scheme: dark;
+    --bg-canvas: var(--p-ink-900);
+    --bg-surface: var(--p-ink-850);
+    --bg-sunken: var(--p-ink-950);
+    --text-primary: var(--p-ink-100);
+    --text-secondary: var(--p-ink-300);
+    --text-muted: var(--p-ink-400);
+    --text-on-brand: #0b1f18;
+    --line-subtle: var(--p-ink-700);
+    --line-strong: #414a43;
+    --line-ink: var(--p-ink-100);
+    --brand: var(--p-kola-300);
+    --brand-hover: #6fd1ad;
+    --brand-soft: #173a2f;
+    --brand-text: var(--p-kola-300);
+    --accent: var(--p-ochre-300);
+    --accent-soft: #3a2c10;
+    --accent-text: var(--p-ochre-300);
+    --success: var(--p-green-300);
+    --danger: var(--p-red-400);
+    --focus-ring: var(--p-ochre-300);
+  }
+}
+
+/* Desktop type bump */
+@media (min-width: 1024px) {
+  :root {
+    --text-2xl: 2rem;
+    --text-3xl: 2.75rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 0ms;
+    --dur-base: 0ms;
+    --dur-slow: 0ms;
+  }
+}
+
+/* ---------- 3. Component tokens ---------- */
+:root {
+  --btn-height: var(--tap-min);
+  --btn-height-sm: 36px;
+  --btn-radius: var(--radius-sm);
+  --card-radius: var(--radius-md);
+  --card-pad: var(--space-4);
+  --input-height: 52px;
+  --input-radius: var(--radius-sm);
+  --sheet-radius: var(--radius-lg);
+  --chip-height: 32px;
+  --stamp-radius: var(--radius-xs);
+  --nav-height: 64px;
+  --sos-size: 56px;
+}

@@ -1,0 +1,252 @@
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { api, isLoggedIn, saveTokens, setOnLoggedOut } from "./api";
+import { LivenessHost } from "./Liveness";
+import { PinHost } from "./Pin";
+import { OfflineBanner } from "./Offline";
+import { Login } from "./pages/Login";
+import { Onboarding } from "./pages/Onboarding";
+import { Feed, JobDetail } from "./pages/Worker";
+import { MyJobs, NearbyWorkers, PostJob } from "./pages/Hire";
+import { Work, HandshakePage } from "./pages/Work";
+import { ShiftPage } from "./pages/Shift";
+import { TrackPage } from "./Safety";
+import { GuarantorPage } from "./Verification";
+import { Statement } from "./pages/Statement";
+import { Wallet } from "./pages/Wallet";
+import { WalletAdded } from "./PayIn";
+import { Me, Support } from "./pages/Me";
+import { AdminSupport } from "./pages/AdminSupport";
+import { AdminShell } from "./AdminShell";
+import { AdminSocial } from "./pages/AdminSocial";
+import { Landing } from "./pages/Landing";
+import { AdminAudit, AdminCustomRequests, AdminDisputes, AdminJobs, AdminPayouts, AdminSafety, AdminSettings, AdminUserDetail, AdminUsers, AdminCentres } from "./pages/AdminOps";
+import { AssessmentPage, Grow, TestPage } from "./pages/Grow";
+import { AdminBusinesses, BusinessConsole } from "./pages/Business";
+import { PublicBusiness, PublicProfile } from "./pages/Profile";
+import { CertificatePage } from "./pages/Certificate";
+import { AdminOverview, AdminQuestions, AdminSkills, AdminTraining, AdminVetting } from "./pages/Admin";
+import { Logo } from "./Logo";
+
+export interface MeData {
+  id: string;
+  phone: string;
+  name: string | null;
+  role: string;
+  kycLevel: number;
+  ninVerified: boolean;
+  shieldKobo: number;
+  extraSafety: boolean;
+  skills: { category: string; name: string; rateKobo: number; radiusKm: number; lat: number; lng: number; vetted: boolean; vettedUntil: string | null }[];
+  lastFaceCheckAt: string | null;
+  avatarUrl?: string | null;
+}
+type Mode = "work" | "hire";
+interface Ctx {
+  me: MeData | null;
+  reload: () => Promise<void>;
+  mode: Mode;
+  setMode: (m: Mode) => void;
+  toast: (msg: string) => void;
+  logout: () => void;
+}
+const AppCtx = createContext<Ctx>(null!);
+export const useApp = () => useContext(AppCtx);
+
+export type GeoStatus = "pending" | "on" | "off";
+/**
+ * Current position. `status` says whether we really know it: "off" means the browser denied or timed out,
+ * and lat/lng is then only a Lagos placeholder (callers must not treat it as the user's location).
+ */
+export function usePosition() {
+  const [pos, setPos] = useState<{ lat: number; lng: number; accuracy: number; real: boolean; status: GeoStatus }>(
+    { lat: 6.4474, lng: 3.4723, accuracy: 50, real: false, status: navigator.geolocation ? "pending" : "off" },
+  );
+  const detect = useCallback(() => {
+    if (!navigator.geolocation) return;
+    setPos((p) => ({ ...p, status: "pending" }));
+    navigator.geolocation.getCurrentPosition(
+      (p) => setPos({ lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy, real: true, status: "on" }),
+      () => setPos((p) => ({ ...p, real: false, status: "off" })),
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 60_000 },
+    );
+  }, []);
+  useEffect(detect, [detect]);
+  return { ...pos, detect };
+}
+
+function Shell({ children }: { children: ReactNode }) {
+  const { mode, setMode, me } = useApp();
+  const loc = useLocation();
+  // Offers waiting for the hirer's answer, shown on "My jobs". Refreshed on every page change and each minute.
+  const [waiting, setWaiting] = useState(0);
+  useEffect(() => {
+    if (mode !== "hire" || !me) { setWaiting(0); return; }
+    let live = true;
+    const get = () => api<{ count: number }>("GET", "/v1/offers/waiting").then((r) => live && setWaiting(r.count)).catch(() => {});
+    get();
+    const t = setInterval(get, 60_000);
+    window.addEventListener("hp:offers", get);
+    return () => { live = false; clearInterval(t); window.removeEventListener("hp:offers", get); };
+  }, [mode, me?.id, loc.pathname]);
+  const workNav = [
+    { to: "/jobs", label: "Jobs", icon: "M3 7h18v13H3zM8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" },
+    { to: "/work", label: "Work", icon: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2" },
+    { to: "/grow", label: "Grow", icon: "M12 20V10M12 10c0-4 3-6 7-6 0 4-3 6-7 6zM12 13c0-3-2-5-6-5 0 3 2 5 6 5" },
+    { to: "/wallet", label: "Wallet", icon: "M3 6h18v13H3zM16 12h2" },
+    { to: "/me", label: "Me", icon: "M5 4h14v16H5zM12 7a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM8 17c1-2 7-2 8 0" },
+  ];
+  const hireNav = [
+    { to: "/hire", label: "My jobs", icon: "M3 7h18v13H3zM8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" },
+    { to: "/hire/workers", label: "Nearby", icon: "M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21zM12 7.5a2 2 0 1 0 0 4 2 2 0 0 0 0-4z" },
+    { to: "/work", label: "Visits", icon: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2" },
+    { to: "/wallet", label: "Wallet", icon: "M3 6h18v13H3zM16 12h2" },
+  ];
+  const nav = mode === "work" ? workNav : hireNav;
+  return (
+    <div className="shell">
+      <header className="topbar">
+        <div className="logo"><Logo height={28} /></div>
+        <div className="seg" role="group" aria-label="Mode">
+          <button aria-pressed={mode === "work"} onClick={() => setMode("work")}>Find work</button>
+          <button aria-pressed={mode === "hire"} onClick={() => setMode("hire")}>Hire</button>
+        </div>
+      </header>
+      <nav className="sidenav" aria-label="Main">
+        {nav.map((n) => (
+          <NavLink key={n.to} to={n.to} end>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d={n.icon} /></svg>
+            <span>{n.label}</span>
+            {n.to === "/hire" && waiting > 0 && <b className="nav-badge" aria-label={`${waiting} offer${waiting === 1 ? "" : "s"} to answer`}>{waiting > 9 ? "9+" : waiting}</b>}
+          </NavLink>
+        ))}
+        {mode === "hire" && <NavLink to="/me"><svg viewBox="0 0 24 24" aria-hidden="true"><path d={workNav[4].icon} /></svg><span>Me</span></NavLink>}
+      </nav>
+      <main className="content">{children}</main>
+    </div>
+  );
+}
+
+function Gate({ children }: { children: ReactNode }) {
+  const { me } = useApp();
+  if (!isLoggedIn()) return <Navigate to="/login" replace />;
+  if (!me) return <div className="center muted">Loading…</div>;
+  if (me.kycLevel < 1) return <Navigate to="/onboarding" replace />;
+  return <Shell>{children}</Shell>;
+}
+
+function Root() {
+  const [me, setMe] = useState<MeData | null>(null);
+  const [mode, setModeState] = useState<Mode>((localStorage.getItem("hp.mode") as Mode) ?? "work");
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const navigate = useNavigate();
+
+  const reload = useCallback(async () => {
+    if (!isLoggedIn()) return setMe(null);
+    try {
+      setMe(await api<MeData>("GET", "/v1/me"));
+    } catch {
+      setMe(null);
+    }
+  }, []);
+  const logout = useCallback(() => {
+    api("POST", "/v1/auth/logout").catch(() => {});
+    saveTokens(null);
+    setMe(null);
+    navigate("/login");
+  }, [navigate]);
+
+  useEffect(() => {
+    setOnLoggedOut(() => navigate("/login"));
+    reload();
+  }, [reload, navigate]);
+
+  // Keep the Find work / Hire toggle in step with deep links and back/forward.
+  const { pathname } = useLocation();
+  useEffect(() => {
+    const m: Mode | null = pathname.startsWith("/hire") ? "hire" : pathname.startsWith("/jobs") || pathname.startsWith("/grow") ? "work" : null;
+    if (m) {
+      localStorage.setItem("hp.mode", m);
+      setModeState(m);
+    }
+  }, [pathname]);
+
+  const ctx: Ctx = {
+    me, reload, mode, logout,
+    setMode: (m) => {
+      localStorage.setItem("hp.mode", m);
+      setModeState(m);
+      navigate(m === "work" ? "/jobs" : "/hire");
+    },
+    toast: (m) => {
+      setToastMsg(m);
+      setTimeout(() => setToastMsg(null), 3500);
+    },
+  };
+
+  return (
+    <AppCtx.Provider value={ctx}>
+      <Routes>
+        <Route path="/" element={isLoggedIn() ? <Navigate to={mode === "hire" ? "/hire" : "/jobs"} replace /> : <Landing />} />
+        <Route path="/welcome" element={<Landing />} />
+        <Route path="/login" element={<Login />} />
+        <Route path="/onboarding" element={isLoggedIn() ? <Onboarding /> : <Navigate to="/login" />} />
+        <Route path="/jobs" element={<Gate><Feed /></Gate>} />
+        <Route path="/jobs/:id" element={<Gate><JobDetail /></Gate>} />
+        <Route path="/hire" element={<Gate><MyJobs /></Gate>} />
+        <Route path="/hire/new" element={<Gate><PostJob /></Gate>} />
+        <Route path="/hire/workers" element={<Gate><NearbyWorkers /></Gate>} />
+        <Route path="/work" element={<Gate><Work /></Gate>} />
+        <Route path="/handshake/:id" element={<Gate><HandshakePage /></Gate>} />
+        <Route path="/shift/:id" element={<Gate><ShiftPage /></Gate>} />
+        <Route path="/wallet" element={<Gate><Wallet /></Gate>} />
+        <Route path="/wallet/statement" element={<Gate><Statement /></Gate>} />
+        <Route path="/wallet/added" element={<Gate><WalletAdded /></Gate>} />
+        <Route path="/me" element={<Gate><Me /></Gate>} />
+        <Route path="/support" element={<Gate><Support /></Gate>} />
+        <Route path="/grow" element={<Gate><Grow /></Gate>} />
+        <Route path="/grow/assessments/:id" element={<Gate><AssessmentPage /></Gate>} />
+        <Route path="/grow/assessments/:id/test" element={<Gate><TestPage /></Gate>} />
+        <Route path="/business" element={<Gate><BusinessConsole /></Gate>} />
+        {/* Admin: its own area and layout, outside the worker/hirer app. */}
+        <Route path="/admin" element={<AdminShell><AdminOverview /></AdminShell>} />
+        <Route path="/admin/users" element={<AdminShell><AdminUsers /></AdminShell>} />
+        <Route path="/admin/users/:id" element={<AdminShell><AdminUserDetail /></AdminShell>} />
+        <Route path="/admin/businesses" element={<AdminShell><AdminBusinesses /></AdminShell>} />
+        <Route path="/admin/jobs" element={<AdminShell><AdminJobs /></AdminShell>} />
+        <Route path="/admin/custom-requests" element={<AdminShell><AdminCustomRequests /></AdminShell>} />
+        <Route path="/admin/disputes" element={<AdminShell><AdminDisputes /></AdminShell>} />
+        <Route path="/admin/safety" element={<AdminShell><AdminSafety /></AdminShell>} />
+        <Route path="/admin/support" element={<AdminShell><AdminSupport /></AdminShell>} />
+        <Route path="/admin/vetting" element={<AdminShell><AdminVetting /></AdminShell>} />
+        <Route path="/admin/centres" element={<AdminShell><AdminCentres /></AdminShell>} />
+        <Route path="/admin/skills" element={<AdminShell><AdminSkills /></AdminShell>} />
+        <Route path="/admin/questions" element={<AdminShell><AdminQuestions /></AdminShell>} />
+        <Route path="/admin/training" element={<AdminShell><AdminTraining /></AdminShell>} />
+        <Route path="/admin/payouts" element={<AdminShell><AdminPayouts /></AdminShell>} />
+        <Route path="/admin/social" element={<AdminShell><AdminSocial /></AdminShell>} />
+        <Route path="/admin/audit" element={<AdminShell><AdminAudit /></AdminShell>} />
+        <Route path="/admin/settings" element={<AdminShell><AdminSettings /></AdminShell>} />
+        <Route path="/admin/*" element={<Navigate to="/admin" replace />} />
+        <Route path="/p/:handle" element={<PublicProfile />} />
+        <Route path="/v/:number" element={<CertificatePage />} />
+        <Route path="/b/:id" element={<PublicBusiness />} />
+        <Route path="/t/:token" element={<TrackPage />} />
+        <Route path="/g/:token" element={<GuarantorPage />} />
+        <Route path="*" element={<Navigate to={mode === "hire" ? "/hire" : "/jobs"} replace />} />
+      </Routes>
+      <LivenessHost />
+      <PinHost />
+      <OfflineBanner />
+      {toastMsg && <div className="toast" role="status">{toastMsg}</div>}
+    </AppCtx.Provider>
+  );
+}
+
+export function App() {
+  return (
+    <BrowserRouter>
+      <Root />
+    </BrowserRouter>
+  );
+}

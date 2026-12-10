@@ -1,0 +1,522 @@
+<!DOCTYPE html>
+<html lang="en-NG">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Hourpay · Design System Preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600&family=Schibsted+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="tokens.css" />
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg-canvas); color: var(--text-primary);
+    font-family: var(--font-sans); font-size: var(--text-md); line-height: var(--leading-normal);
+    -webkit-font-smoothing: antialiased;
+    transition: background var(--dur-base), color var(--dur-base);
+  }
+  .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+  :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+
+  header.top {
+    position: sticky; top: 0; z-index: var(--z-nav);
+    display: flex; align-items: center; justify-content: space-between; gap: var(--space-4);
+    padding: var(--space-3) var(--space-4); background: var(--bg-canvas);
+    border-bottom: var(--border-hair) solid var(--line-subtle);
+  }
+  .logo { display: flex; align-items: center; gap: var(--space-2); font-weight: 700; font-size: var(--text-lg); letter-spacing: -0.01em; }
+  .logo-mark {
+    width: 32px; height: 28px; white-space: nowrap; border: var(--border-stamp) solid var(--line-ink); border-radius: var(--radius-xs);
+    display: flex; align-items: center; justify-content: center; font-family: var(--font-mono); font-size: 13px; font-weight: 600;
+  }
+  .logo-mark span { color: var(--brand-text); }
+  main { max-width: var(--container-max); margin: 0 auto; padding: var(--space-6) var(--space-4) var(--space-16); }
+  h1 { font-size: var(--text-2xl); line-height: var(--leading-tight); margin: 0 0 var(--space-2); letter-spacing: -0.02em; }
+  h2 { font-size: var(--text-xl); margin: var(--space-12) 0 var(--space-4); letter-spacing: -0.01em; display: flex; align-items: baseline; gap: var(--space-3); }
+  h2 .idx { font-family: var(--font-mono); font-size: var(--text-sm); color: var(--text-muted); }
+  .lede { color: var(--text-secondary); max-width: 62ch; margin: 0; }
+  .overline { font-size: var(--text-xs); font-weight: 600; letter-spacing: var(--tracking-caps); text-transform: uppercase; color: var(--text-muted); }
+
+  /* Segmented theme switch */
+  .seg { display: inline-flex; border: var(--border-strong) solid var(--line-strong); border-radius: var(--radius-sm); overflow: hidden; }
+  .seg button {
+    font: inherit; font-size: var(--text-sm); font-weight: 500; background: transparent; color: var(--text-secondary);
+    border: 0; padding: 0 var(--space-3); min-height: 36px; cursor: pointer;
+  }
+  .seg button[aria-pressed="true"] { background: var(--text-primary); color: var(--bg-canvas); }
+
+  /* Swatches */
+  .swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: var(--space-3); }
+  .sw { border: var(--border-hair) solid var(--line-subtle); border-radius: var(--radius-md); overflow: hidden; background: var(--bg-surface); }
+  .sw .chip { height: 64px; border-bottom: var(--border-hair) solid var(--line-subtle); }
+  .sw .meta { padding: var(--space-2) var(--space-3); font-size: var(--text-sm); }
+  .sw .meta b { display: block; font-weight: 600; }
+  .sw .meta code { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--text-muted); }
+
+  /* Type specimen */
+  .type-row { display: grid; grid-template-columns: 110px 1fr; gap: var(--space-4); align-items: baseline; padding: var(--space-3) 0; border-bottom: var(--border-hair) dashed var(--line-subtle); }
+  .type-row .overline { margin: 0; }
+
+  /* Buttons */
+  .row { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; }
+  .btn {
+    font: inherit; font-weight: 600; font-size: var(--text-md);
+    min-height: var(--btn-height); padding: 0 var(--space-5); border-radius: var(--btn-radius);
+    border: var(--border-strong) solid transparent; cursor: pointer; display: inline-flex; align-items: center; gap: var(--space-2);
+    transition: background var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
+  }
+  .btn:active { transform: scale(.98); }
+  .btn-primary { background: var(--brand); color: var(--text-on-brand); }
+  .btn-primary:hover { background: var(--brand-hover); }
+  .btn-secondary { background: transparent; color: var(--text-primary); border-color: var(--line-ink); }
+  .btn-secondary:hover { background: var(--bg-sunken); }
+  .btn-accent { background: var(--accent); color: var(--text-on-accent); }
+  .btn-ghost { background: transparent; color: var(--brand-text); }
+  .btn-danger { background: transparent; color: var(--danger); border-color: var(--danger); }
+  .btn[disabled] { opacity: .4; cursor: not-allowed; }
+  .btn-sm { min-height: var(--btn-height-sm); padding: 0 var(--space-3); font-size: var(--text-sm); }
+  .spinner { width: 16px; height: 16px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* Stamps */
+  .stamp {
+    display: inline-flex; align-items: center; gap: 6px; font-family: var(--font-mono); font-weight: 600; font-size: var(--text-xs);
+    letter-spacing: var(--tracking-caps); text-transform: uppercase; padding: 3px 8px; border: var(--border-stamp) solid currentColor;
+    border-radius: var(--stamp-radius); line-height: 1.2;
+  }
+  .stamp.funded { color: var(--text-on-accent); background: var(--accent); border-color: var(--text-primary); }
+  [data-theme="dark"] .stamp.funded { border-color: var(--accent); }
+  .stamp.approved { color: var(--success); }
+  .stamp.paid { color: var(--brand-text); }
+  .stamp.disputed { color: var(--danger); }
+  .stamp.pending { color: var(--text-muted); border-style: dashed; }
+  .stamp.verified { color: var(--brand-text); }
+
+  /* Phones */
+  .screens { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: var(--space-6); align-items: start; }
+  .phone {
+    background: var(--bg-canvas); border: var(--border-strong) solid var(--line-strong); border-radius: 28px;
+    padding: var(--space-4) var(--space-4) 0; max-width: 380px; width: 100%; margin: 0 auto; overflow: hidden; position: relative;
+    min-height: 680px; display: flex; flex-direction: column;
+  }
+  .phone .caption { text-align: center; margin-top: var(--space-2); }
+  .status { display: flex; justify-content: space-between; font-family: var(--font-mono); font-size: var(--text-xs); color: var(--text-muted); margin-bottom: var(--space-3); }
+  .scr-title { display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--space-3); }
+  .scr-title h3 { margin: 0; font-size: var(--text-xl); letter-spacing: -0.01em; }
+  .mode { font-size: var(--text-xs); font-weight: 600; border: var(--border-hair) solid var(--line-strong); border-radius: var(--radius-full); padding: 4px 10px; color: var(--text-secondary); }
+  .chips { display: flex; gap: var(--space-2); overflow-x: auto; padding-bottom: var(--space-3); scrollbar-width: none; }
+  .fchip { flex: none; height: var(--chip-height); padding: 0 12px; display: inline-flex; align-items: center; border-radius: var(--radius-full); border: var(--border-hair) solid var(--line-strong); font-size: var(--text-sm); color: var(--text-secondary); background: var(--bg-surface); }
+  .fchip.on { background: var(--brand-soft); border-color: var(--brand); color: var(--brand-text); font-weight: 600; }
+
+  /* Job ticket */
+  .ticket {
+    --notch: 9px;
+    background: var(--bg-surface); border: var(--border-hair) solid var(--line-subtle); border-radius: var(--card-radius);
+    margin-bottom: var(--space-3); position: relative;
+  }
+  .ticket .main { padding: var(--space-4); }
+  .ticket .top { display: flex; gap: var(--space-3); align-items: flex-start; }
+  .cat {
+    width: 40px; height: 40px; flex: none; border-radius: var(--radius-sm); display: grid; place-items: center;
+    background: var(--warm-soft); color: var(--warm);
+  }
+  .ticket h4 { margin: 0; font-size: var(--text-lg); line-height: 1.25; }
+  .hirer { font-size: var(--text-sm); color: var(--text-secondary); display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .dot { width: 3px; height: 3px; background: var(--text-muted); border-radius: 50%; }
+  .facts { display: flex; gap: var(--space-4); margin-top: var(--space-3); font-size: var(--text-sm); color: var(--text-secondary); flex-wrap: wrap; }
+  .rate { font-family: var(--font-mono); font-weight: 600; font-size: var(--text-xl); color: var(--text-primary); }
+  .rate small { font-size: var(--text-sm); color: var(--text-muted); font-weight: 500; }
+  .perf { position: relative; height: 0; border-top: var(--border-strong) dashed var(--line-strong); margin: 0 var(--space-3); }
+  .perf::before, .perf::after {
+    content: ""; position: absolute; top: calc(var(--notch) * -1); width: calc(var(--notch) * 2); height: calc(var(--notch) * 2);
+    background: var(--bg-canvas); border: var(--border-hair) solid var(--line-subtle); border-radius: 50%;
+  }
+  .perf::before { left: calc(-1 * var(--space-3) - var(--notch) - 1px); clip-path: inset(0 0 0 50%); }
+  .perf::after { right: calc(-1 * var(--space-3) - var(--notch) - 1px); clip-path: inset(0 50% 0 0); }
+  .stub { display: flex; justify-content: space-between; align-items: center; padding: var(--space-3) var(--space-4); }
+  .stub .total { font-family: var(--font-mono); font-weight: 600; }
+  .stub .lbl { font-size: var(--text-xs); color: var(--text-muted); display: block; }
+  .newdot { position: absolute; top: 14px; right: 14px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+
+  /* Bottom nav */
+  .spacer { flex: 1; }
+  .bnav { display: grid; grid-template-columns: repeat(4, 1fr); border-top: var(--border-hair) solid var(--line-subtle); margin: 0 calc(-1 * var(--space-4)); background: var(--bg-surface); }
+  .bnav a { display: grid; place-items: center; gap: 2px; padding: 10px 0 14px; font-size: 11px; font-weight: 600; color: var(--text-muted); text-decoration: none; min-height: var(--nav-height); }
+  .bnav a.on { color: var(--brand-text); }
+  .bnav svg { width: 22px; height: 22px; }
+
+  /* Sheet */
+  .sheet-wrap { position: absolute; inset: 0; background: var(--scrim); display: flex; align-items: flex-end; }
+  .sheet { background: var(--bg-surface); width: 100%; border-radius: var(--sheet-radius) var(--sheet-radius) 0 0; padding: var(--space-3) var(--space-4) var(--space-6); box-shadow: var(--shadow-sheet); }
+  .handle { width: 40px; height: 4px; border-radius: 2px; background: var(--line-strong); margin: 0 auto var(--space-4); }
+  .field-label { font-size: var(--text-sm); font-weight: 600; margin-bottom: 6px; display: block; }
+  .money-field { display: flex; align-items: center; border: var(--border-strong) solid var(--brand); border-radius: var(--input-radius); background: var(--bg-sunken); height: var(--input-height); }
+  .money-field button { width: 52px; height: 100%; border: 0; background: transparent; color: var(--text-primary); font-size: 22px; cursor: pointer; }
+  .money-field .val { flex: 1; text-align: center; font-family: var(--font-mono); font-size: var(--text-xl); font-weight: 600; }
+  .guide { font-size: var(--text-sm); color: var(--text-secondary); margin: 8px 0 var(--space-4); }
+  .bandbar { position: relative; height: 6px; border-radius: 3px; background: var(--bg-sunken); margin: 6px 0 4px; }
+  .bandbar .band { position: absolute; left: 25%; right: 30%; top: 0; bottom: 0; background: var(--brand-soft); border: 1px solid var(--brand); border-radius: 3px; }
+  .bandbar .you { position: absolute; left: 58%; top: -4px; width: 3px; height: 14px; background: var(--text-primary); border-radius: 1px; }
+  .sum { display: grid; grid-template-columns: 1fr auto; gap: 6px var(--space-3); font-size: var(--text-sm); padding: var(--space-3); border: var(--border-hair) dashed var(--line-strong); border-radius: var(--radius-sm); margin-bottom: var(--space-4); }
+  .sum .mono { text-align: right; }
+  .sum .strong { font-weight: 700; color: var(--text-primary); font-size: var(--text-md); }
+
+  /* Wallet */
+  .balance { padding: var(--space-5) var(--space-4); background: var(--bg-surface); border: var(--border-hair) solid var(--line-subtle); border-radius: var(--card-radius); }
+  .balance .hero { font-family: var(--font-mono); font-size: var(--text-3xl); font-weight: 600; letter-spacing: -0.02em; line-height: 1.1; margin: 4px 0 var(--space-4); }
+  .split { display: flex; height: 8px; border-radius: 4px; overflow: hidden; gap: 2px; margin-bottom: var(--space-3); }
+  .split i { display: block; }
+  .legend { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--space-2); font-size: var(--text-xs); color: var(--text-secondary); }
+  .legend b { display: block; font-family: var(--font-mono); font-size: var(--text-sm); color: var(--text-primary); }
+  .sq { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; }
+  .ledger { margin-top: var(--space-4); }
+  .li { display: grid; grid-template-columns: 36px 1fr auto; gap: var(--space-3); align-items: center; padding: var(--space-3) 0; border-bottom: var(--border-hair) solid var(--line-subtle); }
+  .li .ic { width: 36px; height: 36px; border-radius: var(--radius-sm); background: var(--bg-sunken); display: grid; place-items: center; color: var(--text-secondary); }
+  .li .d { font-size: var(--text-sm); }
+  .li .d small { display: block; color: var(--text-muted); font-family: var(--font-mono); font-size: 11px; }
+  .li .amt { font-family: var(--font-mono); font-weight: 600; text-align: right; font-size: var(--text-sm); }
+  .li .amt.in { color: var(--success); }
+
+  /* Active shift */
+  .shift { background: var(--bg-surface); border: var(--border-hair) solid var(--line-subtle); border-radius: var(--card-radius); padding: var(--space-4); display: grid; grid-template-columns: 96px 1fr; gap: var(--space-4); align-items: center; }
+  .ring { width: 96px; height: 96px; }
+  .ring text { font-family: var(--font-mono); font-weight: 600; fill: var(--text-primary); }
+  .ts { margin-top: var(--space-4); border: var(--border-hair) solid var(--line-subtle); border-radius: var(--card-radius); background: var(--bg-surface); }
+  .ts-row { display: grid; grid-template-columns: 1fr auto auto; gap: var(--space-3); align-items: center; padding: var(--space-3) var(--space-4); border-bottom: var(--border-hair) dashed var(--line-subtle); font-size: var(--text-sm); }
+  .ts-row:last-child { border-bottom: 0; }
+  .ts-row .mono { color: var(--text-secondary); }
+  .sos-bar {
+    margin: var(--space-4) calc(-1 * var(--space-4)) 0; background: var(--sos-bg); color: var(--sos-text);
+    display: flex; align-items: center; justify-content: center; gap: var(--space-3); min-height: 60px; font-weight: 700; letter-spacing: .02em;
+    border: 0; width: calc(100% + 2 * var(--space-4)); font: inherit; font-weight: 700; cursor: pointer; position: relative; overflow: hidden;
+  }
+  .sos-bar .fill { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--sos-bg-pressed); transition: width 1.5s linear; }
+  .sos-bar.holding .fill { width: 100%; }
+  .sos-bar span { position: relative; }
+  .sos-hint { font-size: var(--text-xs); text-align: center; color: var(--text-muted); margin-top: 6px; }
+
+  /* Inputs & states */
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: var(--space-6); }
+  .tf label { font-size: var(--text-sm); font-weight: 600; display: block; margin-bottom: 6px; }
+  .tf .box { height: var(--input-height); border: var(--border-strong) solid var(--line-strong); border-radius: var(--input-radius); background: var(--bg-surface); display: flex; align-items: center; padding: 0 var(--space-4); font-size: var(--text-md); color: var(--text-primary); }
+  .tf .box.focus { border-color: var(--brand); outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .tf .box.err { border-color: var(--danger); }
+  .tf .help { font-size: var(--text-sm); color: var(--text-muted); margin-top: 6px; }
+  .tf .help.err { color: var(--danger); display: flex; gap: 6px; align-items: center; }
+  .prefix { color: var(--text-muted); font-family: var(--font-mono); margin-right: var(--space-2); padding-right: var(--space-2); border-right: 1px solid var(--line-subtle); }
+  .card { background: var(--bg-surface); border: var(--border-hair) solid var(--line-subtle); border-radius: var(--card-radius); padding: var(--space-4); }
+  .skel { background: var(--bg-sunken); border-radius: var(--radius-xs); height: 12px; margin-bottom: 8px; }
+  .banner { display: flex; gap: var(--space-3); align-items: flex-start; padding: var(--space-3) var(--space-4); border-radius: var(--radius-sm); font-size: var(--text-sm); border-left: 4px solid; }
+  .banner.info { background: var(--info-soft); border-color: var(--info); }
+  .banner.warn { background: var(--warning-soft); border-color: var(--warning); }
+  .banner.ok { background: var(--success-soft); border-color: var(--success); }
+  .trust { display: flex; align-items: center; gap: var(--space-3); }
+  .avatar { width: 48px; height: 48px; border-radius: var(--radius-sm); background: var(--warm-soft); color: var(--warm); display: grid; place-items: center; font-weight: 700; }
+  .why { font-size: var(--text-sm); color: var(--text-secondary); margin: 0 0 var(--space-4); padding: var(--space-3); background: var(--bg-surface); border: var(--border-hair) solid var(--line-subtle); border-radius: var(--radius-sm); }
+  .cam { background: var(--bg-surface); border: var(--border-hair) solid var(--line-subtle); border-radius: var(--card-radius); display: grid; place-items: center; padding: var(--space-4); }
+  .oval { width: 200px; height: 240px; }
+  .hint { text-align: center; font-weight: 600; color: var(--success); margin: var(--space-3) 0 0; }
+  .hs-card { background: var(--bg-surface); border: var(--border-hair) solid var(--line-subtle); border-radius: var(--card-radius); --notch: 9px; }
+  .hs-person { display: flex; gap: var(--space-3); align-items: center; padding: var(--space-4); }
+  .avatar.lg { width: 64px; height: 64px; font-size: var(--text-lg); }
+  .hs-code { padding: var(--space-4); text-align: center; }
+  .code { font-size: 44px; font-weight: 600; letter-spacing: 0.3em; margin: 4px 0; padding-left: 0.3em; }
+  footer { margin-top: var(--space-16); color: var(--text-muted); font-size: var(--text-sm); border-top: var(--border-hair) solid var(--line-subtle); padding-top: var(--space-4); }
+  @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="logo"><img src="../apps/web/public/logo.png" alt="Hourpay" style="height:32px;width:auto" /> <span class="overline" style="margin-left:8px">Design System v1.0</span></div>
+  <div class="seg" role="group" aria-label="Theme">
+    <button type="button" data-set="light" aria-pressed="true">Light</button>
+    <button type="button" data-set="dark" aria-pressed="false">Dark</button>
+  </div>
+</header>
+
+<main>
+  <p class="overline">The Time Card</p>
+  <h1>Paper, ink, stamps and receipts.</h1>
+  <p class="lede">Hourpay's interface borrows from things Nigerians already trust as proof that work was done and money changed hands: the time card, the receipt and the rubber stamp. Amounts are always monospaced, and status is always stamped.</p>
+
+  <h2><span class="idx">01</span>Colour</h2>
+  <div class="swatches" id="swatches"></div>
+
+  <h2><span class="idx">02</span>Type</h2>
+  <div>
+    <div class="type-row"><p class="overline">3xl · mono</p><div class="mono" style="font-size:var(--text-3xl);font-weight:600;letter-spacing:-.02em">₦184,250.00</div></div>
+    <div class="type-row"><p class="overline">2xl · title</p><div style="font-size:var(--text-2xl);font-weight:700;letter-spacing:-.02em">Jobs near you</div></div>
+    <div class="type-row"><p class="overline">xl · section</p><div style="font-size:var(--text-xl);font-weight:600">Electrical wiring, 3-bedroom flat</div></div>
+    <div class="type-row"><p class="overline">md · body</p><div>The hirer has already deposited this money. It's held safely until your hours are approved.</div></div>
+    <div class="type-row"><p class="overline">sm · meta</p><div style="font-size:var(--text-sm);color:var(--text-secondary)">2.4 km · Bodija, Ibadan · Starts Sat 9:00</div></div>
+    <div class="type-row"><p class="overline">xs · stamp</p><div class="row"><span class="stamp funded">Funded</span><span class="stamp approved">Approved</span><span class="stamp paid">Paid</span><span class="stamp pending">Pending</span><span class="stamp disputed">Disputed</span><span class="stamp verified">Verified+</span></div></div>
+  </div>
+
+  <h2><span class="idx">03</span>Actions</h2>
+  <div class="row">
+    <button class="btn btn-primary">Accept ₦3,000/h</button>
+    <button class="btn btn-secondary">Counter offer</button>
+    <button class="btn btn-accent">Fund job · <span class="mono">₦26,400</span></button>
+    <button class="btn btn-ghost">View profile</button>
+    <button class="btn btn-danger">Cancel job</button>
+    <button class="btn btn-primary" aria-busy="true"><span class="spinner" aria-hidden="true"></span>Funding…</button>
+    <button class="btn btn-primary" disabled>Accept</button>
+    <button class="btn btn-secondary btn-sm">Small · dense</button>
+  </div>
+
+  <h2><span class="idx">04</span>Screens</h2>
+  <div class="screens">
+
+    <!-- FEED -->
+    <div>
+      <div class="phone" aria-label="Worker job feed">
+        <div class="status"><span>9:41</span><span>4G ▮▮▮</span></div>
+        <div class="scr-title"><h3>Jobs near you</h3><span class="mode">Find work</span></div>
+        <div class="chips"><span class="fchip on">Electrician</span><span class="fchip">Within 10 km</span><span class="fchip">Today</span><span class="fchip">Verified hirers</span></div>
+
+        <article class="ticket">
+          <span class="newdot" aria-label="New"></span>
+          <div class="main">
+            <div class="top">
+              <div class="cat" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/></svg></div>
+              <div>
+                <h4>Rewire 3-bedroom flat, change DB box</h4>
+                <div class="hirer">Mrs. Okafor <span class="dot"></span> ★ 4.8 <span class="dot"></span> L2 verified</div>
+              </div>
+            </div>
+            <div class="facts">
+              <div><div class="rate">₦3,000<small>/h</small></div></div>
+              <div>6 h/day × 2 days<br><span class="mono">2.4 km</span> · Bodija</div>
+            </div>
+          </div>
+          <div class="perf" aria-hidden="true"></div>
+          <div class="stub"><div><span class="lbl">Total you earn</span><span class="total">₦36,000</span></div><span class="stamp funded">Funded</span></div>
+        </article>
+
+        <article class="ticket">
+          <div class="main">
+            <div class="top">
+              <div class="cat" aria-hidden="true" style="background:var(--brand-soft);color:var(--brand-text)"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18M5 21V8l7-5 7 5v13M9 21v-6h6v6"/></svg></div>
+              <div>
+                <h4>Install inverter + 4 solar panels</h4>
+                <div class="hirer">Greenfield Schools <span class="dot"></span> ★ 4.6 <span class="dot"></span> Business</div>
+              </div>
+            </div>
+            <div class="facts">
+              <div><div class="rate">₦4,500<small>/h</small></div></div>
+              <div>8 h/day × 1 day<br><span class="mono">7.9 km</span> · Ring Road</div>
+            </div>
+          </div>
+          <div class="perf" aria-hidden="true"></div>
+          <div class="stub"><div><span class="lbl">Offer expires in</span><span class="total">00:23:41</span></div><span class="stamp funded">Funded</span></div>
+        </article>
+
+        <div class="spacer"></div>
+        <nav class="bnav" aria-label="Main">
+          <a class="on" href="#"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>Jobs</a>
+          <a href="#"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Work</a>
+          <a href="#"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M16 12h2"/></svg>Wallet</a>
+          <a href="#"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="4" width="14" height="16" rx="2"/><circle cx="12" cy="10" r="3"/><path d="M8 17c1-2 7-2 8 0"/></svg>Me</a>
+        </nav>
+      </div>
+      <p class="caption overline">Feed · JobTicket</p>
+    </div>
+
+    <!-- COUNTER SHEET -->
+    <div>
+      <div class="phone" aria-label="Counter offer sheet">
+        <div class="status"><span>9:42</span><span>4G ▮▮▮</span></div>
+        <div class="scr-title"><h3>Job detail</h3></div>
+        <div class="skel" style="width:80%"></div><div class="skel" style="width:60%"></div><div class="skel" style="width:70%"></div>
+        <div class="sheet-wrap">
+          <div class="sheet" role="dialog" aria-label="Counter offer">
+            <div class="handle"></div>
+            <p class="overline" style="margin:0 0 4px">Your counter</p>
+            <h3 style="margin:0 0 var(--space-4);font-size:var(--text-xl)">Rewire 3-bedroom flat</h3>
+            <span class="field-label">Your rate per hour</span>
+            <div class="money-field"><button aria-label="Decrease ₦100">−</button><div class="val">₦3,500</div><button aria-label="Increase ₦100">+</button></div>
+            <div class="bandbar" aria-hidden="true"><div class="band"></div><div class="you"></div></div>
+            <p class="guide">Most electricians near you charge <span class="mono">₦2,500–₦4,000/h</span>. Posted rate: <span class="mono">₦3,000/h</span>.</p>
+            <div class="sum">
+              <span>6 h/day × 2 days</span><span class="mono">12 h</span>
+              <span>Gross</span><span class="mono">₦42,000</span>
+              <span>Platform fee (5%)</span><span class="mono">−₦2,100</span>
+              <span class="strong">You receive</span><span class="mono strong">₦39,900</span>
+            </div>
+            <button class="btn btn-primary" style="width:100%;justify-content:center;min-height:56px">Send counter · <span class="mono">+₦500/h</span></button>
+            <p class="sos-hint" style="margin-top:10px">The hirer can accept, decline or counter once more.</p>
+          </div>
+        </div>
+      </div>
+      <p class="caption overline">Negotiate · BottomSheet + MoneyField</p>
+    </div>
+
+    <!-- ACTIVE SHIFT -->
+    <div>
+      <div class="phone" aria-label="Active shift">
+        <div class="status"><span>13:05</span><span>4G ▮▮▯</span></div>
+        <div class="scr-title"><h3>On shift</h3><span class="stamp approved" style="font-size:10px">Clocked in</span></div>
+        <div class="shift">
+          <svg class="ring" viewBox="0 0 100 100" role="img" aria-label="3 hours 5 minutes of 6 hours">
+            <circle cx="50" cy="50" r="42" fill="none" stroke="var(--bg-sunken)" stroke-width="9"/>
+            <circle cx="50" cy="50" r="42" fill="none" stroke="var(--brand)" stroke-width="9" stroke-dasharray="263.9" stroke-dashoffset="128" transform="rotate(-90 50 50)" stroke-linecap="butt"/>
+            <text x="50" y="50" text-anchor="middle" font-size="17">3:05</text>
+            <text x="50" y="66" text-anchor="middle" font-size="9" style="fill:var(--text-muted)">of 6:00</text>
+          </svg>
+          <div>
+            <div style="font-weight:600">Rewire 3-bedroom flat</div>
+            <div style="font-size:var(--text-sm);color:var(--text-secondary)">Mrs. Okafor · 14 Bodija Rd</div>
+            <div style="font-size:var(--text-sm);margin-top:6px">Earned so far <span class="mono" style="font-weight:600">₦9,250</span></div>
+          </div>
+        </div>
+        <div class="banner info" style="margin-top:var(--space-3)"><span aria-hidden="true">◎</span><span>Sharing your location with <b>Ada (sister)</b> until you clock out.</span></div>
+        <div class="ts">
+          <div class="ts-row"><span>Sat 14 Dec</span><span class="mono">09:58 → —</span><span class="stamp pending">Live</span></div>
+          <div class="ts-row"><span>Fri 13 Dec</span><span class="mono">10:02 → 16:04</span><span class="stamp approved">Approved</span></div>
+          <div class="ts-row"><span>Thu 12 Dec</span><span class="mono">09:55 → 15:50</span><span class="stamp paid">Paid</span></div>
+        </div>
+        <div class="spacer"></div>
+        <button class="btn btn-secondary" style="width:100%;justify-content:center">Clock out</button>
+        <button class="sos-bar" id="sos" aria-describedby="sosHint"><span class="fill"></span><span>● HOLD FOR SOS · 112</span></button>
+        <p class="sos-hint" id="sosHint" style="margin-bottom:12px">Hold 1.5 s to call 112 and alert your safety contacts.</p>
+      </div>
+      <p class="caption overline">Active shift · HourRing + SOSButton</p>
+    </div>
+
+    <!-- WALLET -->
+    <div>
+      <div class="phone" aria-label="Wallet">
+        <div class="status"><span>18:20</span><span>Wi-Fi</span></div>
+        <div class="scr-title"><h3>Wallet</h3><span class="mode">Find work</span></div>
+        <div class="balance">
+          <span class="overline">Withdrawable</span>
+          <div class="hero">₦57,630</div>
+          <div class="split" aria-hidden="true">
+            <i style="flex:57;background:var(--brand)"></i><i style="flex:18;background:var(--accent)"></i><i style="flex:36;background:var(--line-strong)"></i>
+          </div>
+          <div class="legend">
+            <div><span class="sq" style="background:var(--brand)"></span>Withdrawable<b>₦57,630</b></div>
+            <div><span class="sq" style="background:var(--accent)"></span>Pending approval<b>₦18,500</b></div>
+            <div><span class="sq" style="background:var(--line-strong)"></span>Upcoming (funded)<b>₦36,000</b></div>
+          </div>
+          <div class="row" style="margin-top:var(--space-4)">
+            <button class="btn btn-primary" style="flex:1;justify-content:center">Withdraw</button>
+            <button class="btn btn-secondary" style="flex:1;justify-content:center">Statement</button>
+          </div>
+        </div>
+        <div class="ledger">
+          <div class="li"><div class="ic">↓</div><div class="d">Released: Rewire flat (day 2)<small>HP-REL-8F2K91</small></div><div class="amt in">+₦17,100</div></div>
+          <div class="li"><div class="ic">◷</div><div class="d">Micro-pension (3%)<small>to your RSA · PFA partner</small></div><div class="amt">−₦540</div></div>
+          <div class="li"><div class="ic">↑</div><div class="d">Withdrawal to GTBank ••42<small>HP-WDL-2210AA</small></div><div class="amt">−₦40,000</div></div>
+        </div>
+      </div>
+      <p class="caption overline">Wallet · BalanceCard + LedgerItem</p>
+    </div>
+
+    <!-- LIVENESS CAPTURE -->
+    <div>
+      <div class="phone" aria-label="Liveness check at arrival">
+        <div class="status"><span>09:57</span><span>4G ▮▮▮</span></div>
+        <div class="scr-title"><h3>Quick face check</h3><span class="mode">1 of 2</span></div>
+        <p class="why">You're starting a <b>childcare</b> shift. We check it's you every time to protect families.</p>
+        <div class="cam" aria-hidden="true">
+          <svg viewBox="0 0 200 240" class="oval">
+            <ellipse cx="100" cy="118" rx="74" ry="96" fill="none" stroke="var(--line-strong)" stroke-width="5"/>
+            <ellipse cx="100" cy="118" rx="74" ry="96" fill="none" stroke="var(--brand)" stroke-width="5" pathLength="100" stroke-dasharray="100" stroke-dashoffset="28" stroke-linecap="round" transform="scale(-1 1) translate(-200 0)"/>
+            <circle cx="100" cy="100" r="30" fill="var(--bg-sunken)"/>
+            <path d="M52 200c8-34 30-50 48-50s40 16 48 50" fill="var(--bg-sunken)"/>
+          </svg>
+        </div>
+        <p class="hint" role="status">✓ Good light · Hold still…</p>
+        <div class="spacer"></div>
+        <div class="row" style="justify-content:center;gap:var(--space-2);font-size:var(--text-xs);color:var(--text-muted)">
+          <span>Live capture only</span><span class="dot"></span><span>Deleted after 90 days</span>
+        </div>
+        <button class="sos-bar" style="min-height:52px" tabindex="-1"><span>● HOLD FOR SOS · 112</span></button>
+        <p class="sos-hint" style="margin-bottom:12px">SOS never needs a face check.</p>
+      </div>
+      <p class="caption overline">Step-up · LivenessCapture</p>
+    </div>
+
+    <!-- DOOR HANDSHAKE -->
+    <div>
+      <div class="phone" aria-label="Door handshake, worker view">
+        <div class="status"><span>09:59</span><span>4G ▮▮▮</span></div>
+        <div class="scr-title"><h3>At the door</h3><span class="stamp approved" style="font-size:10px">Both verified</span></div>
+        <div class="hs-card">
+          <div class="hs-person">
+            <div class="avatar lg">CO</div>
+            <div>
+              <span class="overline">Your hirer</span>
+              <div style="font-weight:600;font-size:var(--text-lg)">Chioma Okafor</div>
+              <div style="font-size:var(--text-sm);color:var(--success)">● Face verified just now · 09:58</div>
+            </div>
+          </div>
+          <div class="perf" aria-hidden="true"></div>
+          <div class="hs-code">
+            <span class="overline">Say this code at the gate</span>
+            <div class="code mono" aria-label="Handshake code 4 8 2 1">4821</div>
+            <span style="font-size:var(--text-sm);color:var(--text-secondary)">Chioma's screen shows the same code.</span>
+          </div>
+        </div>
+        <div class="banner ok" style="margin-top:var(--space-3)"><span aria-hidden="true">✓</span><span>Clock-in confirmed. Ada (sister) knows you've started.</span></div>
+        <div class="spacer"></div>
+        <button class="btn btn-primary" style="width:100%;justify-content:center;min-height:56px">Start work</button>
+        <button class="btn btn-ghost" style="width:100%;justify-content:center;margin-top:var(--space-2)">Leave safely</button>
+        <p class="sos-hint" style="margin-bottom:12px">Leaving safely has no penalty. We'll review it with you.</p>
+      </div>
+      <p class="caption overline">Door Handshake · mutual liveness</p>
+    </div>
+  </div>
+
+  <h2><span class="idx">05</span>Inputs &amp; states</h2>
+  <div class="grid2">
+    <div class="tf"><label>Phone number</label><div class="box"><span class="prefix">+234</span><span class="mono">803 123 4567</span></div><div class="help">We'll send a 6-digit code by SMS.</div></div>
+    <div class="tf"><label>Rate per hour</label><div class="box focus"><span class="prefix">₦</span><span class="mono">3,000</span></div><div class="help">Focus state: 2 px ring, brand border.</div></div>
+    <div class="tf"><label>NIN</label><div class="box err"><span class="mono">1234 5678 90</span></div><div class="help err" id="ninErr">⚠ NIN must be 11 digits. You entered 10.</div></div>
+    <div class="card"><p class="overline" style="margin-top:0">Skeleton</p><div class="skel" style="width:70%"></div><div class="skel" style="width:90%"></div><div class="skel" style="width:40%"></div></div>
+  </div>
+  <div class="grid2" style="margin-top:var(--space-6)">
+    <div class="banner warn"><span aria-hidden="true">!</span><span>You're offline. Showing saved jobs. Your clock-in will sync when you reconnect.</span></div>
+    <div class="banner ok"><span aria-hidden="true">✓</span><span>₦17,100 released to your wallet. Receipt HP-REL-8F2K91.</span></div>
+    <div class="card trust">
+      <div class="avatar">TA</div>
+      <div><div style="font-weight:600">Tunde Adebayo <span class="stamp verified" style="margin-left:6px">Verified+</span></div>
+      <div style="font-size:var(--text-sm);color:var(--text-secondary)">Trust <span class="mono">87</span> · ★ 4.9 (64) · Rehired 11×</div></div>
+    </div>
+  </div>
+
+  <footer>Tokens: <code class="mono">design-system/tokens.css</code> · Fonts: Schibsted Grotesk, IBM Plex Mono · Every pair shown meets WCAG 2.2 AA in both themes.</footer>
+</main>
+
+<script>
+  const root = document.documentElement;
+  const swatches = [
+    ["Canvas", "--bg-canvas"], ["Surface", "--bg-surface"], ["Sunken", "--bg-sunken"], ["Ink", "--text-primary"],
+    ["Kola green", "--brand"], ["Brand soft", "--brand-soft"], ["Ochre", "--accent"], ["Clay", "--warm"],
+    ["Success", "--success"], ["Warning", "--warning"], ["Info", "--info"], ["SOS", "--sos-bg"]
+  ];
+  function paint() {
+    const cs = getComputedStyle(root);
+    document.getElementById("swatches").innerHTML = swatches.map(([n, v]) =>
+      `<div class="sw"><div class="chip" style="background:var(${v})"></div><div class="meta"><b>${n}</b><code>${v} · ${cs.getPropertyValue(v).trim()}</code></div></div>`
+    ).join("");
+  }
+  function setTheme(t) {
+    root.setAttribute("data-theme", t);
+    document.querySelectorAll(".seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.set === t)));
+    paint();
+  }
+  document.querySelectorAll(".seg button").forEach(b => b.addEventListener("click", () => setTheme(b.dataset.set)));
+  setTheme(matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+
+  // SOS hold demo (does not dial)
+  const sos = document.getElementById("sos");
+  let t;
+  const start = () => { sos.classList.add("holding"); t = setTimeout(() => { sos.querySelector("span:last-child").textContent = "✓ Demo: would call 112 + alert contacts"; }, 1500); };
+  const stop = () => { sos.classList.remove("holding"); clearTimeout(t); };
+  sos.addEventListener("pointerdown", start); ["pointerup", "pointerleave"].forEach(e => sos.addEventListener(e, stop));
+</script>
+</body>
+</html>
