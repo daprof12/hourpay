@@ -18,8 +18,8 @@ import { rateGuide, trustFor, type Trust } from "./trust.js";
 import { perShiftKobo, shiftAmounts } from "./work.js";
 import { CASH, cashRecordFor, directSplit, inAppKobo, isDirect, payInAccount, requireDirectOk } from "./cash.js";
 import { avatarUrl } from "./avatars.js";
-import { sendSms } from "./messaging.js";
 import { balance } from "./ledger.js";
+import { matchJob, notify, type Notice } from "./notify.js";
 
 /** Gross worker pay in kobo for rate × hours × days (hours may be fractional). */
 /** What one worker is paid for the whole job, before fees. Fixed price: the price, as the sum of equal daily shares. */
@@ -115,6 +115,50 @@ export const needsVerifiedPlus = (highSafety: boolean, workerLevel: number) => c
 const verifiedPlusError = (forHirer: boolean) => new ApiError(403, "verified_plus_required", forHirer
   ? "This worker isn't Verified+ yet. Home, family and driving jobs need a worker with two confirmed guarantors"
   : "Home, family and driving jobs need Verified+. Add two guarantors in Me → Verification & trust, then come back", {});
+
+/**
+ * A worker's offer on a listed job: at the posted rate (rateKobo omitted) or their counter. Used by the Apply button
+ * and by auto-apply (opts.auto), so both go through the same checks: ID, vetting, Verified+, cash rules, face check.
+ */
+export async function makeOffer(db: Db, u: { id: string; deviceId: string }, jobId: string, rateKobo?: number, opts: { auto?: boolean } = {}) {
+  await requireKyc(db, u.id);
+  const j = await db.one(`${JOB_SELECT} WHERE j.id=$1`, [jobId]);
+  if (!j || j.status !== "live") throw notFound("Job");
+  if (j.hirer_id === u.id) throw bad("You can't apply to your own job");
+  if (j.invited_worker_id && j.invited_worker_id !== u.id) throw notFound("Job");
+  const blocked = await db.one(`SELECT 1 FROM user_blocks WHERE (blocker_id=$1 AND blocked_id=$2) OR (blocker_id=$2 AND blocked_id=$1)`, [u.id, j.hirer_id]);
+  if (blocked) throw notFound("Job");
+  if (j.vetted_only) {
+    const v = await db.one(`SELECT 1 FROM worker_skills WHERE user_id=$1 AND category=$2 AND vetted_until > now()`, [u.id, j.category]);
+    if (!v) throw new ApiError(403, "vetting_required", "This hirer only accepts workers vetted in this trade. Get vetted from the Grow tab", { category: j.category });
+  }
+  if (j.high_safety) {
+    const lv = await db.one(`SELECT kyc_level FROM users WHERE id=$1`, [u.id]);
+    if (needsVerifiedPlus(true, lv.kyc_level)) throw verifiedPlusError(false);
+  }
+  if (isDirect(j.payment_method)) await requireDirectOk(db, u.id);
+  // Auto-apply runs with no device in hand: it relies on the worker's last face check (within 30 days).
+  await assure(db, u, j.high_safety ? "accept_high_safety" : "send_offer", opts.auto ? { newDevice: false } : {});
+  const rate = rateKobo ?? Number(j.rate_kobo);
+  const cat = await db.one(`SELECT rate_floor_kobo FROM categories WHERE slug=$1`, [j.category]);
+  const min = minRateKobo(Number(cat.rate_floor_kobo), j.pay_type, Number(j.hours_per_day), j.days);
+  if (rate < min) throw belowFloor(min, j.pay_type);
+  const existing = await db.one(`SELECT id FROM offers WHERE job_id=$1 AND worker_id=$2`, [j.id, u.id]);
+  if (existing) throw conflict("offer_exists", "You already made an offer on this job");
+  const o = await db.one(
+    `INSERT INTO offers (job_id, worker_id, rate_kobo, last_actor, expires_at, auto)
+     VALUES ($1,$2,$3,'worker', now() + make_interval(mins => $4), $5) RETURNING *`,
+    [j.id, u.id, rate, config.offerTtlMin, !!opts.auto],
+  );
+  const w = await db.one(`SELECT name FROM users WHERE id=$1`, [u.id]);
+  await notify(db, j.hirer_id, {
+    kind: "offer", ref: `offer:${o.id}:0`,
+    title: `New offer on "${j.title}"`,
+    body: `${shortWorkerName(w?.name ?? "A worker")} ${rate === Number(j.rate_kobo) ? "accepted your rate" : `offered ₦${(rate / 100).toLocaleString("en-NG")}${j.pay_type === "fixed" ? "" : "/h"}`}. Answer before it expires.`,
+    link: "/hire",
+  });
+  return { id: o.id, rateKobo: Number(o.rate_kobo), status: o.status, isCounter: rate !== Number(j.rate_kobo), auto: !!opts.auto };
+}
 
 /** Confirm an engagement from an accepted offer: reserve the slot and move escrow at the agreed rate. */
 async function confirmEngagement(q: Q, offerId: string) {
@@ -303,11 +347,17 @@ export function marketplaceRoutes(app: FastifyInstance, db: Db) {
       return { status: "live", fundedKobo: totalKobo };
     }).then(async (r: any) => {
       if (r.notify) {
-        const w = await db.one(`SELECT phone FROM users WHERE id=$1`, [r.notify]);
         const h = await db.one(`SELECT name FROM users WHERE id=$1`, [req.user!.id]);
-        if (w) await sendSms(w.phone, `${h?.name ? shortWorkerName(h.name) : "A hirer"} wants to hire you for "${r.title}" on Hourpay. Open the app to accept, counter or decline within 24 hours.`);
+        await notify(db, r.notify, {
+          kind: "offer", ref: `direct_hire:${id}`, sms: "always",
+          title: `${h?.name ? shortWorkerName(h.name) : "A hirer"} wants to hire you`,
+          body: `For "${r.title}". Open Hourpay to accept, counter or decline within 24 hours.`,
+          link: `/jobs/${id}`,
+        });
       }
-      return { status: r.status, fundedKobo: r.fundedKobo, alreadyFunded: r.alreadyFunded };
+      // A newly listed job: alert matching workers nearby and apply for those who turned on auto-apply.
+      const match = r.status === "live" && !r.alreadyFunded ? await matchJob(db, id) : undefined;
+      return { status: r.status, fundedKobo: r.fundedKobo, alreadyFunded: r.alreadyFunded, workersAlerted: match ? match.alerted + match.autoApplied : undefined };
     });
   });
 
@@ -319,6 +369,7 @@ export function marketplaceRoutes(app: FastifyInstance, db: Db) {
     if (!j.invited_worker_id) return { ok: true };
     if (!["draft", "live"].includes(j.status) || j.filled > 0) throw conflict("bad_state", "This job is already booked");
     await db.query(`UPDATE jobs SET invited_worker_id=NULL WHERE id=$1`, [(req.params as any).id]);
+    if (j.status === "live") await matchJob(db, (req.params as any).id); // now listed for everyone: alert matching workers
     return { ok: true };
   });
 
@@ -404,17 +455,18 @@ export function marketplaceRoutes(app: FastifyInstance, db: Db) {
     };
   });
 
-  // Worker feed: funded jobs in the worker's trades, either near them ("Near me", the default) or in the
-  // states/cities they chose. Sorted nearest first when we know where they are.
+  // Worker feed: funded jobs either near them ("Near me", the default) or in the states/cities they chose.
+  // Jobs in the worker's own skills come first (matchesSkill), then every other job around them; each group nearest first.
   app.get("/v1/feed", { preHandler: requireUser }, async (req) => {
     const s = await resolveSearch(db, req.user!.id, req.query);
     const skills = await db.query(`SELECT category FROM worker_skills WHERE user_id=$1`, [req.user!.id]);
-    const cats = skills.map((x) => x.category);
+    const cats = new Set(skills.map((x) => x.category as string));
     const rows = await db.query(
       `${JOB_SELECT} WHERE j.status='live' AND u.status='active' AND j.hirer_id <> $1
-          AND (j.invited_worker_id IS NULL ${cats.length ? "AND (j.category = ANY($2::text[]) OR j.category='custom')" : ""} OR j.invited_worker_id = $1)
+          AND (j.invited_worker_id IS NULL OR j.invited_worker_id = $1)
+          AND NOT EXISTS (SELECT 1 FROM user_blocks b WHERE (b.blocker_id=$1 AND b.blocked_id=j.hirer_id) OR (b.blocker_id=j.hirer_id AND b.blocked_id=$1))
         ORDER BY j.created_at DESC LIMIT 500`,
-      cats.length ? [req.user!.id, cats] : [req.user!.id],
+      [req.user!.id],
     );
     const { pay } = z.object({ pay: z.enum(["all", "wallet", "direct"]).default("all") }).parse({ pay: (req.query as any)?.pay ?? undefined });
     if (pay !== "all") for (let i = rows.length - 1; i >= 0; i--) if (isDirect(rows[i].payment_method) !== (pay === "direct")) rows.splice(i, 1);
@@ -425,44 +477,29 @@ export function marketplaceRoutes(app: FastifyInstance, db: Db) {
       // A direct hire for me shows wherever I'm searching, first.
       .map((x) => (x.j.invited_worker_id === req.user!.id && !x.m ? { ...x, m: { d: undefined } } : x))
       .filter((x): x is { j: any; m: { d: number | undefined } } => !!x.m)
-      .sort((a, b) => Number(b.j.invited_worker_id === req.user!.id) - Number(a.j.invited_worker_id === req.user!.id) || (a.m.d ?? 1e12) - (b.m.d ?? 1e12))
-      .slice(0, 50);
+      .map((x) => ({ ...x, mine: cats.has(x.j.category) }))
+      .sort((a, b) => Number(b.j.invited_worker_id === req.user!.id) - Number(a.j.invited_worker_id === req.user!.id)
+        || Number(b.mine) - Number(a.mine) || (a.m.d ?? 1e12) - (b.m.d ?? 1e12))
+      .slice(0, 60);
     const trust = await trustFor(db, picked.map(({ j }) => j.hirer_id), "hirer");
     const cash = await cashRecordFor(db, picked.filter(({ j }) => isDirect(j.payment_method)).map(({ j }) => j.hirer_id));
-    return picked.map(({ j, m }) => ({ ...jobView(j, { revealAddress: false, distanceM: m.d, hirerTrust: trust.get(j.hirer_id), cashRecord: isDirect(j.payment_method) ? cash.get(j.hirer_id) ?? { paid: 0, of: 0 } : undefined }), myOffer: offerBy.get(j.id) ?? null }));
+    return picked.map(({ j, m, mine }) => ({ ...jobView(j, { revealAddress: false, distanceM: m.d, hirerTrust: trust.get(j.hirer_id), cashRecord: isDirect(j.payment_method) ? cash.get(j.hirer_id) ?? { paid: 0, of: 0 } : undefined }), matchesSkill: mine, myOffer: offerBy.get(j.id) ?? null }));
   });
 
   // Worker: accept at the posted rate (omit rateKobo) or counter with their own rate.
   app.post("/v1/jobs/:id/offers", { preHandler: requireUser }, async (req) => {
     const { rateKobo } = z.object({ rateKobo: z.number().int().positive().optional() }).parse(req.body ?? {});
-    const u = req.user!;
-    await requireKyc(db, u.id);
-    const j = await db.one(`${JOB_SELECT} WHERE j.id=$1`, [(req.params as any).id]);
-    if (!j || j.status !== "live") throw notFound("Job");
-    if (j.hirer_id === u.id) throw bad("You can't apply to your own job");
-    if (j.invited_worker_id && j.invited_worker_id !== u.id) throw notFound("Job");
-    if (j.vetted_only) {
-      const v = await db.one(`SELECT 1 FROM worker_skills WHERE user_id=$1 AND category=$2 AND vetted_until > now()`, [u.id, j.category]);
-      if (!v) throw new ApiError(403, "vetting_required", "This hirer only accepts workers vetted in this trade. Get vetted from the Grow tab", { category: j.category });
-    }
-    if (j.high_safety) {
-      const lv = await db.one(`SELECT kyc_level FROM users WHERE id=$1`, [u.id]);
-      if (needsVerifiedPlus(true, lv.kyc_level)) throw verifiedPlusError(false);
-    }
-    if (isDirect(j.payment_method)) await requireDirectOk(db, u.id);
-    await assure(db, u, j.high_safety ? "accept_high_safety" : "send_offer");
-    const rate = rateKobo ?? Number(j.rate_kobo);
-    const cat = await db.one(`SELECT rate_floor_kobo FROM categories WHERE slug=$1`, [j.category]);
-    const min = minRateKobo(Number(cat.rate_floor_kobo), j.pay_type, Number(j.hours_per_day), j.days);
-    if (rate < min) throw belowFloor(min, j.pay_type);
-    const existing = await db.one(`SELECT id FROM offers WHERE job_id=$1 AND worker_id=$2`, [j.id, u.id]);
-    if (existing) throw conflict("offer_exists", "You already made an offer on this job");
-    const o = await db.one(
-      `INSERT INTO offers (job_id, worker_id, rate_kobo, last_actor, expires_at)
-       VALUES ($1,$2,$3,'worker', now() + make_interval(mins => $4)) RETURNING *`,
-      [j.id, u.id, rate, config.offerTtlMin],
-    );
-    return { id: o.id, rateKobo: Number(o.rate_kobo), status: o.status, isCounter: rate !== Number(j.rate_kobo) };
+    return makeOffer(db, req.user!, (req.params as any).id, rateKobo);
+  });
+
+  // The worker withdraws an offer the hirer hasn't answered (e.g. one auto-apply sent).
+  app.post("/v1/offers/:id/withdraw", { preHandler: requireUser }, async (req) => {
+    const o = await db.one(`SELECT id, worker_id, status FROM offers WHERE id=$1`, [(req.params as any).id]);
+    if (!o) throw notFound("Offer");
+    if (o.worker_id !== req.user!.id) throw forbidden();
+    if (o.status !== "pending") throw conflict("offer_closed", "This offer is no longer open");
+    await db.query(`DELETE FROM offers WHERE id=$1`, [o.id]); // gone, so they can apply again later
+    return { status: "withdrawn" };
   });
 
   app.get("/v1/jobs/:id/offers", { preHandler: requireUser }, async (req) => {
@@ -525,8 +562,17 @@ export function marketplaceRoutes(app: FastifyInstance, db: Db) {
       await assure(db, u, "confirm_engagement", riskReason ? { riskFlag: true, riskReason } : {});
     }
 
+    // Tell the other side what happened. Workers land on the job; hirers on My jobs.
+    const info = await db.one(`SELECT j.title, j.pay_type, h.name AS hirer_name, w.name AS worker_name FROM jobs j JOIN users h ON h.id=j.hirer_id JOIN users w ON w.id=$2 WHERE j.id=$1`, [o.job_id, o.worker_id]);
+    const otherId = actor === "hirer" ? o.worker_id : o.hirer_id;
+    const myName = shortWorkerName(actor === "hirer" ? info.hirer_name ?? "The hirer" : info.worker_name ?? "The worker");
+    const linkFor = (to: "hirer" | "worker") => (to === "worker" ? `/jobs/${o.job_id}` : "/hire");
+    const tell = (title: string, body: string, extra: Partial<Notice> = {}) =>
+      notify(db, otherId, { kind: "offer", ref: `offer:${o.id}:${b.action}:${o.round}`, title, body, link: linkFor(actor === "hirer" ? "worker" : "hirer"), ...extra });
+
     if (b.action === "decline") {
       await db.query(`UPDATE offers SET status='declined' WHERE id=$1`, [o.id]);
+      await tell(`Offer declined: "${info.title}"`, `${myName} declined. ${actor === "hirer" ? "Other jobs are waiting in Find work." : "Other workers can still offer."}`);
       return { status: "declined" };
     }
     if (b.action === "counter") {
@@ -539,9 +585,18 @@ export function marketplaceRoutes(app: FastifyInstance, db: Db) {
         `UPDATE offers SET rate_kobo=$2, round=round+1, last_actor=$3, expires_at = now() + make_interval(mins => $4) WHERE id=$1`,
         [o.id, b.rateKobo, actor, config.offerTtlMin],
       );
+      await tell(`New counter on "${info.title}"`, `${myName} countered at ₦${(b.rateKobo / 100).toLocaleString("en-NG")}${info.pay_type === "fixed" ? "" : "/h"}. Accept, counter or decline before it expires.`);
       return { status: "pending", rateKobo: b.rateKobo, round: o.round + 1 };
     }
     const eng = await db.tx((q) => confirmEngagement(q, o.id));
+    await notify(db, o.worker_id, {
+      kind: "booked", ref: `booked:${eng.id}`, sms: "always",
+      title: `You're booked: "${info.title}"`, body: "The address and schedule are in Work. Chat with the hirer any time from the job.", link: "/work",
+    });
+    await notify(db, o.hirer_id, {
+      kind: "booked", ref: `booked:${eng.id}`,
+      title: `${shortWorkerName(info.worker_name ?? "Your worker")} is booked`, body: `For "${info.title}". See the visit in Visits.`, link: "/work",
+    });
     return { status: "accepted", engagementId: eng.id };
   });
 
@@ -568,7 +623,7 @@ export function marketplaceRoutes(app: FastifyInstance, db: Db) {
       const mine = reviews.find((r) => r.reviewer_id === req.user!.id);
       const theirs = reviews.find((r) => r.reviewer_id !== req.user!.id && !r.hidden);
       out.push({
-        id: e.id, role, status: e.status, title: e.title, category: e.category, categoryName: e.category_name, highSafety: e.high_safety,
+        id: e.id, jobId: e.job_id, workerId: e.worker_id, role, status: e.status, title: e.title, category: e.category, categoryName: e.category_name, highSafety: e.high_safety,
         area: e.area, address: e.address, lat: e.lat, lng: e.lng, paymentRule: e.payment_rule,
         paymentMethod: e.payment_method,
         rateKobo: Number(e.rate_kobo), hoursPerDay: Number(e.hours_per_day), days: e.days, payType: e.pay_type ?? "hourly",

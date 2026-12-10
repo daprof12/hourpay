@@ -27,6 +27,9 @@ import { PublicBusiness, PublicProfile } from "./pages/Profile";
 import { CertificatePage } from "./pages/Certificate";
 import { AdminOverview, AdminQuestions, AdminSkills, AdminTraining, AdminVetting } from "./pages/Admin";
 import { Logo } from "./Logo";
+import { Messages, ThreadPage } from "./pages/Messages";
+import { AlertSettings, Notifications } from "./pages/Alerts";
+import { hasPushSubscription, registerServiceWorker, showSystemNotification } from "./push";
 
 export interface MeData {
   id: string;
@@ -107,9 +110,12 @@ function Shell({ children }: { children: ReactNode }) {
     <div className="shell">
       <header className="topbar">
         <div className="logo"><Logo height={28} /></div>
-        <div className="seg" role="group" aria-label="Mode">
-          <button aria-pressed={mode === "work"} onClick={() => setMode("work")}>Find work</button>
-          <button aria-pressed={mode === "hire"} onClick={() => setMode("hire")}>Hire</button>
+        <div className="topbar-right">
+          <div className="seg" role="group" aria-label="Mode">
+            <button aria-pressed={mode === "work"} onClick={() => setMode("work")}>Find work</button>
+            <button aria-pressed={mode === "hire"} onClick={() => setMode("hire")}>Hire</button>
+          </div>
+          <InboxButtons />
         </div>
       </header>
       <nav className="sidenav" aria-label="Main">
@@ -123,6 +129,56 @@ function Shell({ children }: { children: ReactNode }) {
         {mode === "hire" && <NavLink to="/me"><svg viewBox="0 0 24 24" aria-hidden="true"><path d={workNav[4].icon} /></svg><span>Me</span></NavLink>}
       </nav>
       <main className="content">{children}</main>
+    </div>
+  );
+}
+
+/**
+ * Messages and Notifications in the top bar, with unread counts. Checks every 20 s and on each page change. New notices pop up
+ * as a toast while the app is in view, or as a system notification in a background tab (unless this browser gets real push).
+ */
+function InboxButtons() {
+  const { me, toast } = useApp();
+  const loc = useLocation();
+  const nav = useNavigate();
+  const [n, setN] = useState({ notifications: 0, messages: 0 });
+  useEffect(() => { registerServiceWorker(); }, []);
+  useEffect(() => {
+    const go = (e: MessageEvent) => { if (e.data?.type === "hp:navigate") nav(new URL(e.data.url).pathname); };
+    navigator.serviceWorker?.addEventListener("message", go);
+    return () => navigator.serviceWorker?.removeEventListener("message", go);
+  }, [nav]);
+  useEffect(() => {
+    if (!me) return;
+    let live = true;
+    const get = async () => {
+      try {
+        const r = await api<{ notifications: number; messages: number; latest: { id: string; title: string; body: string; link: string | null }[] }>("GET", "/v1/inbox/summary");
+        if (!live) return;
+        setN({ notifications: r.notifications, messages: r.messages });
+        const seen = new Set<string>(JSON.parse(sessionStorage.getItem("hp.seen") ?? "null") ?? r.latest.map((x) => x.id));
+        const fresh = r.latest.filter((x) => !seen.has(x.id) && !(x.link && location.pathname === x.link));
+        if (fresh.length) {
+          if (document.hidden) { if (!(await hasPushSubscription())) for (const f of fresh) showSystemNotification({ ...f, tag: f.id }); }
+          else toast(fresh[0].title);
+        }
+        sessionStorage.setItem("hp.seen", JSON.stringify([...new Set([...seen, ...r.latest.map((x) => x.id)])].slice(-100)));
+      } catch { /* offline: try again next time */ }
+    };
+    get();
+    const t = setInterval(get, 20_000);
+    window.addEventListener("hp:inbox", get);
+    return () => { live = false; clearInterval(t); window.removeEventListener("hp:inbox", get); };
+  }, [me?.id, loc.pathname]);
+  const badge = (k: number, what: string) => k > 0 && <b className="nav-badge top" aria-label={`${k} unread ${what}`}>{k > 9 ? "9+" : k}</b>;
+  return (
+    <div className="topbar-icons">
+      <NavLink to="/messages" className="icon-btn" aria-label="Messages" title="Messages">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z" /></svg>{badge(n.messages, "messages")}
+      </NavLink>
+      <NavLink to="/notifications" className="icon-btn" aria-label="Notifications" title="Notifications">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0" /></svg>{badge(n.notifications, "notifications")}
+      </NavLink>
     </div>
   );
 }
@@ -197,6 +253,10 @@ function Root() {
         <Route path="/hire/new" element={<Gate><PostJob /></Gate>} />
         <Route path="/hire/workers" element={<Gate><NearbyWorkers /></Gate>} />
         <Route path="/work" element={<Gate><Work /></Gate>} />
+        <Route path="/messages" element={<Gate><Messages /></Gate>} />
+        <Route path="/messages/:id" element={<Gate><ThreadPage /></Gate>} />
+        <Route path="/notifications" element={<Gate><Notifications /></Gate>} />
+        <Route path="/me/alerts" element={<Gate><AlertSettings /></Gate>} />
         <Route path="/handshake/:id" element={<Gate><HandshakePage /></Gate>} />
         <Route path="/shift/:id" element={<Gate><ShiftPage /></Gate>} />
         <Route path="/wallet" element={<Gate><Wallet /></Gate>} />

@@ -93,7 +93,8 @@ export function Me() {
 
       <div className="card stack">
         <h2>Skills & rates</h2>
-        <p className="muted small">You set your own price. Jobs in these trades appear in your feed, filtered by the location you pick on the Jobs screen (near you, or the states and cities you choose).</p>
+        <p className="muted small">You set your own price. Jobs in these trades come first in your feed, then other jobs around you, filtered by the location you pick on the Jobs screen (near you, or the states and cities you choose).</p>
+        <Link className="banner info plain row-between" to="/me/alerts"><span><b>Job alerts & auto-apply</b><br /><span className="small">Get new jobs in these skills by push, chat or SMS, or let Hourpay apply for you.</span></span><span aria-hidden="true">›</span></Link>
         <ul className="skills">
           {me.skills.map((s) => (
             <li key={s.category}>
@@ -121,6 +122,8 @@ export function Me() {
 
       {tab === "safety" && <>
       <SafetyContactsCard />
+
+      <Link className="card plain row-between" to="/me/alerts"><span><b>Notifications</b><br /><span className="muted small">Push, chat and SMS, quiet hours, auto-apply</span></span><span aria-hidden="true">›</span></Link>
 
       <div className="card stack">
         <h2>Safety & security</h2>

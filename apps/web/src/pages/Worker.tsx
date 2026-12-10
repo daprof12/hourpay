@@ -8,6 +8,7 @@ import { MarketPulse } from "../Insights";
 import { Stars } from "../Stars";
 import { Countdown, TrustChip, type TrustChipData } from "../Trust";
 import { SkillPicker, type SkillOption } from "../Skills";
+import { MessageButton } from "./Messages";
 
 export interface Job {
   id: string;
@@ -48,6 +49,8 @@ export interface Job {
   myOffer: { id: string; status: string; rate_kobo: number; last_actor: string; round: number; countersLeft: number; yourTurn: boolean; expiresAt: string } | null;
   rateGuide?: { lowKobo: number; highKobo: number; medianKobo: number; sample: number; scope: string } | null;
   maxCounterRounds?: number;
+  /** In one of the worker's own skills (the feed lists these first). */
+  matchesSkill?: boolean;
 }
 
 export interface DaySplit { hirerPaysKobo: number; prepaidFeeKobo: number; workerOwesKobo: number; workerKeepsKobo: number }
@@ -142,19 +145,42 @@ export function Feed() {
           <p className="muted">We'll alert you the moment a funded job lands. {prefs?.mode === "areas" ? "Try adding more states or cities." : "Try a bigger distance, or add states and cities."}</p>
         </div>
       )}
-      <div className="list">
-        {jobs?.map((j) => (
-          <Link key={j.id} to={`/jobs/${j.id}`} className="plain">
-            <JobTicket job={j} footer={j.myOffer ? (
-              <span className="offer-state">
-                <span className={`stamp ${j.myOffer.status === "accepted" ? "approved" : "pending"}`}>{j.myOffer.status === "pending" ? (j.myOffer.yourTurn ? (j.directHire && j.myOffer.round === 0 ? "Request for you" : "Hirer countered") : "Offer sent") : j.myOffer.status}</span>
-                {j.myOffer.status === "pending" && <Countdown to={j.myOffer.expiresAt} label={j.myOffer.yourTurn ? "Reply within" : "Expires in"} />}
-              </span>
-            ) : undefined} />
-          </Link>
-        ))}
-      </div>
+      {/* Jobs in your skills first (and anything sent only to you), then every other job around you. */}
+      {(() => {
+        const hasSkills = !!me?.skills.length;
+        const mine = jobs?.filter((j) => j.matchesSkill || j.directHire) ?? [];
+        const other = jobs?.filter((j) => !(j.matchesSkill || j.directHire)) ?? [];
+        const list = (js: Job[]) => <div className="list">{js.map((j) => <FeedItem key={j.id} j={j} />)}</div>;
+        if (!jobs?.length) return null;
+        if (!hasSkills) return list(jobs);
+        return (
+          <>
+            <div className="feed-group">
+              <h2>In your skills <span className="muted">· {mine.length}</span></h2>
+              <Link className="small" to="/me/alerts">Alerts & auto-apply</Link>
+            </div>
+            {mine.length ? list(mine) : <p className="muted small">No {me!.skills.map((s) => s.name.toLowerCase()).join(" or ")} jobs here right now. We'll alert you when one is posted.</p>}
+            {other.length > 0 && <>
+              <div className="feed-group"><h2>Other jobs {prefs?.mode === "areas" ? "in your areas" : "near you"} <span className="muted">· {other.length}</span></h2></div>
+              {list(other)}
+            </>}
+          </>
+        );
+      })()}
     </section>
+  );
+}
+
+function FeedItem({ j }: { j: Job }) {
+  return (
+    <Link to={`/jobs/${j.id}`} className="plain">
+      <JobTicket job={j} footer={j.myOffer ? (
+        <span className="offer-state">
+          <span className={`stamp ${j.myOffer.status === "accepted" ? "approved" : "pending"}`}>{j.myOffer.status === "pending" ? (j.myOffer.yourTurn ? (j.directHire && j.myOffer.round === 0 ? "Request for you" : "Hirer countered") : "Offer sent") : j.myOffer.status}</span>
+          {j.myOffer.status === "pending" && <Countdown to={j.myOffer.expiresAt} label={j.myOffer.yourTurn ? "Reply within" : "Expires in"} />}
+        </span>
+      ) : undefined} />
+    </Link>
   );
 }
 
@@ -215,6 +241,12 @@ export function JobDetail() {
     try { await api("POST", `/v1/offers/${job!.myOffer!.id}/respond`, { action: "decline" }); toast("Declined"); nav("/jobs"); }
     catch (e) { setErr((e as ApiError).problem?.title ?? "Couldn't decline"); } finally { setBusy(false); }
   }
+  async function withdraw() {
+    if (!window.confirm("Withdraw your offer? You can apply again later while the job is open.")) return;
+    setBusy(true);
+    try { await api("POST", `/v1/offers/${job!.myOffer!.id}/withdraw`); toast("Offer withdrawn"); await load(); }
+    catch (e) { setErr((e as ApiError).problem?.title ?? "Couldn't withdraw"); } finally { setBusy(false); }
+  }
   // Counters left after this one. A first offer starts round 0; each counter uses a round.
   const max = job.maxCounterRounds ?? 2;
   const roundsAfter = job.myOffer ? job.myOffer.countersLeft - 1 : max;
@@ -258,8 +290,14 @@ export function JobDetail() {
       </div>
 
       {job.verifiedPlusOnly && !job.myOffer && (me?.kycLevel ?? 0) < 3 ? null : job.myOffer && !hirerCountered ? (
-        <p className="banner info">Your offer: <b className="mono">{price(job.myOffer.rate_kobo, job.payType)}</b> · {job.myOffer.status === "pending" ? "waiting for the hirer" : job.myOffer.status}
-          {job.myOffer.status === "pending" && <> · <Countdown to={job.myOffer.expiresAt} label="expires in" /></>}</p>
+        <div className="banner info stack-sm">
+          <span>Your offer: <b className="mono">{price(job.myOffer.rate_kobo, job.payType)}</b> · {job.myOffer.status === "pending" ? "waiting for the hirer" : job.myOffer.status}
+          {job.myOffer.status === "pending" && <> · <Countdown to={job.myOffer.expiresAt} label="expires in" /></>}</span>
+          <div className="row wrap">
+            <MessageButton jobId={job.id} label="Message the hirer" />
+            {job.myOffer.status === "pending" && <button className="btn ghost sm" disabled={busy} onClick={withdraw}>Withdraw offer</button>}
+          </div>
+        </div>
       ) : (
         <div className="sticky-cta">
           {invited && <p className="banner info"><b>{job.hirer?.name ?? "The hirer"} wants to hire you</b> at <b className="mono">{price(job.myOffer!.rate_kobo, job.payType)}</b>. This job was sent only to you. <Countdown to={job.myOffer!.expiresAt} label="Reply within" /></p>}
@@ -269,6 +307,7 @@ export function JobDetail() {
             {!noCounters && <button className="btn secondary lg" onClick={() => setSheet(true)} disabled={busy}>Counter</button>}
           </div>
           {hirerCountered && <button className="btn ghost block" onClick={decline} disabled={busy}>Decline</button>}
+          {job.myOffer && <MessageButton jobId={job.id} label={invited ? "Ask the hirer a question" : "Message the hirer"} className="btn ghost block" />}
           {err && <p className="err" role="alert">{err}</p>}
         </div>
       )}

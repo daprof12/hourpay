@@ -13,6 +13,17 @@ import { collectDebt, directSplit, isDirect, markDebt } from "./cash.js";
 import { CHECKIN_AFTER_MIN, CHECKIN_ESCALATE_MIN, NO_SHOW_AUTO_HOURS, NO_SHOW_REPORT_MIN, notifyContacts } from "./safety.js";
 import { avatarUrl } from "./avatars.js";
 import { requirePin } from "./pin.js";
+import { notify } from "./notify.js";
+
+/** Tells the worker a day's pay reached their wallet (not for cash/transfer days: they were paid in hand). */
+async function paidNotice(db: Db, r: any) {
+  if (!r?.amounts || r.direct || !r.worker_id) return;
+  await notify(db, r.worker_id, {
+    kind: "payment", ref: `paid:${r.id}`, critical: true, sms: "prefs",
+    title: `₦${Math.round(r.amounts.workerNet / 100).toLocaleString("en-NG")} is in your wallet`,
+    body: `For day ${r.day_index + 1} of "${r.title}". Withdraw to your bank any time.`, link: "/wallet",
+  });
+}
 
 export async function loadShift(q: Q, shiftId: string, lock = false) {
   const s = await q.one(
@@ -296,6 +307,7 @@ export function workRoutes(app: FastifyInstance, db: Db) {
     await assure(db, u, "release", { amountKobo: amount, shieldKobo: Number(hirer.shield_kobo) });
     await requirePin(db, req);
     const r = await db.tx((q) => releaseShift(q, s.id, `hirer:${u.id}`));
+    await paidNotice(db, r);
     return { status: r.status, amounts: (r as any).amounts };
   });
 
@@ -387,7 +399,7 @@ export async function runSweeps(db: Db) {
   const due = await db.query(`SELECT id FROM shifts WHERE status='awaiting_approval' AND auto_approve_at IS NOT NULL AND auto_approve_at <= now() LIMIT 100`);
   for (const s of due) {
     try {
-      await db.tx((q) => releaseShift(q, s.id, "system:auto"));
+      await paidNotice(db, await db.tx((q) => releaseShift(q, s.id, "system:auto")));
     } catch (e) {
       console.error(`[sweep] auto-approve ${s.id} failed`, e);
     }

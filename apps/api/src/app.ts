@@ -32,6 +32,8 @@ import { certificateRoutes } from "./modules/certificates.js";
 import { rescheduleRoutes } from "./modules/reschedule.js";
 import { pinRoutes } from "./modules/pin.js";
 import { biometricRoutes } from "./modules/biometric.js";
+import { chatRoutes } from "./modules/chat.js";
+import { notifyRoutes } from "./modules/notify.js";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -106,6 +108,8 @@ export async function buildApp(db: Db, opts: { logger?: boolean; livenessProvide
   avatarRoutes(app, db);
   livenessRoutes(app, db, opts.livenessProvider);
   marketplaceRoutes(app, db);
+  chatRoutes(app, db);
+  notifyRoutes(app, db);
   workRoutes(app, db);
   cashRoutes(app, db);
   walletRoutes(app, db);

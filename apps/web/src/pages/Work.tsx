@@ -7,6 +7,7 @@ import { StarInput, StarRow } from "../Stars";
 import { contactsLine, HoldSos } from "../Safety";
 import { RescheduleNotice, type RescheduleInfo } from "../Reschedule";
 import { SettleCash, type DirectPay } from "../SettleCash";
+import { MessageButton } from "./Messages";
 import { Avatar } from "../Avatar";
 
 interface Shift {
@@ -19,7 +20,7 @@ interface Shift {
 interface Engagement {
   id: string; role: "worker" | "hirer"; status: string; title: string; categoryName: string; highSafety: boolean;
   area: string; address: string; lat: number; lng: number; paymentRule: string; rateKobo: number; hoursPerDay: number; days: number; payType?: PayType;
-  counterparty: { name: string }; shifts: Shift[];
+  counterparty: { name: string }; shifts: Shift[]; jobId: string; workerId: string;
   paymentMethod?: "wallet" | "cash" | "transfer";
   canReview: boolean; reviewAfter?: "job_end" | null; clockInOpensMin?: number; myReview: { rating: number; comment: string | null } | null; reviewOfMe: { rating: number; comment: string | null } | null;
 }
@@ -158,7 +159,8 @@ function EngagementCard({ e, onChange, now }: { e: Engagement; onChange: () => v
           <p className="muted small">{e.categoryName} · <span className="mono">{price(e.rateKobo, e.payType)}</span> · {e.hoursPerDay} h/day</p>
         </div>
         <span className="row wrap">{e.paymentMethod && e.paymentMethod !== "wallet" && <span className="stamp cash">{e.paymentMethod === "cash" ? "Cash" : "Transfer"}</span>}
-        {e.highSafety && <span className="chip">Safety-checked</span>}</span>
+        {e.highSafety && <span className="chip">Safety-checked</span>}
+        <MessageButton jobId={e.jobId} workerId={e.role === "hirer" ? e.workerId : undefined} label={`Message ${e.counterparty.name.split(" ")[0]}`} /></span>
       </div>
       <p className="small">📍 {e.address}</p>
       {e.role === "hirer" && (

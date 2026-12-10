@@ -350,3 +350,40 @@ flowchart LR
   C -- pass --> D[Logged, nothing shown to hirer except ✓]
   C -- fail x3 / no response --> E[Hirer notified: presence not confirmed\nT&S review · worker can explain]
 ```
+
+## 14. Job alerts & auto-apply (MATCH-01, MATCH-04, NOTIF-01..03)
+
+A job goes live (funded, or a declined direct hire opened to everyone). Hourpay finds workers with that skill whose skill radius covers the site, nearest first (top 50), and skips anyone either side blocked.
+
+```mermaid
+flowchart TD
+  A[Job goes live] --> B[Workers with this skill,\nsite inside their skill radius]
+  B --> C{Auto-apply on and the job fits their rules?\nrate ≥ minimum · within km · escrow-only · daily cap\nnever home/family jobs or custom requests}
+  C -- yes --> D[Offer at the posted rate, same checks as tapping Apply\nID · vetting · Verified+ · cash rules · face check in last 30 days]
+  D -- sent --> E[Notice: We applied for you]
+  D -- a check failed --> F[Notice: New job, with the reason it wasn't auto-applied]
+  C -- no --> F
+  E & F --> G[Inbox always · Chat: Hourpay thread · Push · SMS if chosen]
+  G --> H{Quiet hours, or 10 job alerts this hour?}
+  H -- quiet --> I[Inbox and chat only; no push or SMS]
+  H -- over 10/hour --> J[Inbox only]
+```
+
+- The worker's feed lists jobs in their skills first ("In your skills"), then every other job around them.
+- Workers can withdraw an offer the hirer hasn't answered (for example, one auto-apply sent) and apply again later.
+- Always by SMS, whatever the settings: direct-hire requests and bookings. Payments and safety notices ignore quiet hours.
+
+## 15. Chat between hirer and worker (OFFER-06, SAFE-08)
+
+```mermaid
+flowchart TD
+  A[Worker makes an offer, or hirer sends a direct-hire request] --> B[Chat for this job and worker opens\nMessage buttons: job page, offers, bookings]
+  B --> C[Message sent]
+  C --> D{Worker booked on this job?}
+  D -- no --> E[Phone numbers, emails and links hidden]
+  D -- yes --> F[Links hidden; phone numbers allowed]
+  E & F --> G[Other side: unread badge, push at most every 10 min per chat]
+  B --> H[Report: harassment · unsafe · payment pressure · discrimination · fraud]
+  H --> I[Safety team review queue, with the last 30 messages\nGET /v1/admin/chat-reports]
+  H --> J[Block, optional: no messages, no jobs or offers between them]
+```

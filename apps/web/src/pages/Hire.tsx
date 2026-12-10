@@ -10,12 +10,13 @@ import { MarketPulse } from "../Insights";
 import { SkillPicker, catOptions } from "../Skills";
 import { Countdown, LevelStamp, TrustChip, type TrustChipData } from "../Trust";
 import { Stars } from "../Stars";
+import { MessageButton } from "./Messages";
 import { Avatar } from "../Avatar";
 
 interface HireCard { id: string; name: string; avatarUrl: string | null; kycLevel: number; acceptsCash: boolean;
   skills: { category: string; categoryName: string; rateKobo: number; vetted: boolean; highSafety: boolean; needsVerifiedPlus: boolean }[] }
 interface Category { slug: string; name: string; group: string; highSafety: boolean; rateFloorKobo: number }
-interface Offer { id: string; workerName: string; avatarUrl?: string | null; kycLevel: number; vettedUntil: string | null; shiftsDone: number; jobsDone: number; rating: number | null; reviews: number; handle: string | null; rateKobo: number; deltaKobo: number; round: number; lastActor: string; status: string; expiresAt: string; countersLeft: number; yourTurn: boolean; trust: TrustChipData | null }
+interface Offer { id: string; workerId: string; workerName: string; avatarUrl?: string | null; kycLevel: number; vettedUntil: string | null; shiftsDone: number; jobsDone: number; rating: number | null; reviews: number; handle: string | null; rateKobo: number; deltaKobo: number; round: number; lastActor: string; status: string; expiresAt: string; countersLeft: number; yourTurn: boolean; trust: TrustChipData | null }
 
 export function PostJob() {
   const { toast } = useApp();
@@ -427,7 +428,10 @@ function Offers({ job, onChange }: { job: MyJob; onChange: () => void }) {
             </div>
 
             <div className="full stack-sm">
-              {!pending && <span className={`stamp ${o.status === "accepted" ? "approved" : "pending"}`}>{o.status === "accepted" ? "Booked" : o.status === "declined" ? "Declined" : "Expired"}</span>}
+              <div className="row wrap">
+                {!pending && <span className={`stamp ${o.status === "accepted" ? "approved" : "pending"}`}>{o.status === "accepted" ? "Booked" : o.status === "declined" ? "Declined" : "Expired"}</span>}
+                <MessageButton jobId={job.id} workerId={o.workerId} label={`Message ${first}`} className="btn ghost sm" />
+              </div>
 
               {pending && open && blockedVplus && (
                 <>
