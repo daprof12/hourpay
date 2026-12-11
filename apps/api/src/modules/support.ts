@@ -1,3 +1,4 @@
+import { crmInbound } from "./crm/core.js";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { Db, Q } from "../db.js";
@@ -113,6 +114,8 @@ export function supportRoutes(app: FastifyInstance, db: Db) {
         const names = new Map<string, string>((value.contacts ?? []).map((c: any) => [c.wa_id, c.profile?.name]));
         for (const m of value.messages ?? []) {
           await handleInbound(db, m, names.get(m.from));
+          // A CRM contact replying (or texting STOP) stops their outreach and lands on their timeline.
+          if (m.type === "text" && m.text?.body) await crmInbound(db, "whatsapp", `+${m.from}`, m.text.body).catch((e) => console.error("[crm] inbound", e));
           handled++;
         }
         // Delivery reports for messages we sent. A failed one is sent again by SMS.

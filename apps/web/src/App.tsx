@@ -21,6 +21,7 @@ import { Me, Support } from "./pages/Me";
 import { AdminSupport } from "./pages/AdminSupport";
 import { AdminShell } from "./AdminShell";
 import { AdminSocial } from "./pages/AdminSocial";
+import { CrmAutomations, CrmCampaigns, CrmContact, CrmContacts, CrmDashboard, CrmPipeline, CrmSequences, CrmSettings, CrmTasks, CrmTemplates } from "./pages/AdminCrm";
 import { AdminChatReports } from "./pages/AdminChatReports";
 import { Landing } from "./pages/Landing";
 import { AdminAudit, AdminCustomRequests, AdminDisputes, AdminJobs, AdminPayouts, AdminSafety, AdminSettings, AdminUserDetail, AdminUsers, AdminCentres } from "./pages/AdminOps";
@@ -33,6 +34,9 @@ import { Logo } from "./Logo";
 import { Messages, ThreadPage } from "./pages/Messages";
 import { Notifications } from "./pages/Alerts";
 import { hasPushSubscription, registerServiceWorker, showSystemNotification } from "./push";
+import { captureAcquisition, sendAcquisition } from "./acquisition";
+
+captureAcquisition();
 
 export interface MeData {
   id: string;
@@ -205,6 +209,7 @@ function Root() {
     if (!isLoggedIn()) return setMe(null);
     try {
       setMe(await api<MeData>("GET", "/v1/me"));
+      sendAcquisition();
     } catch {
       setMe(null);
     }
@@ -295,6 +300,16 @@ function Root() {
         <Route path="/admin/training" element={<AdminShell><AdminTraining /></AdminShell>} />
         <Route path="/admin/payouts" element={<AdminShell><AdminPayouts /></AdminShell>} />
         <Route path="/admin/social" element={<AdminShell><AdminSocial /></AdminShell>} />
+        <Route path="/admin/crm" element={<AdminShell><CrmDashboard /></AdminShell>} />
+        <Route path="/admin/crm/contacts" element={<AdminShell><CrmContacts /></AdminShell>} />
+        <Route path="/admin/crm/contacts/:id" element={<AdminShell><CrmContact /></AdminShell>} />
+        <Route path="/admin/crm/pipeline" element={<AdminShell><CrmPipeline /></AdminShell>} />
+        <Route path="/admin/crm/tasks" element={<AdminShell><CrmTasks /></AdminShell>} />
+        <Route path="/admin/crm/campaigns" element={<AdminShell><CrmCampaigns /></AdminShell>} />
+        <Route path="/admin/crm/sequences" element={<AdminShell><CrmSequences /></AdminShell>} />
+        <Route path="/admin/crm/automations" element={<AdminShell><CrmAutomations /></AdminShell>} />
+        <Route path="/admin/crm/templates" element={<AdminShell><CrmTemplates /></AdminShell>} />
+        <Route path="/admin/crm/settings" element={<AdminShell><CrmSettings /></AdminShell>} />
         <Route path="/admin/audit" element={<AdminShell><AdminAudit /></AdminShell>} />
         <Route path="/admin/settings" element={<AdminShell><AdminSettings /></AdminShell>} />
         <Route path="/admin/*" element={<Navigate to="/admin" replace />} />

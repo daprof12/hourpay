@@ -8,7 +8,8 @@ import { SkillPicker, useCategories } from "../Skills";
 import { shareLink } from "./Profile";
 
 interface Category { slug: string; name: string; group: string }
-interface Program { id: string; category: string; categoryName: string; title: string; mode: string; durationWeeks: number; priceKobo: number; seats: number | null; enrolled?: number; active: boolean; adminPaused: boolean; adminNote: string | null }
+interface Program { id: string; category: string; categoryName: string; title: string; mode: string; durationWeeks: number; priceKobo: number; seats: number | null; enrolled?: number; active: boolean; adminPaused: boolean; adminNote: string | null;
+  placementHours?: number; placement?: { graduates: number; paidGraduates: number; hoursPaid: number } }
 interface Biz {
   id: string; name: string; cacNumber: string; state: string; city: string; address: string; about: string | null;
   offersTraining: boolean; offersAssessment: boolean; assessmentCategories: string[]; status: "pending" | "approved" | "rejected" | "suspended";
@@ -334,6 +335,7 @@ function Programs({ b, reload }: { b: Biz; reload: () => void }) {
           <li key={p.id}>
             <div>
               <b>{p.title}</b><span className="small muted">{p.categoryName} · {PROGRAM_MODE[p.mode]} · {p.durationWeeks} wks · {p.enrolled ?? 0}{p.seats ? `/${p.seats}` : ""} enrolled</span>
+              {p.placement && p.placement.graduates > 0 && <span className="small">{p.placementHours ? `Pledge ${p.placementHours} h each · ` : ""}{p.placement.paidGraduates} of {p.placement.graduates} graduate{p.placement.graduates === 1 ? "" : "s"} paid by you since · {p.placement.hoursPaid} h</span>}
               {p.adminPaused && <span className="small danger-text">Paused by Hourpay: {p.adminNote ?? "under review"}. New learners can't enrol. Contact support on WhatsApp to resume.</span>}
             </div>
             <div className="stack right-align">

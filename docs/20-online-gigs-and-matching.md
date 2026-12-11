@@ -275,3 +275,24 @@ Each of these can be computed from tables that already exist (`shifts`, `engagem
 - Timezone handling for workers outside Nigeria.
 - Hirers inviting several gig sellers to quote.
 - A public job-creator badge on the business profile page.
+
+## Money that must never get stuck (upkeep sweep)
+
+`modules/upkeep.ts` runs after the other timers every 30 s. Each step is safe to repeat.
+
+| Situation | What happens | Hirer / worker is told |
+|---|---|---|
+| Hirer funded several places, only some booked | Hirer taps "Close N open places · refund"; booked workers carry on | Toast + wallet |
+| Live job still open 6 h after its start | Unfilled places close; their escrow returns to the hirer | "Nobody took …" / "Open places closed …" |
+| Gig booking declined by the worker | Closed and refunded at once (never "open to everyone") | "Gig booking declined …" |
+| Gig booking the worker didn't answer | Closed and refunded by the sweep | "No answer on your gig booking" |
+| Draft never funded | One reminder after 24 h; withdrawn once its start passes | "… isn't live yet" |
+| Worker owes cash-job commission | One warning 2 days before cash jobs are blocked (7-day rule) | "₦X commission due" |
+
+## Training → vetting
+
+Finishing a course never makes anyone vetted: vetting is a separate assessment.
+
+- When a provider (or staff) marks a learner complete, the learner is told the next step: get vetted, or first add the skill.
+- **Independence rule:** a business can't assess anyone who trained with it, whether as owner or as one of its assessors (`linked()` in assessments.ts).
+- **Pledge tracking:** the business console shows, per programme, how many graduates the partner then paid for work and for how many hours. The pledge is shown, not enforced; staff can act on partners that don't deliver.

@@ -292,7 +292,8 @@ function Stepper({ label, value, step, min, max, onChange }: { label: string; va
 /** "Emeka O." ends a sentence already; "Emeka" needs the full stop. */
 const endSentence = (name: string) => (name.endsWith(".") ? name : `${name}.`);
 type MyJob = Job & { pendingOffers: number; offersWaiting: number; offersTotal: number;
-  directHire: { workerId: string; workerName: string } | null; invite: { status: string; turn: "worker" | "hirer" | null } | null };
+  directHire: { workerId: string; workerName: string } | null; invite: { status: string; turn: "worker" | "hirer" | null } | null;
+  closed?: { at: string; reason: string | null } | null };
 
 export function MyJobs() {
   const { toast } = useApp();
@@ -332,9 +333,14 @@ export function MyJobs() {
     catch (e) { toast((e as ApiError).problem?.title ?? "Couldn't list it"); }
   }
   async function cancel(j: MyJob) {
-    if (!window.confirm(`Cancel "${j.title}"? Money held for it goes back to your wallet.`)) return;
-    try { const r = await api<{ refundedKobo: number }>("POST", `/v1/jobs/${j.id}/cancel`); toast(r.refundedKobo ? `Cancelled. ${naira(r.refundedKobo)} is back in your wallet` : "Cancelled"); load(); }
-    catch (e) { toast((e as ApiError).problem?.title ?? "Couldn't cancel"); }
+    const some = j.filled > 0;
+    if (!window.confirm(some
+      ? `Close the ${j.headcount - j.filled} open place${j.headcount - j.filled === 1 ? "" : "s"} on "${j.title}"? Money held for them goes back to your wallet. Your booked worker${j.filled === 1 ? "" : "s"} carry on.`
+      : `Cancel "${j.title}"? Money held for it goes back to your wallet.`)) return;
+    try {
+      const r = await api<{ refundedKobo: number }>("POST", `/v1/jobs/${j.id}/cancel`);
+      toast(`${some ? "Open places closed" : "Cancelled"}.${r.refundedKobo ? ` ${naira(r.refundedKobo)} is back in your wallet` : ""}`); load();
+    } catch (e) { toast((e as ApiError).problem?.title ?? "Couldn't cancel"); }
   }
 
   return (
@@ -365,12 +371,14 @@ export function MyJobs() {
               if (st === "pending") return <p className="small"><span className="stamp vetted">Direct hire</span> {j.invite?.turn === "worker" ? `Sent only to ${endSentence(n)} Waiting for their answer.` : `${n} replied. Answer below.`}</p>;
               return (
                 <div className="banner warn stack-sm">
-                  <span className="small"><b>{n} {st === "declined" ? "declined" : "didn't answer in time"}.</b> List it for every worker nearby, or cancel and get your money back.</span>
-                  <div className="row wrap"><button className="btn primary sm" onClick={() => openToAll(j)}>Open to all workers</button><button className="btn ghost sm" onClick={() => cancel(j)}>Cancel job</button></div>
+                  <span className="small"><b>{n} {st === "declined" ? "declined" : "didn't answer in time"}.</b> {j.gigId ? "Gig bookings are refunded automatically within a minute." : "List it for every worker nearby, or cancel and get your money back."}</span>
+                  {!j.gigId && <div className="row wrap"><button className="btn primary sm" onClick={() => openToAll(j)}>Open to all workers</button><button className="btn ghost sm" onClick={() => cancel(j)}>Cancel job</button></div>}
                 </div>
               );
             })()}
-            {j.status === "live" && j.offersTotal === 0 && !j.directHire && <p className="small muted">No offers yet. Verified workers nearby have been told about it.</p>}
+            {j.closed?.reason && <p className="small muted">Closed: {j.closed.reason.toLowerCase()}.{j.status === "filled" ? " Places nobody took were refunded; booked workers carry on." : " Money held for it went back to your wallet."}</p>}
+            {j.status === "draft" && <p className="small muted">Not live yet: workers can't see it until it's funded. Drafts are withdrawn if the start time passes.</p>}
+            {j.status === "live" && j.offersTotal === 0 && !j.directHire && <p className="small muted">No offers yet. Verified workers nearby have been told about it. If nobody takes it, it closes 6 hours after the start and the money comes back.</p>}
             {j.offersTotal > 0 && (
               <button className={`btn ${j.offersWaiting > 0 ? "primary" : "secondary"} offers-toggle`} aria-expanded={open === j.id} onClick={() => setOpen(open === j.id ? null : j.id)}>
                 <span>{open === j.id ? "Hide offers" : `Offers · ${j.offersTotal}`}</span>
@@ -378,8 +386,8 @@ export function MyJobs() {
               </button>
             )}
             {open === j.id && <Offers job={j} onChange={load} />}
-            {(j.status === "draft" || j.status === "live") && j.filled === 0 && !(j.directHire && j.invite && ["declined", "expired"].includes(j.invite.status)) && (
-              <button className="linklike small muted self-start" onClick={() => cancel(j)}>Cancel job</button>
+            {(j.status === "draft" || j.status === "live") && !(j.directHire && j.invite && ["declined", "expired"].includes(j.invite.status)) && (
+              <button className="linklike small muted self-start" onClick={() => cancel(j)}>{j.filled > 0 ? `Close ${j.headcount - j.filled} open place${j.headcount - j.filled === 1 ? "" : "s"} · refund` : "Cancel job"}</button>
             )}
           </div>
         ))}

@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { readAcquisition } from "../acquisition";
 import { Link, useNavigate } from "react-router-dom";
 import { naira } from "../api";
 import { Logo } from "../Logo";
@@ -120,6 +121,47 @@ function HeroPhone({ jobs }: { jobs: PublicJob[] }) {
       <span className="lp-float stamp-paid" style={{ ["--d" as string]: "1.2s" }}>Paid hourly</span>
       <span className="lp-float stamp-id" style={{ ["--d" as string]: "2.1s" }}>NIN verified</span>
     </div>
+  );
+}
+
+const PARTNER_TYPES: [string, string][] = [["employer", "A business that needs people"], ["government", "Government / public agency"], ["ngo", "Non-profit or development partner"], ["university", "University or polytechnic"], ["training", "Training centre"], ["community", "Community, church or mosque, market or trade group"], ["media", "Media"]];
+
+/** "Work with us": employers and partners leave their details; it lands in the CRM (docs/21), and someone calls within a working day. */
+function PartnerForm() {
+  const [f, setF] = useState({ name: "", organisation: "", title: "", email: "", phone: "", interest: "employer", state: "", message: "", consent: false, website: "" });
+  const [state, setState] = useState<"idle" | "sending" | "done">("idle");
+  const [err, setErr] = useState("");
+  const set = (k: string, v: unknown) => setF((x) => ({ ...x, [k]: v }));
+  async function send(e: FormEvent) {
+    e.preventDefault();
+    setErr(""); setState("sending");
+    const acquisition = readAcquisition() ?? undefined;
+    const utm = acquisition?.source;
+    try {
+      const r = await fetch("/v1/public/partner-enquiry", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...f, title: f.title || undefined, state: f.state || undefined, message: f.message || undefined, utm, acquisition }) });
+      if (!r.ok) { const p = await r.json().catch(() => null); setErr(p?.title ?? "Something went wrong. Please try again."); setState("idle"); return; }
+      setState("done");
+    } catch { setErr("Network error. Check your connection."); setState("idle"); }
+  }
+  if (state === "done") return <div className="lp-partner-done" data-reveal><b>Thank you, {f.name.split(" ")[0]}.</b><p>We've got your details. Someone from the team will reach you within one working day{f.email ? ", and we've sent a note to your email" : ""}.</p></div>;
+  return (
+    <form className="lp-partner" onSubmit={send} data-reveal>
+      <div className="lp-partner-grid">
+        <label className="field"><span>Your name</span><input className="input" required minLength={2} value={f.name} onChange={(e) => set("name", e.target.value)} autoComplete="name" /></label>
+        <label className="field"><span>Organisation</span><input className="input" required minLength={2} value={f.organisation} onChange={(e) => set("organisation", e.target.value)} autoComplete="organization" /></label>
+        <label className="field"><span>Your role (optional)</span><input className="input" value={f.title} onChange={(e) => set("title", e.target.value)} autoComplete="organization-title" /></label>
+        <label className="field"><span>You are</span><select className="input" value={f.interest} onChange={(e) => set("interest", e.target.value)}>{PARTNER_TYPES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
+        <label className="field"><span>Work email</span><input className="input" type="email" value={f.email} onChange={(e) => set("email", e.target.value)} autoComplete="email" /></label>
+        <label className="field"><span>Phone / WhatsApp</span><input className="input" inputMode="tel" value={f.phone} onChange={(e) => set("phone", e.target.value)} autoComplete="tel" placeholder="0803 123 4567" /></label>
+        <label className="field"><span>State (optional)</span><input className="input" value={f.state} onChange={(e) => set("state", e.target.value)} /></label>
+      </div>
+      <label className="field"><span>How can we help? (optional)</span><textarea className="input" rows={3} value={f.message} onChange={(e) => set("message", e.target.value)} placeholder="e.g. We need 20 ushers most weekends; or: we'd like our students to earn while they study." /></label>
+      <input type="text" name="website" tabIndex={-1} autoComplete="off" className="lp-hp" aria-hidden="true" value={f.website} onChange={(e) => set("website", e.target.value)} />
+      <label className="check"><input type="checkbox" checked={f.consent} onChange={(e) => set("consent", e.target.checked)} /><span>Hourpay may contact me about this by email, phone or WhatsApp. I can opt out at any time.</span></label>
+      {err && <p className="banner danger small">{err}</p>}
+      <button className="btn primary" disabled={state === "sending" || !f.consent || (!f.email && !f.phone)}>{state === "sending" ? "Sending…" : "Talk to us"}</button>
+      {!f.email && !f.phone && <span className="small muted">Leave an email or a phone number so we can reply.</span>}
+    </form>
   );
 }
 
@@ -363,7 +405,7 @@ export function Landing() {
   const jobs = data?.jobs?.length ? data.jobs : [];
   const monthly = calc.rate * calc.hours * calc.days;
   const go = (mode: "work" | "hire") => { localStorage.setItem("hp.mode", mode); nav("/login"); };
-  const links = [["#how", "How it works"], ["#different", "Why Hourpay"], ["#vetted", "Get vetted"], ["#safety", "Safety"], ["#faq", "FAQ"]];
+  const links = [["#how", "How it works"], ["#different", "Why Hourpay"], ["#vetted", "Get vetted"], ["#safety", "Safety"], ["#faq", "FAQ"], ["#partner", "Partners"]];
 
   return (
     <div className="lp" ref={root}>
@@ -609,6 +651,11 @@ export function Landing() {
             <p className="lp-mission" data-reveal style={{ ["--d" as string]: "240ms" }}>Our mission is to cut idle hours, raise professionalism and make every skill valuable, in every industry.</p>
           </div>
         </section>
+
+        {/* PARTNERS → CRM */}
+        <Section id="partner" tone="sunken" eyebrow="Work with us" title="Hire at scale, or partner with us." sub="Businesses that need people every week, and governments, non-profits, universities, training centres and community leaders who want more people earning from their skills.">
+          <PartnerForm />
+        </Section>
 
         {/* FAQ */}
         <Section id="faq" eyebrow="Questions" title="Good to know">

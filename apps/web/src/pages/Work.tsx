@@ -245,6 +245,11 @@ function ShiftRow({ s, e, onChange, now }: { s: Shift; e: Engagement; onChange: 
   const [devMin, setDevMin] = useState(240);
   const remote = e.workMode === "remote";
   const [log, setLog] = useState("");
+  const [disputing, setDisputing] = useState(false);
+  // Remote work is usually disputed over what was delivered; on-site over hours or how the job was done.
+  const DISPUTE_REASONS = remote
+    ? ["Work not delivered", "Work not what we agreed", "Hours not as agreed"]
+    : ["Hours not as agreed", "Work not done properly", "Worker left early"];
   const [links, setLinks] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
@@ -327,7 +332,13 @@ function ShiftRow({ s, e, onChange, now }: { s: Shift; e: Engagement; onChange: 
       {(!e.paymentMethod || e.paymentMethod === "wallet") && e.role === "hirer" && s.status === "awaiting_approval" && (
         <div className="row wrap">
           <button className="btn primary" disabled={busy} onClick={() => act(() => api("POST", `/v1/shifts/${s.id}/approve`), "Approved. The worker has been paid")}>Approve & pay</button>
-          <button className="btn ghost" disabled={busy} onClick={() => act(() => api("POST", `/v1/shifts/${s.id}/dispute`, { reason: "Hours not as agreed" }), "Payment on hold. Support will contact you")}>Dispute</button>
+          <button className="btn ghost" disabled={busy} aria-expanded={disputing} onClick={() => setDisputing((d) => !d)}>Dispute</button>
+        </div>
+      )}
+      {disputing && e.role === "hirer" && s.status === "awaiting_approval" && (
+        <div className="stack-sm">
+          <span className="small">What's wrong? Payment is held while support looks into it.</span>
+          <div className="row wrap">{DISPUTE_REASONS.map((r) => <button key={r} className="btn ghost sm" disabled={busy} onClick={() => act(() => api("POST", `/v1/shifts/${s.id}/dispute`, { reason: r }), "Payment on hold. Support will contact you").then(() => setDisputing(false))}>{r}</button>)}</div>
         </div>
       )}
       {err && <p className="err" role="alert">{err}</p>}

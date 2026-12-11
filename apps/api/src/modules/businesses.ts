@@ -7,6 +7,7 @@ import { requireAdmin, requireUser } from "./auth.js";
 import { assure } from "./liveness/policy.js";
 import { enrollmentEscrow, post, userAvail } from "./ledger.js";
 import { enrolmentTiming, payOutEnrolment } from "./training-ops.js";
+import { notify } from "./notify.js";
 import { findCity, nearestPlace } from "../lib/ngLocations.js";
 
 /**
@@ -30,6 +31,28 @@ const programView = (p: any) => ({
   // Partner pledge: paid hours this business offers each graduate on Hourpay; its jobs also reach its graduates first.
   placementHours: Number(p.placement_hours ?? 0),
 });
+
+/**
+ * Tell a learner their course is complete and what comes next: vetting is a separate assessment (training alone
+ * doesn't make anyone vetted), and the provider's paid-hours pledge if it has one.
+ */
+export async function tellGraduate(db: Db, enrolmentId: string) {
+  const g = await db.one(
+    `SELECT e.learner_id, p.title, p.category, p.placement_hours, c.name AS category_name, b.name AS business_name,
+            EXISTS (SELECT 1 FROM worker_skills ws WHERE ws.user_id=e.learner_id AND ws.category=p.category) AS has_skill
+       FROM training_enrollments e JOIN training_programs p ON p.id=e.program_id JOIN categories c ON c.slug=p.category JOIN businesses b ON b.id=p.business_id
+      WHERE e.id=$1`, [enrolmentId]);
+  if (!g) return;
+  const next = g.has_skill
+    ? `Next: get vetted in ${g.category_name} from the Grow tab. Vetted workers rank higher and can take vetted-only jobs.`
+    : `Next: add ${g.category_name} to your skills, then get vetted from the Grow tab.`;
+  await notify(db, g.learner_id, {
+    kind: "payment", ref: `graduated:${enrolmentId}`, outside: "always",
+    title: `You finished "${g.title}"`,
+    body: `${next}${g.placement_hours > 0 ? ` ${g.business_name} has pledged paid work to its graduates: its jobs reach you first.` : ""}`,
+    link: g.has_skill ? "/grow?tab=vetted" : `/me?tab=skills&add=${g.category}`,
+  });
+}
 
 export function businessRoutes(app: FastifyInstance, db: Db) {
   app.post("/v1/businesses", { preHandler: requireUser }, async (req) => {
@@ -84,9 +107,22 @@ export function businessRoutes(app: FastifyInstance, db: Db) {
           WHERE p.business_id=$1 ORDER BY e.created_at DESC`,
         [b.id],
       );
+      // Partner pledge: how many graduates this business then paid for work, and for how many hours.
+      const placed = await db.query(
+        `SELECT e.program_id, count(DISTINCT e.learner_id)::int AS graduates,
+                count(DISTINCT eg.worker_id) FILTER (WHERE s.id IS NOT NULL)::int AS paid_graduates,
+                COALESCE(sum(CASE WHEN eg.pay_type='fixed' THEN eg.hours_per_day * 60 ELSE s.billable_minutes END) FILTER (WHERE s.id IS NOT NULL), 0)::float / 60 AS hours
+           FROM training_enrollments e JOIN training_programs p ON p.id=e.program_id
+           LEFT JOIN engagements eg ON eg.worker_id=e.learner_id AND eg.hirer_id=$2
+           LEFT JOIN shifts s ON s.engagement_id=eg.id AND s.status='approved' AND s.approved_at >= e.completed_at
+          WHERE p.business_id=$1 AND e.status='completed' GROUP BY e.program_id`, [b.id, b.owner_id]);
+      const placement = new Map(placed.map((x) => [x.program_id, x]));
       out.push({
         ...bizView(b),
-        programs: programs.map(programView),
+        programs: programs.map((p) => {
+          const x = placement.get(p.id);
+          return { ...programView(p), placement: { graduates: x?.graduates ?? 0, paidGraduates: x?.paid_graduates ?? 0, hoursPaid: Math.round(Number(x?.hours ?? 0) * 10) / 10 } };
+        }),
         enrollments: enrollments.map((e) => ({
           id: e.id, status: e.status, priceKobo: Number(e.price_kobo), programTitle: e.title, learnerName: e.learner_name ?? "Learner", createdAt: e.created_at, completedAt: e.completed_at,
           issue: e.status === "enrolled" ? e.issue : null, ...(e.status === "enrolled" ? enrolmentTiming(e.created_at, e.duration_weeks) : { endsAt: null, overdue: false }),
@@ -254,6 +290,7 @@ export function businessRoutes(app: FastifyInstance, db: Db) {
     if (e.status !== "enrolled") throw conflict("bad_state", `This enrolment is ${e.status}`);
     if (e.learner_id === req.user!.id) throw forbidden();
     const r = await db.tx((q) => payOutEnrolment(q, e));
+    await tellGraduate(db, e.id);
     return { status: "completed", ...r };
   });
 }

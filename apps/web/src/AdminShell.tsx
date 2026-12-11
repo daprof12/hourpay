@@ -24,6 +24,7 @@ const I = {
   questions: "M9 9a3 3 0 1 1 4 2.8c-.6.3-1 .9-1 1.6V14M12 18h.01M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z",
   training: "M2 9l10-5 10 5-10 5zM6 11v5c3 2 9 2 12 0v-5",
   money: "M3 6h18v13H3zM16 12h2M3 10h18",
+  crm: "M3 5h18M3 12h18M3 19h18M7 5v14",
   social: "M18 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 22a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM8.6 13.5l6.8 4M15.4 6.5l-6.8 4",
   audit: "M9 4h6M9 2h6v4H9zM6 4H5a1 1 0 0 0-1 1v15a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1h-1M8 11h8M8 15h5",
   settings: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0-1.2-2.9H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.2-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 2.9-1.2V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0 1.2 2.9H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z",
@@ -54,7 +55,8 @@ export const ADMIN_NAV: { title: string; items: Item[] }[] = [
     { to: "/admin/training", label: "Training", icon: I.training, badge: (c) => c.training_attention },
   ] },
   { title: "Money", items: [{ to: "/admin/payouts", label: "Payouts & ledger", icon: I.money, badge: (c) => c.payouts_processing }] },
-  { title: "Growth", items: [{ to: "/admin/social", label: "Social & ads", icon: I.social, badge: (c) => c.social_drafts }] },
+  { title: "Growth", items: [{ to: "/admin/social", label: "Social & ads", icon: I.social, badge: (c) => c.social_drafts },
+    { to: "/admin/crm", label: "CRM & outreach", icon: I.crm, badge: (c) => c.crm_overdue, urgent: (c) => c.crm_overdue > 0 }] },
   { title: "System", items: [
     { to: "/admin/audit", label: "Audit log", icon: I.audit },
     { to: "/admin/settings", label: "Settings", icon: I.settings },

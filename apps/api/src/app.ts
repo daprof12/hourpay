@@ -11,6 +11,7 @@ import type { LivenessProvider } from "./modules/liveness/providers.js";
 import { marketplaceRoutes } from "./modules/marketplace.js";
 import { gigRoutes } from "./modules/gigs.js";
 import { performanceRoutes } from "./modules/performance.js";
+import { crmRoutes } from "./modules/crm/routes.js";
 import { workRoutes } from "./modules/work.js";
 import { cashRoutes } from "./modules/cash.js";
 import { avatarRoutes } from "./modules/avatars.js";
@@ -113,6 +114,7 @@ export async function buildApp(db: Db, opts: { logger?: boolean; livenessProvide
   marketplaceRoutes(app, db);
   gigRoutes(app, db);
   performanceRoutes(app, db);
+  crmRoutes(app, db);
   chatRoutes(app, db);
   notifyRoutes(app, db);
   callRoutes(app, db);

@@ -5,7 +5,7 @@ import type { Db, Q } from "../db.js";
 import { config } from "../config.js";
 import { reviewable } from "./reviews.js";
 import { rescheduleView } from "./reschedule.js";
-import { ApiError, bad, bps, conflict, forbidden, haversineM, notFound } from "../lib/util.js";
+import { ApiError, bad, bps, conflict, forbidden, haversineM, naira, notFound } from "../lib/util.js";
 import { requireUser } from "./auth.js";
 import { assure } from "./liveness/policy.js";
 import { acceptRisk } from "./liveness/risk.js";
@@ -92,6 +92,7 @@ function jobView(j: any, opts: { revealAddress: boolean; distanceM?: number; hir
     distanceM: opts.distanceM !== undefined && j.work_mode !== "remote" ? Math.round(opts.distanceM / 100) * 100 : undefined, // ±100 m public precision
     workMode: j.work_mode ?? "onsite", // "remote": done online, so no address, distance or door checks
     gigId: j.gig_id ?? null, // bought from this worker's gig listing
+    closed: j.closed_at ? { at: j.closed_at, reason: j.removed_reason ?? null } : null, // stopped taking workers; unfilled places refunded
     payType: j.pay_type ?? "hourly", // "fixed": rateKobo is one price for the whole job (per worker), not per hour
     rateKobo: Number(j.rate_kobo), hoursPerDay: Number(j.hours_per_day), days: j.days, headcount: j.headcount, filled: j.filled,
     paymentRule: j.payment_rule, autoHours: j.auto_hours, vettedOnly: !!j.vetted_only,
@@ -348,6 +349,35 @@ export async function createJob(db: Db, u: { id: string; deviceId: string }, b: 
     return jobView(await db.one(`${JOB_SELECT} WHERE j.id=$1`, [j.id]), { revealAddress: true });
 }
 
+/**
+ * Stop a job taking more workers and give back the money for places nobody took. Call inside a transaction.
+ * No one booked: the job is cancelled and all its escrow returned. Some booked: headcount shrinks to who's booked, the
+ * job is "filled", and the unfilled places' escrow goes back to the hirer; booked visits carry on as normal.
+ * Returns null if the job was already closed (so sweeps can run it safely more than once).
+ */
+export async function closeJob(q: Q, jobId: string, reason: string) {
+  const j = await q.one(`SELECT * FROM jobs WHERE id=$1 FOR UPDATE`, [jobId]);
+  if (!j || !["draft", "live"].includes(j.status)) return null;
+  const left = await balance(q, "job", jobId, "escrow");
+  if (left > 0) {
+    await post(q, {
+      kind: "escrow_refund", idempotencyKey: `close:${jobId}`, refType: "job", refId: jobId,
+      memo: j.filled > 0 ? `Unfilled places closed: escrow returned (${reason})` : `Job closed: escrow returned (${reason})`,
+      lines: [{ account: jobEscrow(jobId), amountKobo: -left }, { account: userAvail(j.hirer_id), amountKobo: left }],
+    });
+  }
+  if (j.filled > 0) {
+    await q.query(`UPDATE jobs SET status='filled', headcount=filled, closed_at=now(), removed_reason=$2 WHERE id=$1`, [jobId, reason]);
+  } else {
+    await q.query(`UPDATE jobs SET status='cancelled', closed_at=now(), removed_reason=$2 WHERE id=$1`, [jobId, reason]);
+  }
+  await q.query(`UPDATE offers SET status='expired' WHERE job_id=$1 AND status='pending'`, [jobId]);
+  return {
+    status: j.filled > 0 ? "filled" as const : "cancelled" as const, refundedKobo: left,
+    placesClosed: j.headcount - j.filled, booked: j.filled as number, title: j.title as string, hirerId: j.hirer_id as string, wasLive: j.status === "live",
+  };
+}
+
 /** Moves the job's money into escrow and lists it (or sends it to the invited worker). */
 export async function fundJob(db: Db, userId: string, id: string) {
     return db.tx(async (q) => {
@@ -400,10 +430,11 @@ function moreMarketplaceRoutes(app: FastifyInstance, db: Db) {
 
   // Direct hire the worker declined or let lapse: list it for everyone (it then works like any job).
   app.post("/v1/jobs/:id/open", { preHandler: requireUser }, async (req) => {
-    const j = await db.one(`SELECT hirer_id, status, invited_worker_id, filled FROM jobs WHERE id=$1`, [(req.params as any).id]);
+    const j = await db.one(`SELECT hirer_id, status, invited_worker_id, filled, gig_id FROM jobs WHERE id=$1`, [(req.params as any).id]);
     if (!j) throw notFound("Job");
     if (j.hirer_id !== req.user!.id) throw forbidden();
     if (!j.invited_worker_id) return { ok: true };
+    if (j.gig_id) throw conflict("gig_booking", "A gig booking is only for that worker. Cancel it to get your money back, or post a job for everyone");
     if (!["draft", "live"].includes(j.status) || j.filled > 0) throw conflict("bad_state", "This job is already booked");
     await db.query(`UPDATE jobs SET invited_worker_id=NULL WHERE id=$1`, [(req.params as any).id]);
     if (j.status === "live") await matchJob(db, (req.params as any).id); // now listed for everyone: alert matching workers
@@ -418,17 +449,8 @@ function moreMarketplaceRoutes(app: FastifyInstance, db: Db) {
       if (!j) throw notFound("Job");
       if (j.hirer_id !== req.user!.id) throw forbidden();
       if (!["draft", "live"].includes(j.status)) throw conflict("bad_state", `This job is ${j.status}`);
-      if (j.filled > 0) throw conflict("has_bookings", "A worker is booked on this job. Cancel their visits from Visits instead");
-      const left = await balance(q, "job", id, "escrow");
-      if (left > 0) {
-        await post(q, {
-          kind: "escrow_refund", idempotencyKey: `cancel:${id}`, refType: "job", refId: id, memo: "Job cancelled: escrow returned",
-          lines: [{ account: jobEscrow(id), amountKobo: -left }, { account: userAvail(j.hirer_id), amountKobo: left }],
-        });
-      }
-      await q.query(`UPDATE jobs SET status='cancelled', removed_reason='Cancelled by the hirer' WHERE id=$1`, [id]);
-      await q.query(`UPDATE offers SET status='expired' WHERE job_id=$1 AND status='pending'`, [id]);
-      return { status: "cancelled", refundedKobo: left };
+      // Someone is booked: close the places still open and refund them. Booked visits carry on (cancel those in Visits).
+      return (await closeJob(q, id, "Cancelled by the hirer"))!;
     });
   });
 
@@ -658,6 +680,13 @@ function moreMarketplaceRoutes(app: FastifyInstance, db: Db) {
 
     if (b.action === "decline") {
       await db.query(`UPDATE offers SET status='declined' WHERE id=$1`, [o.id]);
+      // A gig booking the worker turned down: it was only ever for them, so close it and refund the hirer now.
+      const gig = actor === "worker" ? await db.one(`SELECT gig_id FROM jobs WHERE id=$1 AND gig_id IS NOT NULL AND filled=0`, [o.job_id]) : null;
+      const closed = gig ? await db.tx((q) => closeJob(q, o.job_id, "The worker declined the gig booking")) : null;
+      if (closed) {
+        await tell(`Gig booking declined: "${info.title}"`, `${myName} can't take this one. ${naira(closed.refundedKobo)} is back in your wallet. Other gigs are in Gigs.`, { kind: "payment", link: "/gigs", outside: "always" });
+        return { status: "declined", refundedKobo: closed.refundedKobo };
+      }
       await tell(`Offer declined: "${info.title}"`, `${myName} declined. ${actor === "hirer" ? "Other jobs are waiting in Find work." : "Other workers can still offer."}`);
       return { status: "declined" };
     }

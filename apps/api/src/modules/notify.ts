@@ -58,7 +58,7 @@ export async function postHourpayMessage(q: Q, userId: string, body: string, lin
 }
 
 export interface Notice {
-  kind: "job_alert" | "auto_applied" | "offer" | "booked" | "message" | "payment" | "safety";
+  kind: "job_alert" | "auto_applied" | "offer" | "booked" | "message" | "payment" | "safety" | "marketing";
   title: string;
   body: string;
   link?: string | null;

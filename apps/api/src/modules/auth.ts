@@ -68,6 +68,7 @@ export async function requireUser(req: FastifyRequest) {
 }
 export async function requireAdmin(req: FastifyRequest) {
   await requireUser(req);
+  // Founding admins come from ADMIN_PHONES; other staff are promoted and demoted in Admin → Users (audited). Role is read per request.
   if (req.user!.role !== "admin") throw new ApiError(403, "forbidden", "Admins only");
 }
 

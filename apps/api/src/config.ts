@@ -19,7 +19,8 @@ export const config = {
   accessTtlSec: 15 * 60,
   refreshTtlSec: 30 * 24 * 3600,
   otpDevEcho: !isProd && env.OTP_DEV_ECHO !== "false", // return OTP in API response in dev only
-  adminPhones: (env.ADMIN_PHONES ?? "+2348000000000").split(",").map((s) => s.trim()).filter(Boolean),
+  // Staff phones (E.164). Required in production: no default admin there. Removing a phone revokes admin at once.
+  adminPhones: required("ADMIN_PHONES", "+2348000000000").split(",").map((s) => s.trim()).filter(Boolean),
   webOrigin: env.WEB_ORIGIN ?? "http://localhost:5173",
 
   fees: { employerBps: 1000, workerBps: 500 }, // 10% / 5% (basis points)
@@ -82,6 +83,16 @@ export const config = {
     gbpRefreshToken: env.GBP_REFRESH_TOKEN ?? "", gbpLocation: env.GBP_LOCATION ?? "", // accounts/{a}/locations/{l}
     tiktokToken: env.TIKTOK_TOKEN ?? "",
     telegramBotToken: env.TELEGRAM_BOT_TOKEN ?? "", telegramChatId: env.TELEGRAM_CHAT_ID ?? "",
+    // Connecting accounts from Admin → Social → Channels. Tokens are stored encrypted with SOCIAL_TOKEN_KEY.
+    tokenKey: required("SOCIAL_TOKEN_KEY", "dev-social-token-key"),
+    weeklyInsights: env.SOCIAL_WEEKLY_INSIGHTS !== "false",            // a weekly report from Claude (when ANTHROPIC_API_KEY is set)
+    // "Sign in with…" needs each platform's app keys; without them, admins paste a token instead.
+    oauthRedirectUrl: env.SOCIAL_OAUTH_REDIRECT_URL ?? `${env.API_PUBLIC_URL ?? `http://localhost:${env.PORT ?? 4000}`}/v1/social/oauth/callback`,
+    metaAppId: env.META_APP_ID ?? "", metaAppSecret: env.META_APP_SECRET ?? "",
+    threadsAppId: env.THREADS_APP_ID ?? "", threadsAppSecret: env.THREADS_APP_SECRET ?? "",
+    linkedinClientId: env.LINKEDIN_CLIENT_ID ?? "", linkedinClientSecret: env.LINKEDIN_CLIENT_SECRET ?? "",
+    xClientId: env.X_CLIENT_ID ?? "", xClientSecret: env.X_CLIENT_SECRET ?? "",
+    tiktokClientKey: env.TIKTOK_CLIENT_KEY ?? "", tiktokClientSecret: env.TIKTOK_CLIENT_SECRET ?? "",
   },
   liveness: {
     provider: env.LIVENESS_PROVIDER ?? "mock", // mock | vendor (see modules/liveness/providers.ts)

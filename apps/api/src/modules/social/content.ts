@@ -220,17 +220,24 @@ export const LIBRARY: Record<string, { title: string; long: string; short: strin
   },
 };
 
-export function libraryPost(p: Platform, key: string) {
-  const l = LIBRARY[key];
+/** A post from a library row (social_library: the kit, AI variants, or the built-in LIBRARY). */
+export function libraryPost(p: Platform, keyOrRow: string | { key: string; short: string; long: string; card: Record<string, unknown> }) {
+  const l = typeof keyOrRow === "string" ? LIBRARY[keyOrRow] : keyOrRow;
   if (!l) return null;
+  const key = typeof keyOrRow === "string" ? keyOrRow : keyOrRow.key;
   const link = trackedLink(p, `library_${key}`);
   const base = p === "x" || p === "threads" ? l.short : l.long;
   const caption = fit(p, base, [], () => (p === "x" ? link : p === "instagram" || p === "tiktok" ? "Link in bio." : `Learn more: ${link}`));
-  return { caption, link, card: l.card };
+  // Reels, TikTok and Shorts need a video: the row's own storyboard, else the card (each slide of a carousel) as frames.
+  const { video, ...card } = l.card as Record<string, any>;
+  const frames = video?.frames?.length ? video.frames
+    : card.template === "carousel" ? (card.slides ?? []).map((_: unknown, i: number) => ({ card, slide: i, seconds: 3 }))
+    : [{ card, seconds: 5 }, { text: "Every skill pays. Join free on Hourpay.", seconds: 2.5 }];
+  return { caption, link, card, video: storyboard("library", frames, video?.voiceover ?? l.short) };
 }
 
 /** For Reels, Shorts and TikTok: frames (rendered from cards), on-screen text and a voice-over script for a filmed version. */
-export function storyboard(kind: string, frames: { text: string; seconds: number }[], voiceover: string) {
+export function storyboard(kind: string, frames: { text?: string; card?: Record<string, unknown>; slide?: number; seconds: number }[], voiceover: string) {
   return { kind, frames, voiceover, seconds: frames.reduce((t, f) => t + f.seconds, 0), music: "Upbeat Afrobeats, royalty-free (use the platform's library)" };
 }
 

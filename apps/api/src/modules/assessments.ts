@@ -142,7 +142,7 @@ async function qualifiedFor(q: Q, userId: string, centreId: string, category: st
 }
 
 /** Is the assessor linked to the candidate? Worked together, shared a phone, or works at the same centre. */
-async function linked(q: Q, assessorId: string, candidateId: string): Promise<string | null> {
+export async function linked(q: Q, assessorId: string, candidateId: string): Promise<string | null> {
   const worked = await q.one(
     `SELECT 1 FROM engagements WHERE (worker_id=$1 AND hirer_id=$2) OR (worker_id=$2 AND hirer_id=$1) LIMIT 1`, [assessorId, candidateId]);
   if (worked) return "You've worked with this candidate on Hourpay";
@@ -153,6 +153,13 @@ async function linked(q: Q, assessorId: string, candidateId: string): Promise<st
      UNION SELECT 1 FROM centre_assessors x JOIN centre_assessors y ON x.business_id=y.business_id
       WHERE x.user_id=$1 AND y.user_id=$2 AND x.status='active' AND y.status='active' LIMIT 1`, [assessorId, candidateId]);
   if (staff) return "This candidate works at your centre";
+  // A centre doesn't mark its own learners: training and testing stay independent (and partners hire their graduates).
+  const trained = await q.one(
+    `SELECT 1 FROM training_enrollments e JOIN training_programs p ON p.id=e.program_id JOIN businesses b ON b.id=p.business_id
+      WHERE e.learner_id=$2 AND e.status IN ('enrolled','completed')
+        AND (b.owner_id=$1 OR EXISTS (SELECT 1 FROM centre_assessors ca WHERE ca.business_id=b.id AND ca.user_id=$1 AND ca.status='active')) LIMIT 1`,
+    [assessorId, candidateId]);
+  if (trained) return "This candidate trained with your business";
   return null;
 }
 

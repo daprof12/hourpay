@@ -57,6 +57,7 @@ export function adminRoutes(app: FastifyInstance, db: Db) {
              (SELECT count(*)::int FROM safety_events WHERE status='open' AND kind IN ('sos','whatsapp_sos','handshake_mismatch')) AS safety_urgent,
              (SELECT count(*)::int FROM withdrawals WHERE status='processing') AS payouts_processing,
              (SELECT count(*)::int FROM social_posts WHERE status IN ('draft','failed')) AS social_drafts,
+             (SELECT count(*)::int FROM crm_activities WHERE status='open' AND due_at < now()) AS crm_overdue,
              (SELECT count(*)::int FROM support_tickets WHERE status='open' AND priority='urgent') AS tickets_urgent,
              (SELECT count(DISTINCT lower(custom_skill))::int FROM jobs WHERE category='custom' AND status IN ('live','filled','completed')) AS custom_skills,
              (SELECT count(*)::int FROM training_enrollments e JOIN training_programs p ON p.id=e.program_id

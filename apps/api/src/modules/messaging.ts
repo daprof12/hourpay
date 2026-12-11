@@ -97,3 +97,29 @@ export async function startMaskedCall(callerPhone: string): Promise<{ status: "r
   }
   return { status: "ringing", providerRef: e.sessionId };
 }
+
+/**
+ * Email through Resend (https://resend.com) when RESEND_API_KEY and EMAIL_FROM are set ("Hourpay <partners@…>");
+ * otherwise logged (dev). Marketing emails carry List-Unsubscribe headers (one-click, RFC 8058).
+ */
+export async function sendEmail(m: { to: string; subject: string; html: string; text: string; unsubscribeUrl?: string; replyTo?: string }): Promise<{ delivery: "sent" | "logged" | "failed"; id?: string }> {
+  outbox.push({ channel: "email", to: m.to, body: `${m.subject}\n${m.text}`, at: new Date().toISOString() });
+  const key = process.env.RESEND_API_KEY, from = process.env.EMAIL_FROM;
+  if (!key || !from) {
+    if (!config.isProd) console.log(`[email:dev] to=${m.to} subject="${m.subject}"`);
+    return { delivery: "logged" };
+  }
+  const headers: Record<string, string> = {};
+  if (m.unsubscribeUrl) { headers["List-Unsubscribe"] = `<${m.unsubscribeUrl}>`; headers["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"; }
+  const res = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ from, to: [m.to], subject: m.subject, html: m.html, text: m.text, headers, ...(m.replyTo ? { reply_to: m.replyTo } : {}) }),
+  });
+  if (!res.ok) {
+    console.error(`[email] failed ${res.status}: ${await res.text()}`);
+    return { delivery: "failed" };
+  }
+  const data = (await res.json()) as { id?: string };
+  return { delivery: "sent", id: data.id };
+}

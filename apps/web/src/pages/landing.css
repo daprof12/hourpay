@@ -393,3 +393,10 @@ html:has(.lp) { scroll-behavior: smooth; }
 
 .lp-elsewhere { margin: 0; font-size: var(--text-sm); color: color-mix(in srgb, var(--p-ink-100) 75%, transparent); text-align: center; }
 .lp-elsewhere .lp-tally { color: var(--p-ochre-300); }
+
+/* Partner enquiry (lands in the CRM, docs/21) */
+.lp-partner, .lp-partner-done { max-width: 820px; margin: 0 auto; display: flex; flex-direction: column; gap: var(--space-4); background: var(--bg-surface); border: 1px solid var(--line-subtle); border-radius: var(--radius-lg, 16px); padding: clamp(20px, 4vw, 36px); }
+.lp-partner-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: var(--space-3); }
+.lp-partner .btn { align-self: flex-start; }
+.lp-hp { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }
+.lp-partner-done p { margin: 0; }

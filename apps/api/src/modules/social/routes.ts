@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { createHash } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
 import { z } from "zod";
 import type { Db, Q } from "../../db.js";
@@ -9,8 +10,29 @@ import {
   COUNTDOWN, LIBRARY, PLATFORMS, PLATFORM_KEYS, countdownPost, customPost, dailyJobsPost, jobPost, lagosDay, libraryPost, openJobs, payLabel, skillPost,
   type Platform,
 } from "./content.js";
-import { hasFfmpeg, renderCard, renderVideo } from "./cards.js";
+import { FORMATS, frameJpg, hasFfmpeg, renderCard, renderVideo, type Format } from "./cards.js";
 import { publisher } from "./publishers.js";
+import { growthRoutes } from "./insights.js";
+import { trackPost } from "./tracking.js";
+import { ConnectError, accountStatus, connectWithToken, disconnect, finishSignIn, initAccounts, pickAccount, pickChoices, startSignIn, testAccount } from "./accounts.js";
+import { AUDIENCES, BRAND_RULES, brandGuard, buildDesign, figuresFor, remixDesigns, seedKit } from "./kit.js";
+import { canGenerateCopy, generateDesigns } from "../ai.js";
+import { CONTENT_TYPES, CONTENT_TYPE_KEYS, GENERATABLE, contentTypeLabel, contentTypeOf, hasPlaceholder } from "./content-types.js";
+
+/** A social_library row as the API returns it. */
+const libView = (r: any) => {
+  const c = r.card ?? {};
+  const frames = c.video?.frames ?? [];
+  return {
+    id: r.id, key: r.key, title: r.title, audience: r.audience, language: r.language, pillar: r.pillar, captionShort: r.caption_short, captionLong: r.caption_long,
+    card: c, source: r.source, status: r.status, flags: r.flags ?? [], uses: r.uses, createdAt: r.created_at, edited: !!r.edited_at, contentType: contentTypeOf(c, r.pillar),
+    format: c.format ?? (c.template === "carousel" ? "portrait" : "square"), slides: c.template === "carousel" ? (c.slides?.length ?? 1) : 1,
+    frames: frames.length, seconds: frames.reduce((t: number, f: any) => t + Number(f.seconds ?? 0), 0), voiceover: c.video?.voiceover ?? null,
+    use: c.use ?? "post", placeholders: hasPlaceholder(c, r.caption_short, r.caption_long),
+    previewUrl: `/v1/social/preview/library/${r.key}`, videoUrl: frames.length ? `/v1/social/preview/video/${r.key}.mp4` : null,
+  };
+};
+const libRow = (r: any) => ({ key: r.key, short: r.caption_short, long: r.caption_long, card: { ...r.card, contentType: contentTypeOf(r.card, r.pillar) } });
 
 const audit = (q: Q, actor: string, action: string, target: string, detail?: object) =>
   q.query(`INSERT INTO audit_log (actor_id, action, target, detail) VALUES ($1,$2,$3,$4)`, [actor, action, target, detail ? JSON.stringify(detail) : null]);
@@ -29,12 +51,13 @@ async function insertPost(q: Q, p: NewPost) {
   // Storyboards only where video is posted: TikTok and Shorts (video only), Instagram (Reels, optional).
   if (PLATFORMS[p.platform].media !== "video" && p.platform !== "instagram") p = { ...p, video: null };
   const media = PLATFORMS[p.platform].media === "video" && p.video ? "video" : p.card ? "image" : "text";
-  return q.one(
+  const row = await q.one(
     `INSERT INTO social_posts (kind, platform, status, caption, link, card, media, video, batch, scheduled_at, created_by, approved_by)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,COALESCE($10::timestamptz, now()),$11::uuid, CASE WHEN $3::text='scheduled' THEN $11::uuid END)
      ON CONFLICT (batch, platform) WHERE batch IS NOT NULL DO NOTHING RETURNING *`,
     [p.kind, p.platform, p.status, p.caption, p.link ?? null, p.card ? JSON.stringify(p.card) : null, media, p.video ? JSON.stringify(p.video) : null,
       p.batch ?? null, p.scheduledAt ?? null, p.createdBy ?? null]);
+  return row ? trackPost(q, row) : row; // the link becomes a tracked /s/ link
 }
 
 /**
@@ -114,16 +137,95 @@ const titleOf = (p: any) => {
 };
 
 const view = (p: any) => ({
-  id: p.id, kind: p.kind, platform: p.platform, platformLabel: PLATFORMS[p.platform as Platform]?.label ?? p.platform, status: p.status,
+  id: p.id, kind: p.kind, platform: p.platform, platformLabel: PLATFORMS[p.platform as Platform]?.label ?? p.platform, status: p.status, contentType: contentTypeOf(p.card),
   caption: p.caption, link: p.link, media: p.media, hasVideo: !!p.video, video: p.video, batch: p.batch,
-  imageUrl: p.card ? `/v1/social/cards/${p.id}.jpg` : null, videoUrl: p.video ? `/v1/social/media/${p.id}.mp4` : null,
+  imageUrl: p.card ? `/v1/social/cards/${p.id}.jpg` : null, slides: p.card?.template === "carousel" ? (p.card.slides?.length ?? 1) : 1, videoUrl: p.video ? `/v1/social/media/${p.id}.mp4` : null,
+  format: p.card?.format && p.card.format in FORMATS ? p.card.format : p.card?.template === "carousel" ? "portrait" : "square", frames: p.video?.frames?.length ?? 0,
   scheduledAt: p.scheduled_at, publishedAt: p.published_at, externalUrl: p.external_url, error: p.error, attempts: p.attempts,
   manual: !publisher(p.platform).configured(), createdAt: p.created_at,
 });
 
 const PlatformZ = z.enum(PLATFORM_KEYS as [Platform, ...Platform[]]);
 
+export const GenerateLibraryZ = z.object({
+  audience: z.enum(AUDIENCES), language: z.enum(["en", "pcm"]).default("en"), count: z.number().int().min(1).max(6).default(3),
+  type: z.enum(GENERATABLE).default("promo"),
+  brief: z.string().max(1000).optional(), angle: z.string().max(300).optional(), // angle: the older one-line form of brief
+});
+/** Generate designs into the library as "Needs approval" (the Kit library and Queue panels, and approved Claude actions). */
+export async function generateLibrary(db: Db, b: z.infer<typeof GenerateLibraryZ>, by: string) {
+  const brief = [b.brief, b.angle].filter(Boolean).join("\n") || undefined;
+  const examples = (await db.query(
+    `SELECT caption_short, card, pillar FROM social_library WHERE status='active' AND language=$2 AND (audience=$1 OR audience='everyone') ORDER BY source='kit' DESC, uses DESC LIMIT 80`,
+    [b.audience, b.language])).sort((x, y) => Number(contentTypeOf(y.card, y.pillar) === b.type) - Number(contentTypeOf(x.card, x.pillar) === b.type)).slice(0, 8);
+  const hint = CONTENT_TYPES.find((t) => t.key === b.type)!.hint;
+  const ai = await generateDesigns({ brandRules: BRAND_RULES, audience: b.audience, language: b.language, angle: b.angle, brief, type: b.type, typeHint: hint,
+    figures: figuresFor(b.type), examples: examples.map((e) => e.caption_short), count: b.count });
+  const made = ai
+    ? ai.flatMap((g, i) => {
+        const card = buildDesign(b.type, g, i);
+        // the brand check reads every word Claude wrote for the card (the figures and chart data come from the kit)
+        const words = [g.eyebrow, g.headline, g.body, g.button, g.skill, g.voiceover, ...(g.items ?? []), ...(g.frames ?? []), ...(g.slides ?? []).flatMap((s) => [s.headline, s.body])].filter(Boolean).join("\n").replace(/\*/g, "");
+        return card ? [{ title: g.title || contentTypeLabel(b.type), short: g.captionShort, long: g.captionLong, card, source: "ai", words }] : [];
+      })
+    : remixDesigns(b.type, b.audience, b.language, b.count).map((p) => ({ title: p.title, short: p.short, long: p.long, card: p.card, source: "template", words: "" }));
+  if (ai && !made.length) throw conflict("nothing_usable", "Claude's drafts were missing what this content type needs. Try again, or describe it differently.");
+  const out = [];
+  for (const p of made) {
+    const flags = [...new Set([...brandGuard(p.short, { social: true }), ...brandGuard(p.long, { social: true }), ...(p.words ? brandGuard(p.words) : [])])];
+    const key = `gen_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+    out.push(libView(await db.one(
+      `INSERT INTO social_library (key, title, audience, language, pillar, caption_short, caption_long, card, source, status, flags, created_by)
+       VALUES ($1,$2,$3,$4,$11,$5,$6,$7,$8,'pending',$9,$10) RETURNING *`,
+      [key, p.title.slice(0, 120), b.audience, b.language, p.short, p.long, JSON.stringify(p.card), p.source, flags, by, `Generated · ${contentTypeLabel(b.type)}`])));
+  }
+  await audit(db, by, "social.library_generate", b.audience, { type: b.type, count: out.length, source: ai ? "ai" : "template", brief: brief?.slice(0, 200) });
+  return { source: ai ? "ai" : "template", items: out };
+}
+
 export function socialRoutes(app: FastifyInstance, db: Db) {
+  growthRoutes(app, db);
+  // The social kit's sample posts are always in the library (new kit posts appear on the next start).
+  app.addHook("onReady", async () => { await initAccounts(db); await seedKit(db); });
+
+  // The kit library: sample posts from the social kit, and variants Claude writes (they wait for approval).
+  app.get("/v1/admin/social/library", { preHandler: requireAdmin }, async (req) => {
+    const f = z.object({ status: z.enum(["active", "pending", "archived"]).optional(), audience: z.string().max(20).optional(), language: z.enum(["en", "pcm"]).optional(), type: z.enum(CONTENT_TYPE_KEYS).optional() }).parse(req.query ?? {});
+    const rows = await db.query(
+      `SELECT * FROM social_library WHERE status=COALESCE($1,'active') AND ($2::text IS NULL OR audience=$2) AND ($3::text IS NULL OR language=$3)
+        ORDER BY CASE source WHEN 'kit' THEN 0 ELSE 1 END, created_at DESC LIMIT 300`, [f.status ?? null, f.audience ?? null, f.language ?? null]);
+    const counts = await db.query(`SELECT status, count(*)::int AS n FROM social_library GROUP BY status`);
+    const items = rows.map(libView);
+    const typeCounts: Record<string, number> = {};
+    for (const i of items) typeCounts[i.contentType] = (typeCounts[i.contentType] ?? 0) + 1;
+    return { items: f.type ? items.filter((i) => i.contentType === f.type) : items, counts: Object.fromEntries(counts.map((c) => [c.status, c.n])), typeCounts, types: CONTENT_TYPES, aiEnabled: canGenerateCopy() };
+  });
+
+  app.post("/v1/admin/social/library/generate", { preHandler: requireAdmin }, async (req) => generateLibrary(db, GenerateLibraryZ.parse(req.body), req.user!.id));
+
+  // Edit, approve (pending → active) or archive a library post. Approving re-runs the brand check.
+  app.patch("/v1/admin/social/library/:id", { preHandler: requireAdmin }, async (req) => {
+    const id = z.string().uuid().parse((req.params as any).id);
+    const b = z.object({
+      title: z.string().min(2).max(120).optional(), captionShort: z.string().min(3).max(500).optional(), captionLong: z.string().min(3).max(3000).optional(),
+      headline: z.string().min(1).max(90).optional(), sub: z.string().max(160).optional(), status: z.enum(["active", "archived"]).optional(),
+      card: z.record(z.string(), z.any()).optional(), // any template's fields (the template itself can't change)
+    }).parse(req.body);
+    if (b.card && JSON.stringify(b.card).length > 40_000) throw bad("That card is too big");
+    const r = await db.one(`SELECT * FROM social_library WHERE id=$1`, [id]);
+    if (!r) throw notFound("Library post");
+    const card = { ...r.card, ...(b.card ?? {}), ...(b.headline !== undefined ? { headline: b.headline } : {}), ...(b.sub !== undefined ? { sub: b.sub } : {}), template: r.card.template };
+    const edited = [b.title, b.captionShort, b.captionLong, b.headline, b.sub, b.card].some((x) => x !== undefined);
+    const short = b.captionShort ?? r.caption_short, long = b.captionLong ?? r.caption_long;
+    const flags = r.source === "kit" ? [] : [...new Set([...brandGuard(short, { social: true }), ...brandGuard(long, { social: true })])];
+    const row = await db.one(
+      `UPDATE social_library SET title=$2, caption_short=$3, caption_long=$4, card=$5, status=COALESCE($6,status), flags=$7,
+              approved_by = CASE WHEN $6::text='active' THEN $8::uuid ELSE approved_by END, edited_at = CASE WHEN $9 THEN now() ELSE edited_at END
+       WHERE id=$1 RETURNING *`,
+      [id, b.title ?? r.title, short, long, JSON.stringify(card), b.status ?? null, flags, req.user!.id, edited]);
+    await audit(db, req.user!.id, `social.library_${b.status ?? "edit"}`, id);
+    return libView(row);
+  });
   /** Open jobs per area for the landing map: the area centre, rounded to ~1 km so no job's exact spot is shown. */
   const places = (jobs: { area: string; city: string; lat: number; lng: number }[]) => {
     const m = new Map<string, { area: string; city: string; count: number; lat: number; lng: number }>();
@@ -162,9 +264,19 @@ export function socialRoutes(app: FastifyInstance, db: Db) {
     const p = await db.one(`SELECT card FROM social_posts WHERE id=$1`, [m[1]]);
     if (!p?.card) throw notFound("Card");
     const format = (req.query as any)?.format === "story" ? "story" : "square";
+    const slide = Math.max(0, Number((req.query as any)?.slide ?? 0) || 0);
     const type = m[2] as "jpg" | "png" | "svg";
+    if ((req.query as any)?.download) reply.header("content-disposition", `attachment; filename="hourpay-post-${m[1].slice(0, 8)}${slide ? `-${slide + 1}` : ""}.${type}"`);
     reply.header("cache-control", "public, max-age=300").type(type === "svg" ? "image/svg+xml" : type === "png" ? "image/png" : "image/jpeg");
-    return reply.send(await renderCard(p.card, type, format));
+    return reply.send(await renderCard(p.card, type, format, slide));
+  });
+  app.get("/v1/social/frames/:id/:i", async (req, reply) => {
+    const { id, i } = z.object({ id: z.string().uuid(), i: z.coerce.number().int().min(0).max(20) }).parse(req.params);
+    const p = await db.one(`SELECT video FROM social_posts WHERE id=$1`, [id]);
+    const f = p?.video?.frames?.[i];
+    if (!f) throw notFound("Frame");
+    reply.header("cache-control", "public, max-age=300");
+    return reply.type("image/jpeg").send(await frameJpg(f, i));
   });
   app.get("/v1/social/media/:file", async (req, reply) => {
     const m = /^([0-9a-f-]{36})\.mp4$/.exec((req.params as any).file);
@@ -176,13 +288,35 @@ export function socialRoutes(app: FastifyInstance, db: Db) {
     reply.header("cache-control", "public, max-age=3600").type("video/mp4");
     return reply.send(createReadStream(path));
   });
-  // Preview of a library card or a countdown day, before anything is queued.
+  // Preview of a library card (any slide of a carousel, any frame or the whole video of a storyboard) or a countdown day.
+  // ?type=png|jpg (with &download=1) gives the file to post by hand or to set as a profile header.
   app.get("/v1/social/preview/:kind/:key", async (req, reply) => {
     const { kind, key } = req.params as { kind: string; key: string };
-    const card = kind === "library" ? LIBRARY[key]?.card : kind === "countdown" ? countdownPost("facebook", Number(key))?.card : null;
+    const qy = (req.query ?? {}) as Record<string, string>;
+    if (kind === "video") {
+      const k = key.replace(/\.mp4$/, "");
+      const lib = await db.one(`SELECT card FROM social_library WHERE key=$1`, [k]);
+      if (!lib?.card?.video?.frames?.length) throw notFound("Video");
+      const hash = createHash("sha1").update(JSON.stringify(lib.card.video)).digest("hex").slice(0, 12);
+      const path = await renderVideo(`lib-${k.replace(/[^\w-]/g, "")}-${hash}`, lib.card.video.frames);
+      reply.header("cache-control", "public, max-age=3600").type("video/mp4");
+      if (qy.download) reply.header("content-disposition", `attachment; filename="hourpay-${k}.mp4"`);
+      return reply.send(createReadStream(path));
+    }
+    const lib = kind === "library" ? await db.one(`SELECT card FROM social_library WHERE key=$1`, [key]) : null;
+    const card = kind === "library" ? lib?.card ?? LIBRARY[key]?.card : kind === "countdown" ? countdownPost("facebook", Number(key))?.card : null;
     if (!card) throw notFound("Preview");
-    reply.type("image/svg+xml");
-    return reply.send(await renderCard(card as any, "svg"));
+    if (qy.frame !== undefined) {
+      const i = Number(qy.frame), f = (card as any).video?.frames?.[i];
+      if (!f) throw notFound("Frame");
+      return reply.type("image/jpeg").send(await frameJpg(f, i));
+    }
+    const slide = Math.max(0, Number(qy.slide ?? 0) || 0);
+    const type = qy.type === "png" ? "png" : qy.type === "jpg" ? "jpg" : "svg";
+    const fmt = (qy.format && qy.format in FORMATS ? qy.format : "square") as Format;
+    reply.type(type === "svg" ? "image/svg+xml" : type === "png" ? "image/png" : "image/jpeg");
+    if (qy.download) reply.header("content-disposition", `attachment; filename="hourpay-${key}${(card as any).template === "carousel" ? `-${slide + 1}` : ""}.${type}"`);
+    return reply.send(await renderCard(card as any, type, fmt, slide));
   });
 
   app.get("/v1/admin/social", { preHandler: requireAdmin }, async () => {
@@ -195,12 +329,14 @@ export function socialRoutes(app: FastifyInstance, db: Db) {
         const c = channels.find((x) => x.platform === k);
         return {
           platform: k, label: PLATFORMS[k].label, media: PLATFORMS[k].media, limit: PLATFORMS[k].limit,
-          connected: publisher(k).configured(), manualOnly: k === "whatsapp",
+          connected: publisher(k).configured(), manualOnly: k === "whatsapp", ...accountStatus(k),
           enabled: !!c?.enabled, autoPublish: !!c?.auto_publish, dailyJobs: !!c?.daily_jobs, countdown: !!c?.countdown, postTime: c?.post_time ?? "08:00",
         };
       }),
       counts: Object.fromEntries(counts.map((c) => [c.status, c.n])),
-      library: Object.entries(LIBRARY).map(([key, l]) => ({ key, title: l.title })),
+      library: (await db.query(`SELECT key, title, audience, language FROM social_library WHERE status='active' ORDER BY source, pillar, title`))
+        .map((l) => ({ key: l.key, title: l.title, audience: l.audience, language: l.language })),
+      aiEnabled: canGenerateCopy(), contentTypes: CONTENT_TYPES,
       countdown: COUNTDOWN.map((c, days) => ({ days, theme: c.theme })),
       categories: cats.map((c) => ({ slug: c.slug, name: c.name })),
     };
@@ -220,13 +356,67 @@ export function socialRoutes(app: FastifyInstance, db: Db) {
     return { ok: true };
   });
 
+  // ---- Connect and disconnect accounts ---------------------------------------------------------------------------
+  const connectErr = (e: unknown) => (e instanceof ConnectError ? bad(e.message) : e);
+  /** Sign in with the platform: returns the platform's sign-in page; it sends the admin back to /v1/social/oauth/callback. */
+  app.post("/v1/admin/social/channels/:platform/connect", { preHandler: requireAdmin }, async (req) => {
+    const platform = PlatformZ.parse((req.params as any).platform);
+    try { return { url: await startSignIn(platform, req.user!.id) }; } catch (e) { throw connectErr(e); }
+  });
+  /** Connect by pasting a token: it's checked with the platform before it's saved. */
+  app.post("/v1/admin/social/channels/:platform/token", { preHandler: requireAdmin }, async (req) => {
+    const platform = PlatformZ.parse((req.params as any).platform);
+    const b = z.object({ id: z.string().max(200).optional(), token: z.string().max(4000).optional(), refresh: z.string().max(4000).optional() }).parse(req.body);
+    try {
+      const name = await connectWithToken(platform, b, req.user!.id);
+      await audit(db, req.user!.id, "social.connect", platform, { method: "token", account: name });
+      return { platform, name, ...accountStatus(platform) };
+    } catch (e) { throw connectErr(e); }
+  });
+  app.post("/v1/admin/social/channels/:platform/test", { preHandler: requireAdmin }, async (req) => {
+    const platform = PlatformZ.parse((req.params as any).platform);
+    try { return { ok: true, name: await testAccount(platform) }; } catch (e) { throw connectErr(e); }
+  });
+  /** Disconnect: forget (and where possible revoke) the token. Auto-publish goes off; its posts become manual. */
+  app.delete("/v1/admin/social/channels/:platform/account", { preHandler: requireAdmin }, async (req) => {
+    const platform = PlatformZ.parse((req.params as any).platform);
+    if (accountStatus(platform).account?.source === "env") throw conflict("from_env", "This account is set in the API's .env: remove it there and restart to disconnect it");
+    const revoked = await disconnect(platform);
+    await db.query(`UPDATE social_channels SET auto_publish=false, updated_at=now() WHERE platform=$1`, [platform]);
+    await audit(db, req.user!.id, "social.disconnect", platform, { revoked });
+    return { ok: true, revoked, ...accountStatus(platform) };
+  });
+  // Several Pages / organisations / locations: the admin picks one.
+  app.get("/v1/admin/social/connect/pick/:pick", { preHandler: requireAdmin }, async (req) => {
+    const r = await pickChoices(z.string().max(64).parse((req.params as any).pick), req.user!.id);
+    if (!r) throw notFound("That choice (it expires after 15 minutes)");
+    return r;
+  });
+  app.post("/v1/admin/social/connect/pick/:pick", { preHandler: requireAdmin }, async (req) => {
+    const b = z.object({ accountId: z.string().min(1).max(200) }).parse(req.body);
+    try {
+      const r = await pickAccount(z.string().max(64).parse((req.params as any).pick), b.accountId, req.user!.id);
+      await audit(db, req.user!.id, "social.connect", r.platform, { method: "oauth", account: r.name });
+      return r;
+    } catch (e) { throw connectErr(e); }
+  });
+  // The platform sends the admin's browser here after sign-in (no session: the single-use state ties it to the admin).
+  app.get("/v1/social/oauth/callback", async (req, reply) => {
+    const q = z.object({ state: z.string().max(100).optional(), code: z.string().max(2000).optional(), error: z.string().max(200).optional(), error_description: z.string().max(500).optional() }).parse(req.query ?? {});
+    const { to, connected } = await finishSignIn(q);
+    if (connected) await audit(db, connected.by, "social.connect", connected.platform, { method: "oauth", account: connected.name });
+    reply.header("cache-control", "no-store");
+    return reply.redirect(to);
+  });
+
   app.get("/v1/admin/social/posts", { preHandler: requireAdmin }, async (req) => {
-    const f = z.object({ status: z.string().max(20).optional(), platform: z.string().max(20).optional(), kind: z.string().max(20).optional() }).parse(req.query ?? {});
+    const f = z.object({ status: z.string().max(20).optional(), platform: z.string().max(20).optional(), kind: z.string().max(20).optional(), type: z.enum(CONTENT_TYPE_KEYS).optional() }).parse(req.query ?? {});
     const rows = await db.query(
       `SELECT * FROM social_posts WHERE ($1::text IS NULL OR status=$1) AND ($2::text IS NULL OR platform=$2) AND ($3::text IS NULL OR kind=$3)
         ORDER BY CASE status WHEN 'draft' THEN 0 WHEN 'failed' THEN 1 WHEN 'scheduled' THEN 2 WHEN 'publishing' THEN 3 ELSE 4 END, scheduled_at DESC LIMIT 150`,
       [f.status ?? null, f.platform ?? null, f.kind ?? null]);
-    return rows.map(view);
+    const out = rows.map(view);
+    return f.type ? out.filter((p) => p.contentType === f.type) : out;
   });
 
   // Make posts by hand: a job, a skill spotlight, a library post, a countdown day or a custom caption, for chosen platforms.
@@ -241,7 +431,13 @@ export function socialRoutes(app: FastifyInstance, db: Db) {
     const jobs = b.kind === "daily_jobs" ? await openJobs(db) : b.kind === "job" ? (await openJobs(db, 200)).filter((j) => j.id === b.jobId) : [];
     if (b.kind === "daily_jobs" && !jobs.length) throw conflict("no_jobs", "There are no open jobs to post right now");
     if (b.kind === "job" && !jobs.length) throw notFound("Open job");
-    if (b.kind === "library" && !LIBRARY[b.key ?? ""]) throw notFound("Library post");
+    const lib = b.kind === "library" ? await db.one(`SELECT * FROM social_library WHERE key=$1 AND status='active'`, [b.key ?? ""]) : null;
+    if (b.kind === "library" && !lib) throw notFound("Library post (approve it first if it's new)");
+    if (lib) {
+      const use = lib.card?.use ?? "post";
+      if (use !== "post") throw conflict("not_a_post", use === "profile" ? "This is a profile header: download it and set it on the profile" : use === "email" ? "This is an email header, not a post" : "This is a sample layout: the daily jobs post is made from real open jobs each morning");
+      if (hasPlaceholder(lib.card, lib.caption_short, lib.caption_long)) throw conflict("placeholders", "Fill in the [bracketed] parts first (Edit), then post it");
+    }
     if (b.kind === "custom" && !b.caption) throw bad("Write the caption");
     const out = [];
     for (const p of b.platforms) {
@@ -249,7 +445,7 @@ export function socialRoutes(app: FastifyInstance, db: Db) {
         b.kind === "daily_jobs" ? dailyJobsPost(p, jobs)
         : b.kind === "job" ? jobPost(p, jobs[0])
         : b.kind === "skill" ? await skillPost(db, p, b.category ?? "")
-        : b.kind === "library" ? libraryPost(p, b.key!)
+        : b.kind === "library" ? libraryPost(p, libRow(lib))
         : b.kind === "countdown" ? countdownPost(p, b.days ?? 0)
         : customPost(p, b.caption!, b.link);
       if (!d) throw notFound(b.kind === "skill" ? "Skill" : "Content");
@@ -259,6 +455,7 @@ export function socialRoutes(app: FastifyInstance, db: Db) {
       });
       out.push(view(row));
     }
+    if (lib) await db.query(`UPDATE social_library SET uses=uses+1 WHERE id=$1`, [lib.id]);
     await audit(db, req.user!.id, "social.create", b.kind, { platforms: b.platforms });
     return out;
   });

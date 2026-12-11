@@ -93,7 +93,10 @@ describe("social engine", () => {
       expect(captionLength(p.platform, p.caption)).toBeLessThanOrEqual({ x: 280, threads: 500 }[p.platform as "x"] ?? 5000);
     }
     const x = posts.find((p: any) => p.platform === "x");
-    expect(x.caption).toContain(`utm_source=x`);
+    expect(x.caption).toMatch(/\/s\/[A-Za-z0-9]{7}/); // a tracked link; it redirects to the site with utm tags
+    const t = await db.one(`SELECT target FROM track_links WHERE post_id=$1`, [x.id]);
+    expect(t.target).toContain("utm_source=x");
+    expect(t.target).toContain("utm_medium=social");
     expect(posts.find((p: any) => p.platform === "tiktok").media).toBe("video");
 
     // The brand card is public (platforms fetch it) and shows no address or phone number.

@@ -2,16 +2,21 @@ import { useEffect, useState } from "react";
 import { api, ApiError, naira, when } from "../api";
 import { useApp } from "../App";
 import { AdminPage } from "./AdminOps";
+import { Insights } from "./AdminInsights";
 
-interface Channel { platform: string; label: string; media: string; limit: number; connected: boolean; manualOnly: boolean; enabled: boolean; autoPublish: boolean; dailyJobs: boolean; countdown: boolean; postTime: string }
+interface Channel {
+  platform: string; label: string; media: string; limit: number; connected: boolean; manualOnly: boolean; enabled: boolean; autoPublish: boolean; dailyJobs: boolean; countdown: boolean; postTime: string;
+  account: { id: string | null; name: string | null; method: string; connectedAt: string | null; expiresAt: string | null; checkedAt: string | null; lastError: string | null; source: "app" | "env" } | null;
+  canSignIn: boolean; tokenFields: { key: string; label: string; placeholder: string; secret: boolean }[]; help: string; needsGoogleApp: boolean;
+}
 interface Overview {
   autopilot: boolean; launchDate: string | null; daysToLaunch: number | null; ffmpeg: boolean; channels: Channel[]; counts: Record<string, number>;
-  library: { key: string; title: string }[]; countdown: { days: number; theme: string }[]; categories: { slug: string; name: string }[];
+  library: { key: string; title: string }[]; contentTypes: ContentType[]; aiEnabled: boolean; countdown: { days: number; theme: string }[]; categories: { slug: string; name: string }[];
 }
 interface Post {
   id: string; kind: string; platform: string; platformLabel: string; status: string; caption: string; link: string | null; media: string; hasVideo: boolean;
-  video: { frames: { text: string; seconds: number }[]; voiceover: string; seconds: number } | null;
-  imageUrl: string | null; videoUrl: string | null; scheduledAt: string; publishedAt: string | null; externalUrl: string | null; error: string | null; attempts: number; manual: boolean;
+  video: { frames: { text?: string; seconds: number }[]; voiceover: string; seconds: number } | null; contentType: string; format: string; frames: number;
+  imageUrl: string | null; videoUrl: string | null; slides?: number; scheduledAt: string; publishedAt: string | null; externalUrl: string | null; error: string | null; attempts: number; manual: boolean;
 }
 interface Campaign {
   id: string; name: string; platform: string; objective: string; status: string; dailyBudgetKobo: number; startsOn: string | null; endsOn: string | null; audience: string | null;
@@ -29,7 +34,8 @@ const xLen = (platform: string, t: string) => (platform === "x" ? t.replace(/htt
 export function AdminSocial() {
   const { toast } = useApp();
   const [o, setO] = useState<Overview | null>(null);
-  const [tab, setTab] = useState<"queue" | "create" | "channels" | "ads">("queue");
+  const [tab, setTab] = useState<"queue" | "library" | "create" | "channels" | "ads" | "insights">(() => { const t = new URLSearchParams(window.location.search).get("tab"); return t === "channels" || t === "insights" ? t : "queue"; });
+  const [useKey, setUseKey] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const load = () => api<Overview>("GET", "/v1/admin/social").then(setO);
   useEffect(() => { load(); }, []);
@@ -57,34 +63,69 @@ export function AdminSocial() {
         <div className="tile card"><span className="mono tile-v sm">{o.daysToLaunch === null ? "-" : o.daysToLaunch < 0 ? "Live" : o.daysToLaunch}</span><span className="small muted">{o.launchDate ? `Days to launch (${o.launchDate})` : "Set LAUNCH_DATE for the countdown"}</span></div>
       </div>
       {!o.autopilot && <p className="banner warn small">The autopilot is off (SOCIAL_AUTOPILOT=false). You can still run it by hand.</p>}
-      {connected === 0 && <p className="banner info small">No platform is connected yet, so every post is <b>manual</b>: copy the caption, download the card, post it, then mark it as posted. Add each platform's token to the API's <code>.env</code> to publish automatically.</p>}
+      {connected === 0 && <p className="banner info small">No platform is connected yet, so every post is <b>manual</b>: copy the caption, download the card, post it, then mark it as posted. Connect each account in <button className="linklike" onClick={() => setTab("channels")}>Channels</button> to publish automatically.</p>}
       <div className="seg" role="tablist" aria-label="Social sections">
-        {([["queue", "Queue"], ["create", "Create"], ["channels", "Channels"], ["ads", "Ads"]] as const).map(([k, l]) => (
-          <button key={k} role="tab" aria-pressed={tab === k} onClick={() => setTab(k)}>{l}</button>
+        {([["queue", "Queue"], ["library", "Kit library"], ["create", "Create"], ["channels", "Channels"], ["ads", "Ads"], ["insights", "Insights"]] as const).map(([k, l]) => (
+          <button key={k} role="tab" aria-pressed={tab === k} onClick={() => { setTab(k); setUseKey(null); }}>{l}</button>
         ))}
       </div>
       {tab === "queue" && <Queue overview={o} onChange={load} />}
-      {tab === "create" && <Create overview={o} onDone={() => { setTab("queue"); load(); }} />}
+      {tab === "library" && <Library ffmpeg={o.ffmpeg} types={o.contentTypes} aiEnabled={o.aiEnabled} onUse={(k) => { setUseKey(k); setTab("create"); }} />}
+      {tab === "create" && <Create overview={o} initialKey={useKey} onDone={() => { setTab("queue"); load(); }} />}
       {tab === "channels" && <Channels overview={o} onChange={load} />}
       {tab === "ads" && <Ads />}
+      {tab === "insights" && <Insights />}
     </AdminPage>
   );
 }
 
 function Queue({ overview, onChange }: { overview: Overview; onChange: () => void }) {
+  const { toast } = useApp();
   const [status, setStatus] = useState("draft");
   const [platform, setPlatform] = useState("");
+  const [type, setType] = useState("");
   const [posts, setPosts] = useState<Post[] | null>(null);
+  const [fresh, setFresh] = useState<LibItem[]>([]);
+  const [showGen, setShowGen] = useState(false);
+  const enabled = overview.channels.filter((c) => c.enabled).map((c) => c.platform);
   const load = () => {
     const p = new URLSearchParams();
     if (status) p.set("status", status);
     if (platform) p.set("platform", platform);
+    if (type) p.set("type", type);
     api<Post[]>("GET", `/v1/admin/social/posts?${p}`).then(setPosts);
   };
-  useEffect(() => { load(); }, [status, platform]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { load(); }, [status, platform, type]); // eslint-disable-line react-hooks/exhaustive-deps
   const refresh = () => { load(); onChange(); };
+  /** Approve a new design and queue it on every enabled platform (each gets its own caption, size and, for TikTok/Shorts, the video). */
+  async function queueAll(item: LibItem) {
+    try {
+      if (item.status === "pending") await api("PATCH", `/v1/admin/social/library/${item.id}`, { status: "active" });
+      const r = await api<Post[]>("POST", "/v1/admin/social/posts", { kind: "library", key: item.key, platforms: enabled });
+      toast(`Queued on ${r.length} platform${r.length === 1 ? "" : "s"}: approve each below`);
+      setFresh((f) => f.filter((x) => x.id !== item.id));
+      setStatus("draft"); refresh();
+    } catch (e) { toast((e as ApiError).problem?.title ?? "Couldn't queue it"); }
+  }
+  async function patchFresh(item: LibItem, body: object, ok: string) {
+    try { const u = await api<LibItem>("PATCH", `/v1/admin/social/library/${item.id}`, body); toast(ok); setFresh((f) => (u.status === "archived" ? f.filter((x) => x.id !== item.id) : f.map((x) => (x.id === item.id ? u : x)))); }
+    catch (e) { toast((e as ApiError).problem?.title ?? "Couldn't save"); }
+  }
   return (
     <div className="stack">
+      {showGen ? (
+        <GeneratePanel types={overview.contentTypes} aiEnabled={overview.aiEnabled} title={`Generate content for all ${enabled.length} platforms`} onGenerated={(n) => setFresh((f) => [...n, ...f])} />
+      ) : (
+        <button className="btn secondary self-start" onClick={() => setShowGen(true)}>+ Generate content for all platforms</button>
+      )}
+      {fresh.length > 0 && (
+        <div className="stack-sm">
+          <b>New designs: approve one to queue it on {enabled.length} platform{enabled.length === 1 ? "" : "s"}</b>
+          <div className="kit-grid">
+            {fresh.map((p) => <LibCard key={p.id} p={p} bust={0} ffmpeg={overview.ffmpeg} types={overview.contentTypes} onQueueAll={() => queueAll(p)} onPatch={(b, ok) => patchFresh(p, b, ok)} />)}
+          </div>
+        </div>
+      )}
       <div className="row wrap">
         <select className="input auto" value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Status">
           <option value="draft">Needs approval</option><option value="scheduled">Approved</option><option value="failed">Failed</option>
@@ -94,12 +135,13 @@ function Queue({ overview, onChange }: { overview: Overview; onChange: () => voi
           <option value="">All platforms</option>
           {overview.channels.map((c) => <option key={c.platform} value={c.platform}>{c.label}</option>)}
         </select>
+        <TypeFilter types={overview.contentTypes} value={type} onChange={setType} />
         {status === "draft" && posts && posts.length > 1 && <ApproveAll posts={posts} onDone={refresh} />}
       </div>
       {posts === null && <p className="muted">Loading…</p>}
-      {posts?.length === 0 && <p className="muted">Nothing here. {status === "draft" ? "Run today's autopilot or create a post." : ""}</p>}
+      {posts?.length === 0 && <p className="muted">Nothing here. {status === "draft" ? "Run today's autopilot, generate content above, or create a post." : ""}</p>}
       <div className="social-grid">
-        {posts?.map((p) => <PostCard key={p.id} post={p} limit={overview.channels.find((c) => c.platform === p.platform)?.limit ?? 5000} ffmpeg={overview.ffmpeg} onChange={refresh} />)}
+        {posts?.map((p) => <PostCard key={p.id} post={p} types={overview.contentTypes} limit={overview.channels.find((c) => c.platform === p.platform)?.limit ?? 5000} ffmpeg={overview.ffmpeg} onChange={refresh} />)}
       </div>
     </div>
   );
@@ -120,11 +162,10 @@ function ApproveAll({ posts, onDone }: { posts: Post[]; onDone: () => void }) {
   );
 }
 
-function PostCard({ post, limit, ffmpeg, onChange }: { post: Post; limit: number; ffmpeg: boolean; onChange: () => void }) {
+function PostCard({ post, types, limit, ffmpeg, onChange }: { post: Post; types: ContentType[]; limit: number; ffmpeg: boolean; onChange: () => void }) {
   const { toast } = useApp();
   const [caption, setCaption] = useState(post.caption);
   const [busy, setBusy] = useState<string | null>(null);
-  const [showVideo, setShowVideo] = useState(false);
   const editable = ["draft", "scheduled", "failed"].includes(post.status);
   const len = xLen(post.platform, caption);
   const changed = caption !== post.caption;
@@ -142,25 +183,18 @@ function PostCard({ post, limit, ffmpeg, onChange }: { post: Post; limit: number
     <article className="card stack-sm social-post">
       <div className="row-between">
         <span className="row wrap" style={{ gap: 6 }}>
-          <b>{post.platformLabel}</b><span className="chip">{KIND[post.kind] ?? post.kind}</span>
+          <b>{post.platformLabel}</b><span className="chip">{types.find((t) => t.key === post.contentType)?.label ?? KIND[post.kind] ?? post.kind}</span>
           <span className={`chip ${st.cls}`}>{st.label}</span>
           {post.manual && editable && <span className="chip" title="No token for this platform: post it by hand">Manual</span>}
         </span>
         <span className="small muted">{post.publishedAt ? `Posted ${when(post.publishedAt)}` : when(post.scheduledAt)}</span>
       </div>
-      {post.imageUrl && <a href={post.imageUrl} target="_blank" rel="noreferrer"><img className="social-img" src={post.imageUrl} alt={`${KIND[post.kind] ?? "Post"} card for ${post.platformLabel}`} loading="lazy" /></a>}
-      {post.hasVideo && (
-        <div className="stack-sm">
-          <button className="linklike small" onClick={() => setShowVideo((v) => !v)}>{showVideo ? "Hide" : "Show"} video storyboard ({post.video?.seconds}s)</button>
-          {showVideo && post.video && (
-            <div className="small stack-sm">
-              <ol className="small">{post.video.frames.map((f, i) => <li key={i}>{f.text.replace(/\n/g, " · ")} <span className="muted">({f.seconds}s)</span></li>)}</ol>
-              <p className="muted"><b>Voice-over:</b> {post.video.voiceover}</p>
-              {ffmpeg ? <a className="btn ghost sm" href={post.videoUrl!} target="_blank" rel="noreferrer" download>Download video (9:16 MP4)</a> : <p className="muted">Install ffmpeg on the server to make the video.</p>}
-            </div>
-          )}
-        </div>
-      )}
+      {post.imageUrl ? (
+        <ContentPreview image={(sl) => `${post.imageUrl}?slide=${sl}`} download={(sl) => `/v1/social/cards/${post.id}.png?download=1&slide=${sl}`} frame={(i) => `/v1/social/frames/${post.id}/${i}`}
+          slides={post.slides ?? 1} frames={post.frames} voiceover={post.video?.voiceover ?? null} seconds={post.video?.seconds ?? 0} videoUrl={post.videoUrl} ffmpeg={ffmpeg} alt={`${KIND[post.kind] ?? "Post"} card for ${post.platformLabel}`} />
+      ) : null}
+      {(post.slides ?? 1) > 1 && <p className="small muted" style={{ margin: 0 }}>Carousel: automatic posting sends slide 1. Download each slide to post all {post.slides} by hand.</p>}
+      {post.media === "video" && <p className="small muted" style={{ margin: 0 }}>{post.platformLabel} gets the video.</p>}
       <label className="field">
         <span className="row-between"><span>Caption</span><span className={`small mono ${len > limit ? "err" : "muted"}`}>{len}/{limit}</span></span>
         <textarea className="input" rows={Math.min(12, Math.max(4, caption.split("\n").length + 1))} value={caption} readOnly={!editable} onChange={(e) => setCaption(e.target.value)} />
@@ -169,7 +203,6 @@ function PostCard({ post, limit, ffmpeg, onChange }: { post: Post; limit: number
       {post.externalUrl && <a className="small" href={post.externalUrl} target="_blank" rel="noreferrer">View the post ↗</a>}
       <div className="row wrap">
         <button className="btn ghost sm" onClick={() => navigator.clipboard.writeText(caption).then(() => toast("Caption copied"))}>Copy caption</button>
-        {post.imageUrl && <a className="btn ghost sm" href={post.imageUrl} download={`hourpay-${post.platform}-${post.kind}.jpg`}>Download card</a>}
         {changed && editable && <button className="btn secondary sm" disabled={!!busy || len > limit} onClick={() => act("save", save, "Caption saved")}>Save caption</button>}
         {post.status === "draft" && <button className="btn primary sm" disabled={!!busy || len > limit} onClick={() => act("approve", async () => { if (changed) await save(); return api("PATCH", `/v1/admin/social/posts/${post.id}`, { action: "approve" }); }, post.manual ? "Approved. Post it by hand, then mark it as posted" : "Approved. It goes out when it's due")}>Approve</button>}
         {post.status === "failed" && <button className="btn secondary sm" disabled={!!busy} onClick={() => act("retry", () => api("PATCH", `/v1/admin/social/posts/${post.id}`, { action: "retry" }), "Queued to try again")}>Try again</button>}
@@ -185,12 +218,12 @@ function PostCard({ post, limit, ffmpeg, onChange }: { post: Post; limit: number
   );
 }
 
-function Create({ overview, onDone }: { overview: Overview; onDone: () => void }) {
+function Create({ overview, onDone, initialKey }: { overview: Overview; onDone: () => void; initialKey?: string | null }) {
   const { toast } = useApp();
   const enabled = overview.channels.filter((c) => c.enabled).map((c) => c.platform);
   const [kind, setKind] = useState("library");
   const [platforms, setPlatforms] = useState<string[]>(enabled);
-  const [key, setKey] = useState(overview.library[0]?.key ?? "");
+  const [key, setKey] = useState(initialKey ?? overview.library[0]?.key ?? "");
   const [category, setCategory] = useState(overview.categories[0]?.slug ?? "");
   const [days, setDays] = useState(30);
   const [jobId, setJobId] = useState("");
@@ -280,34 +313,126 @@ function Create({ overview, onDone }: { overview: Overview; onDone: () => void }
   );
 }
 
+const SIGN_IN: Record<string, string> = { facebook: "Facebook", instagram: "Facebook (Instagram)", threads: "Threads", linkedin: "LinkedIn", x: "X", youtube: "Google", google_business: "Google", tiktok: "TikTok" };
+
+/** Admin → Social → Channels: connect or disconnect each account, and set what the autopilot posts there. */
 function Channels({ overview, onChange }: { overview: Overview; onChange: () => void }) {
   const { toast } = useApp();
+  const [notice, setNotice] = useState<{ kind: "ok" | "danger"; text: string } | null>(null);
+  const [pick, setPick] = useState<{ id: string; platform: string; accounts: { id: string; name: string }[] } | null>(null);
+  const label = (p: string) => overview.channels.find((c) => c.platform === p)?.label ?? p;
+  // Coming back from a platform's sign-in page: ?connected=, ?error= or ?pick=
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search);
+    const connected = q.get("connected"), error = q.get("error"), pickId = q.get("pick"), platform = q.get("platform");
+    if (connected) setNotice({ kind: "ok", text: `${label(connected)} is connected.` });
+    if (error) setNotice({ kind: "danger", text: `${platform ? `${label(platform)}: ` : ""}${error}` });
+    if (pickId) api<{ platform: string; accounts: { id: string; name: string }[] }>("GET", `/v1/admin/social/connect/pick/${pickId}`)
+      .then((r) => setPick({ id: pickId, ...r })).catch(() => setNotice({ kind: "danger", text: "That choice has expired. Connect again." }));
+    if (connected || error || pickId) { window.history.replaceState(null, "", "/admin/social?tab=channels"); if (connected) onChange(); }
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   async function set(platform: string, patch: Partial<Channel>) {
     try { await api("PUT", `/v1/admin/social/channels/${platform}`, patch); onChange(); }
     catch (e) { toast((e as ApiError).problem?.title ?? "Couldn't save"); }
   }
+  async function choose(accountId: string) {
+    if (!pick) return;
+    try { const r = await api<{ name: string }>("POST", `/v1/admin/social/connect/pick/${pick.id}`, { accountId }); setPick(null); setNotice({ kind: "ok", text: `${label(pick.platform)} is connected as ${r.name}.` }); onChange(); }
+    catch (e) { toast((e as ApiError).problem?.title ?? "Couldn't connect"); }
+  }
+  const connected = overview.channels.filter((c) => c.connected).length;
   return (
-    <div className="card stack">
-      <p className="small muted">The autopilot runs every morning after each channel's post time (Lagos). <b>Auto-publish</b> skips approval, so turn it on only once you trust a channel's posts. A channel without a token is manual.</p>
-      <div className="table-wrap">
-        <table className="admin-table">
-          <thead><tr><th>Channel</th><th>Status</th><th>On</th><th>Daily jobs</th><th>Countdown</th><th>Auto-publish</th><th>Post time</th></tr></thead>
-          <tbody>
-            {overview.channels.map((c) => (
-              <tr key={c.platform}>
-                <td><b>{c.label}</b><div className="small muted">{c.media === "video" ? "Video (9:16)" : "Image + caption"} · {c.limit} chars</div></td>
-                <td>{c.connected ? <span className="chip ok">Connected</span> : <span className="chip" title={c.manualOnly ? "No API for this platform" : "Add the token to .env"}>{c.manualOnly ? "Manual only" : "Manual"}</span>}</td>
-                <td><input type="checkbox" aria-label={`${c.label} on`} checked={c.enabled} onChange={(e) => set(c.platform, { enabled: e.target.checked })} /></td>
-                <td><input type="checkbox" aria-label={`${c.label} daily jobs`} checked={c.dailyJobs} onChange={(e) => set(c.platform, { dailyJobs: e.target.checked })} /></td>
-                <td><input type="checkbox" aria-label={`${c.label} countdown`} checked={c.countdown} onChange={(e) => set(c.platform, { countdown: e.target.checked })} /></td>
-                <td><input type="checkbox" aria-label={`${c.label} auto-publish`} checked={c.autoPublish} disabled={c.manualOnly} onChange={(e) => set(c.platform, { autoPublish: e.target.checked })} /></td>
-                <td><input className="input auto mono" type="time" aria-label={`${c.label} post time`} defaultValue={c.postTime} onBlur={(e) => e.target.value !== c.postTime && set(c.platform, { postTime: e.target.value })} /></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+    <div className="stack">
+      {notice && <p className={`banner ${notice.kind} small`}>{notice.text} <button className="linklike small" onClick={() => setNotice(null)}>Dismiss</button></p>}
+      {pick && (
+        <div className="card stack-sm">
+          <b>Which {label(pick.platform)} account should Hourpay post as?</b>
+          <div className="row wrap">{pick.accounts.map((a) => <button key={a.id} className="btn secondary" onClick={() => choose(a.id)}>{a.name}</button>)}</div>
+          <button className="linklike small self-start" onClick={() => setPick(null)}>Cancel</button>
+        </div>
+      )}
+      <p className="small muted">
+        {connected} of {overview.channels.length} channels connected. Connect an account to post to it automatically; a channel that isn't connected is <b>manual</b> (copy the caption, download the card, mark it as posted).
+        The autopilot runs every morning after each channel's post time (Lagos). <b>Auto-publish</b> skips approval, so turn it on only once you trust a channel's posts.
+      </p>
+      <div className="channel-list">
+        {overview.channels.map((c) => <ChannelCard key={c.platform} c={c} onChange={onChange} set={(patch) => set(c.platform, patch)} />)}
       </div>
     </div>
+  );
+}
+
+function ChannelCard({ c, onChange, set }: { c: Channel; onChange: () => void; set: (patch: Partial<Channel>) => void }) {
+  const { toast } = useApp();
+  const [form, setForm] = useState<Record<string, string> | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const a = c.account;
+  async function run(what: string, fn: () => Promise<void>) {
+    setBusy(what);
+    try { await fn(); } catch (e) { toast((e as ApiError).problem?.title ?? "That didn't work"); } finally { setBusy(null); }
+  }
+  const signIn = () => run("signin", async () => { const r = await api<{ url: string }>("POST", `/v1/admin/social/channels/${c.platform}/connect`); window.location.assign(r.url); });
+  const saveToken = () => run("token", async () => {
+    const r = await api<{ name: string }>("POST", `/v1/admin/social/channels/${c.platform}/token`, form);
+    toast(`${c.label} connected as ${r.name}`); setForm(null); onChange();
+  });
+  const test = () => run("test", async () => { const r = await api<{ name: string }>("POST", `/v1/admin/social/channels/${c.platform}/test`); toast(`${c.label} works: ${r.name}`); onChange(); });
+  const remove = () => {
+    if (!window.confirm(`Disconnect ${c.label}${a?.name ? ` (${a.name})` : ""}? Hourpay forgets the token${["x", "youtube", "google_business", "tiktok", "linkedin"].includes(c.platform) ? " and revokes it" : ""}, auto-publish turns off, and its posts become manual until you connect again.`)) return;
+    run("remove", async () => { await api("DELETE", `/v1/admin/social/channels/${c.platform}/account`); toast(`${c.label} disconnected`); onChange(); });
+  };
+  const expiresSoon = a?.expiresAt && Date.parse(a.expiresAt) - Date.now() < 10 * 86_400_000;
+  const status = c.manualOnly ? <span className="chip">Manual only</span>
+    : a?.lastError ? <span className="chip danger">Needs attention</span>
+    : a?.source === "env" ? <span className="chip ok">Connected (.env)</span>
+    : a ? <span className="chip ok">Connected</span> : <span className="chip">Not connected</span>;
+  return (
+    <article className="card stack-sm channel-card">
+      <div className="row-between">
+        <span><b>{c.label}</b> <span className="small muted">· {c.media === "video" ? "Video (9:16)" : "Image + caption"} · {c.limit} chars</span></span>
+        {status}
+      </div>
+      {a && (
+        <p className="small" style={{ margin: 0 }}>
+          {a.source === "env" ? <>Set in the API's <code>.env</code>{a.id ? <> ({a.id})</> : null}. To disconnect it, remove it there and restart.</>
+            : <>Posting as <b>{a.name ?? a.id}</b> · {a.method === "oauth" ? "signed in" : "token"} {when(a.connectedAt!)}{a.checkedAt && !a.lastError ? ` · checked ${when(a.checkedAt)}` : ""}</>}
+          {a.expiresAt && <span className={expiresSoon ? "err" : "muted"}> · token expires {when(a.expiresAt)}{expiresSoon ? ": reconnect soon" : ""}</span>}
+        </p>
+      )}
+      {a?.lastError && <p className="banner danger small" style={{ margin: 0 }}>Last check failed: {a.lastError}. Reconnect it.</p>}
+      {c.manualOnly && <p className="small muted" style={{ margin: 0 }}>{c.help}</p>}
+      {!c.manualOnly && (
+        <div className="row wrap">
+          {(!a || a.source === "app") && c.canSignIn && <button className="btn sm primary" disabled={!!busy} onClick={signIn}>{busy === "signin" ? "Opening…" : `${a ? "Reconnect" : "Connect"} with ${SIGN_IN[c.platform]}`}</button>}
+          {(!a || a.source === "app") && !form && <button className={`btn sm ${c.canSignIn ? "ghost" : a ? "secondary" : "primary"}`} disabled={!!busy} onClick={() => setForm(Object.fromEntries(c.tokenFields.map((f) => [f.key, ""])))}>{c.canSignIn ? "Paste a token instead" : a ? "Replace token" : "Connect with a token"}</button>}
+          {a && <button className="btn sm secondary" disabled={!!busy} onClick={test}>{busy === "test" ? "Checking…" : "Test connection"}</button>}
+          {a?.source === "app" && <button className="btn sm ghost danger-text" disabled={!!busy} onClick={remove}>{busy === "remove" ? "Disconnecting…" : "Disconnect"}</button>}
+        </div>
+      )}
+      {!a && !c.manualOnly && !c.canSignIn && !form && <span className="small muted">“Connect with {SIGN_IN[c.platform] ?? c.label}” appears once the platform's app keys are in the API's .env (see .env.example).</span>}
+      {form && (
+        <div className="stack-sm channel-form">
+          <span className="small muted">{c.help}</span>
+          {c.needsGoogleApp && <p className="banner warn small" style={{ margin: 0 }}>Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in the API's .env first: Google tokens are refreshed with them.</p>}
+          {c.tokenFields.map((f) => (
+            <label key={f.key} className="field"><span>{f.label}</span>
+              <input className="input mono" type={f.secret ? "password" : "text"} autoComplete="off" spellCheck={false} placeholder={f.placeholder} value={form[f.key] ?? ""} onChange={(e) => setForm({ ...form, [f.key]: e.target.value })} /></label>
+          ))}
+          <div className="row">
+            <button className="btn sm primary" disabled={!!busy || c.tokenFields.some((f) => !form[f.key]?.trim())} onClick={saveToken}>{busy === "token" ? "Checking with " + c.label + "…" : "Check & connect"}</button>
+            <button className="btn sm ghost" onClick={() => setForm(null)}>Cancel</button>
+          </div>
+          <span className="small muted">The token is checked with {c.label}, then stored encrypted. Only the account name is shown here again.</span>
+        </div>
+      )}
+      <div className="row wrap channel-settings">
+        <label className="check"><input type="checkbox" checked={c.enabled} onChange={(e) => set({ enabled: e.target.checked })} /><span>On</span></label>
+        <label className="check"><input type="checkbox" checked={c.dailyJobs} onChange={(e) => set({ dailyJobs: e.target.checked })} /><span>Daily jobs</span></label>
+        <label className="check"><input type="checkbox" checked={c.countdown} onChange={(e) => set({ countdown: e.target.checked })} /><span>Countdown</span></label>
+        <label className="check" title={c.connected ? undefined : "Connect the account first"}><input type="checkbox" checked={c.autoPublish} disabled={c.manualOnly || !c.connected} onChange={(e) => set({ autoPublish: e.target.checked })} /><span>Auto-publish</span></label>
+        <label className="row" style={{ gap: 6 }}><span className="small">Post time</span><input className="input auto mono" type="time" aria-label={`${c.label} post time`} defaultValue={c.postTime} onBlur={(e) => e.target.value !== c.postTime && set({ postTime: e.target.value })} /></label>
+      </div>
+    </article>
   );
 }
 
@@ -336,6 +461,14 @@ function Ads() {
     try { await api("PATCH", `/v1/admin/social/campaigns/${c.id}`, patch); setEdit((e) => ({ ...e, [c.id]: {} })); load(); }
     catch (e) { toast((e as ApiError).problem?.title ?? "Couldn't save"); }
   }
+  const [links, setLinks] = useState<Record<string, { url: string; clicks: number }>>({});
+  async function link(c: Campaign) {
+    try {
+      const r = await api<{ url: string; clicks: number }>("POST", `/v1/admin/social/campaigns/${c.id}/link`);
+      setLinks((l) => ({ ...l, [c.id]: r }));
+      try { await navigator.clipboard.writeText(r.url); toast("Tracked link copied: use it as the ad's website URL"); } catch { /* it's shown on the card */ }
+    } catch (e) { toast((e as ApiError).problem?.title ?? "Couldn't make the link"); }
+  }
   const total = (list ?? []).reduce((t, c) => ({ spend: t.spend + c.spendKobo, results: t.results + c.results }), { spend: 0, results: 0 });
   return (
     <div className="stack">
@@ -358,6 +491,7 @@ function Ads() {
                 <option value="draft">Draft</option><option value="active">Active</option><option value="paused">Paused</option><option value="ended">Ended</option>
               </select>
             </div>
+            {links[c.id] && <p className="small">Ad link: <span className="mono">{links[c.id].url}</span> · {links[c.id].clicks} tracked click{links[c.id].clicks === 1 ? "" : "s"}. Sign-ups from it show in Insights.</p>}
             <p className="small muted">{naira(c.dailyBudgetKobo)}/day{c.startsOn ? ` · ${c.startsOn} → ${c.endsOn ?? "open"}` : ""}{c.audience ? ` · ${c.audience}` : ""}</p>
             <div className="ad-metrics">
               {([["spendKobo", "Spend (₦)", 100], ["impressions", "Impressions", 1], ["clicks", "Clicks", 1], ["results", "Results", 1]] as const).map(([k, l, scale]) => (
@@ -370,6 +504,7 @@ function Ads() {
               <span className="small">
                 CTR <b className="mono">{c.ctr === null ? "-" : `${(c.ctr * 100).toFixed(2)}%`}</b> · CPC <b className="mono">{c.costPerClickKobo === null ? "-" : naira(c.costPerClickKobo)}</b> · Cost per result <b className="mono">{c.costPerResultKobo === null ? "-" : naira(c.costPerResultKobo)}</b>
               </span>
+              <button className="btn sm" onClick={() => link(c)}>{links[c.id] ? "Copy tracked link" : "Tracked link"}</button>
               {Object.keys(e).length > 0 && <button className="btn primary sm" onClick={() => save(c, {
                 ...(e.spendKobo !== undefined ? { spendKobo: Math.round(Number(e.spendKobo) * 100) } : {}),
                 ...(e.impressions !== undefined ? { impressions: Number(e.impressions) } : {}),
@@ -393,6 +528,217 @@ function Ads() {
         </div>
         <button className="btn primary" disabled={f.name.trim().length < 2} onClick={create}>Add campaign</button>
       </div>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------------------------------- Shared content pieces
+// The library and the queue show content the same way: the design (every carousel slide), its video storyboard, and downloads.
+interface ContentType { key: string; label: string; generate: boolean; hint: string }
+
+/** A design with its slides and video: the same view in the Kit library and in every platform's queue. */
+function ContentPreview({ image, download, frame, slides, frames, voiceover, seconds, videoUrl, ffmpeg, alt }: {
+  image: (slide: number) => string; download: (slide: number) => string; frame: (i: number) => string;
+  slides: number; frames: number; voiceover: string | null; seconds: number; videoUrl: string | null; ffmpeg: boolean; alt: string;
+}) {
+  const [slide, setSlide] = useState(0);
+  const [showFrames, setShowFrames] = useState(false);
+  return (
+    <div className="stack-sm">
+      <a className="kit-img" href={image(slide)} target="_blank" rel="noreferrer"><img src={image(slide)} alt={alt} loading="lazy" /></a>
+      <div className="row between wrap">
+        {slides > 1 ? (
+          <span className="row" style={{ gap: 4 }}>
+            <button className="btn sm ghost" disabled={slide === 0} onClick={() => setSlide(slide - 1)} aria-label="Previous slide">‹</button>
+            <span className="small mono">Slide {slide + 1} / {slides}</span>
+            <button className="btn sm ghost" disabled={slide === slides - 1} onClick={() => setSlide(slide + 1)} aria-label="Next slide">›</button>
+          </span>
+        ) : <span />}
+        <a className="small" href={download(slide)} download>Download PNG{slides > 1 ? ` (slide ${slide + 1})` : ""}</a>
+      </div>
+      {frames > 0 && (
+        <div className="stack-sm">
+          <button className="linklike small self-start" onClick={() => setShowFrames(!showFrames)}>{showFrames ? "Hide" : "Show"} the video: {frames} frames, {Math.round(seconds)}s</button>
+          {showFrames && <>
+            <div className="kit-frames">{Array.from({ length: frames }, (_, i) => <img key={i} src={frame(i)} alt={`Frame ${i + 1}`} loading="lazy" />)}</div>
+            {voiceover && <p className="small muted" style={{ margin: 0 }}><b>Voice-over:</b> {voiceover}</p>}
+            {ffmpeg && videoUrl ? <a className="btn sm secondary self-start" href={videoUrl} target="_blank" rel="noreferrer">▶ Play video (9:16 MP4)</a> : <span className="small muted">Install ffmpeg on the server to make the MP4.</span>}
+          </>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Filter by content type (the same list everywhere). */
+function TypeFilter({ types, counts, value, onChange }: { types: ContentType[]; counts?: Record<string, number>; value: string; onChange: (v: string) => void }) {
+  const total = counts ? Object.values(counts).reduce((a, b) => a + b, 0) : null;
+  return (
+    <select className="input auto" value={value} onChange={(e) => onChange(e.target.value)} aria-label="Content type">
+      <option value="">All content types{total !== null ? ` (${total})` : ""}</option>
+      {types.map((t) => <option key={t.key} value={t.key}>{t.label}{counts ? ` (${counts[t.key] ?? 0})` : ""}</option>)}
+    </select>
+  );
+}
+
+/** Generate new designs: pick the content type and describe what you want. They're saved to the library as "Needs approval". */
+function GeneratePanel({ types, aiEnabled, onGenerated, title = "Generate new content" }: { types: ContentType[]; aiEnabled: boolean; onGenerated: (items: LibItem[]) => void; title?: string }) {
+  const { toast } = useApp();
+  const makeable = types.filter((t) => t.generate);
+  const [g, setG] = useState({ type: makeable[0]?.key ?? "promo", audience: "workers", language: "en", count: 3, brief: "" });
+  const [busy, setBusy] = useState(false);
+  const hint = makeable.find((t) => t.key === g.type)?.hint;
+  async function generate() {
+    setBusy(true);
+    try {
+      const r = await api<{ source: string; items: LibItem[] }>("POST", "/v1/admin/social/library/generate", { ...g, brief: g.brief.trim() || undefined });
+      toast(r.items.length ? `${r.items.length} new design${r.items.length === 1 ? "" : "s"} ${r.source === "ai" ? "written by Claude" : "made from the kit"}: approve them to post` : "Nothing new for that type and audience");
+      onGenerated(r.items);
+    } catch (e) { toast((e as ApiError).problem?.title ?? "Couldn't generate"); } finally { setBusy(false); }
+  }
+  return (
+    <div className="card stack-sm">
+      <b>{title}</b>
+      <div className="row wrap">
+        <label className="field"><span>Content type</span>
+          <select className="input auto" value={g.type} onChange={(e) => setG({ ...g, type: e.target.value })}>{makeable.map((t) => <option key={t.key} value={t.key}>{t.label}</option>)}</select></label>
+        <label className="field"><span>For</span>
+          <select className="input auto" value={g.audience} onChange={(e) => setG({ ...g, audience: e.target.value })}>{Object.entries(LIB_AUDIENCE).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
+        <label className="field"><span>Language</span>
+          <select className="input auto" value={g.language} onChange={(e) => setG({ ...g, language: e.target.value })}><option value="en">English</option><option value="pcm">Pidgin</option></select></label>
+        <label className="field"><span>How many</span>
+          <select className="input auto" value={g.count} onChange={(e) => setG({ ...g, count: Number(e.target.value) })}>{[1, 2, 3, 4, 5, 6].map((n) => <option key={n} value={n}>{n}</option>)}</select></label>
+      </div>
+      {hint && <span className="small muted">{hint}</span>}
+      <label className="field"><span>Describe what you want (optional)</span>
+        <textarea className="input" rows={3} maxLength={1000} value={g.brief} onChange={(e) => setG({ ...g, brief: e.target.value })}
+          placeholder="e.g. A carousel for market traders in Kano about hiring a helper for the Christmas rush: paid by the hour, verified with NIN, pay held until you approve." /></label>
+      <div className="row wrap">
+        <button className="btn primary" disabled={busy} onClick={generate}>{busy ? "Writing…" : "Generate"}</button>
+        <span className="small muted">{aiEnabled ? "Claude writes them in the kit's voice and builds them on the kit's designs." : "Claude is off (no ANTHROPIC_API_KEY), so you'll get new colour and shape variants of the kit's own designs, and the description isn't used."} Every design is checked against the brand rules and waits for approval.</span>
+      </div>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------------------------------- Kit library
+interface LibItem {
+  id: string; key: string; title: string; audience: string; language: "en" | "pcm"; pillar: string | null; captionShort: string; captionLong: string;
+  card: Record<string, any> & { template: string; headline?: string; sub?: string }; source: string; status: string; flags: string[]; uses: number; createdAt: string; edited: boolean;
+  contentType: string; format: string; slides: number; frames: number; seconds: number; voiceover: string | null; use: "post" | "profile" | "email" | "sample"; placeholders: boolean;
+  previewUrl: string; videoUrl: string | null;
+}
+const LIB_AUDIENCE: Record<string, string> = { everyone: "Everyone", workers: "Workers", hirers: "Hirers", students: "Students", parents: "Parents", business: "Businesses", government: "Government", partners: "Partners" };
+const LIB_SOURCE: Record<string, string> = { kit: "Social kit", ai: "Claude", template: "Variant", admin: "Staff" };
+const FORMAT_LABEL: Record<string, string> = { square: "Square 1:1", portrait: "Portrait 4:5", story: "Story 9:16", banner: "X header", linkedin: "LinkedIn header", fbcover: "Facebook cover", link: "Link card", email: "Email header" };
+
+/** One library design: the preview, captions, and what you can do with it. `onQueueAll` (queue tab) approves it and queues it on every platform. */
+function LibCard({ p, bust, ffmpeg, types, onUse, onQueueAll, onEdit, onPatch }: {
+  p: LibItem; bust: number; ffmpeg: boolean; types: ContentType[]; onUse?: () => void; onQueueAll?: () => void; onEdit?: () => void; onPatch: (b: object, ok: string) => void;
+}) {
+  const { toast } = useApp();
+  const v = bust ? `&v=${bust}` : "";
+  const postable = p.use === "post" && !p.placeholders;
+  return (
+    <article className="card stack-sm kit-card">
+      <ContentPreview image={(s) => `${p.previewUrl}?slide=${s}${v}`} download={(s) => `${p.previewUrl}?type=png&download=1&slide=${s}${v}`} frame={(i) => `${p.previewUrl}?frame=${i}${v}`}
+        slides={p.slides} frames={p.frames} voiceover={p.voiceover} seconds={p.seconds} videoUrl={p.videoUrl} ffmpeg={ffmpeg} alt={p.card.headline ?? p.title} />
+      <div className="row between wrap"><b className="small">{p.title}</b><span className="chip">{LIB_SOURCE[p.source] ?? p.source}</span></div>
+      <span className="small muted"><b>{types.find((t) => t.key === p.contentType)?.label ?? p.contentType}</b> · {FORMAT_LABEL[p.format] ?? p.format}{p.slides > 1 ? ` · ${p.slides} slides` : ""} · {LIB_AUDIENCE[p.audience] ?? p.audience} · {p.language === "pcm" ? "Pidgin" : "English"}{p.uses ? ` · used ${p.uses}×` : ""}</span>
+      {p.use === "post" && <p className="small" style={{ margin: 0, whiteSpace: "pre-wrap" }}>{p.captionShort}</p>}
+      {p.use === "profile" && <p className="small muted" style={{ margin: 0 }}>A profile header: download it and set it on the page. It isn't posted.</p>}
+      {p.use === "email" && <p className="small muted" style={{ margin: 0 }}>An email header for outreach (600 × 200, sharp at 1200 × 400).</p>}
+      {p.use === "sample" && <p className="small muted" style={{ margin: 0 }}>A sample layout. The real daily jobs post is made each morning from open jobs.</p>}
+      {p.placeholders && p.use === "post" && <p className="banner warn small">Fill in the [bracketed] parts with Edit before you post it.</p>}
+      {p.flags.length > 0 && <p className="banner warn small">Brand check: {p.flags.join("; ")}</p>}
+      <div className="row wrap">
+        {onQueueAll && p.status !== "archived" && <button className="btn sm primary" disabled={!postable || p.flags.length > 0} title={p.flags.length ? "Fix the brand issues first (Edit in the Kit library)" : undefined} onClick={onQueueAll}>{p.status === "pending" ? "Approve & queue on all platforms" : "Queue on all platforms"}</button>}
+        {onUse && p.status === "active" && p.use === "post" && <button className="btn sm primary" disabled={p.placeholders} onClick={onUse}>Use</button>}
+        {!onQueueAll && p.status === "pending" && <button className="btn sm primary" disabled={p.flags.length > 0} title={p.flags.length ? "Fix the brand issues first (Edit)" : undefined} onClick={() => onPatch({ status: "active" }, "Approved: it's ready to post")}>Approve</button>}
+        {onEdit && <button className="btn sm secondary" onClick={onEdit}>Edit</button>}
+        {p.use === "post" && <button className="btn sm ghost" onClick={() => navigator.clipboard.writeText(p.captionLong).then(() => toast("Long caption copied"))}>Copy</button>}
+        {p.status !== "archived" ? <button className="linklike small muted" onClick={() => onPatch({ status: "archived" }, "Archived")}>Archive</button>
+          : <button className="linklike small" onClick={() => onPatch({ status: "active" }, "Restored")}>Restore</button>}
+      </div>
+    </article>
+  );
+}
+
+/** The brand's design library: every post design in the social kit (cards, carousels, charts, graphs, infographics, videos, headers) plus
+ *  more written by Claude (or varied from the kit without it). Nothing new posts until approved. */
+function Library({ onUse, ffmpeg, types, aiEnabled }: { onUse: (key: string) => void; ffmpeg: boolean; types: ContentType[]; aiEnabled: boolean }) {
+  const { toast } = useApp();
+  const [status, setStatus] = useState<"active" | "pending" | "archived">("active");
+  const [audience, setAudience] = useState("");
+  const [language, setLanguage] = useState("");
+  const [type, setType] = useState("");
+  const [data, setData] = useState<{ items: LibItem[]; counts: Record<string, number>; typeCounts: Record<string, number> } | null>(null);
+  const [edit, setEdit] = useState<(LibItem & { cardText?: string }) | null>(null);
+  const [bust, setBust] = useState(0);
+  const load = () => api("GET", `/v1/admin/social/library?status=${status}${audience ? `&audience=${audience}` : ""}${language ? `&language=${language}` : ""}`).then(setData);
+  useEffect(() => { load(); }, [status, audience, language]); // eslint-disable-line react-hooks/exhaustive-deps
+  async function patch(id: string, body: object, ok: string) {
+    try { await api("PATCH", `/v1/admin/social/library/${id}`, body); toast(ok); setEdit(null); setBust(Date.now()); load(); }
+    catch (e) { toast((e as ApiError).problem?.title ?? "Couldn't save"); }
+  }
+  function saveEdit() {
+    if (!edit) return;
+    let card: object | undefined;
+    if (edit.cardText !== undefined) {
+      try { const { template: _t, video: _v, ...rest } = JSON.parse(edit.cardText); card = rest; }
+      catch { toast("The card text isn't valid JSON"); return; }
+    }
+    const statement = edit.card.template === "statement";
+    patch(edit.id, {
+      title: edit.title, captionShort: edit.captionShort, captionLong: edit.captionLong,
+      ...(statement ? { headline: edit.card.headline, sub: edit.card.sub ?? "" } : {}), ...(card ? { card } : {}),
+      ...(edit.status === "pending" ? { status: "active" } : {}),
+    }, edit.status === "pending" ? "Approved: it's ready to post" : "Saved");
+  }
+  const items = data?.items.filter((i) => !type || i.contentType === type) ?? [];
+  return (
+    <div className="stack">
+      <GeneratePanel types={types} aiEnabled={aiEnabled} onGenerated={(n) => { if (!n.length) return; if (status !== "pending") setStatus("pending"); else load(); }} />
+      <div className="row wrap">
+        <div className="seg">{([["active", "Ready to post"], ["pending", "Needs approval"], ["archived", "Archived"]] as const).map(([k, l]) => (
+          <button key={k} aria-pressed={status === k} onClick={() => setStatus(k)}>{l}{data?.counts[k] ? ` · ${data.counts[k]}` : ""}</button>
+        ))}</div>
+        <TypeFilter types={types} counts={data?.typeCounts} value={type} onChange={setType} />
+        <select className="input auto" value={audience} onChange={(e) => setAudience(e.target.value)}><option value="">All audiences</option>{Object.entries(LIB_AUDIENCE).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+        <select className="input auto" value={language} onChange={(e) => setLanguage(e.target.value)}><option value="">English & Pidgin</option><option value="en">English</option><option value="pcm">Pidgin</option></select>
+      </div>
+      {edit && (
+        <div className="card stack">
+          <b>Edit “{edit.title}”</b>
+          {edit.card.template === "statement" ? <>
+            <label className="field"><span>Card headline</span><input className="input" maxLength={90} value={edit.card.headline ?? ""} onChange={(e) => setEdit({ ...edit, card: { ...edit.card, headline: e.target.value } })} /></label>
+            <label className="field"><span>Card line</span><input className="input" maxLength={160} value={edit.card.sub ?? ""} onChange={(e) => setEdit({ ...edit, card: { ...edit.card, sub: e.target.value } })} /></label>
+          </> : (
+            <label className="field"><span>Card text ({edit.card.template}; *stars* mark the highlighted phrase)</span>
+              <textarea className="input mono" rows={10} value={edit.cardText ?? ""} onChange={(e) => setEdit({ ...edit, cardText: e.target.value })} /></label>
+          )}
+          {edit.use === "post" && <>
+            <label className="field"><span>Short caption (X, Threads)</span><textarea className="input" rows={3} value={edit.captionShort} onChange={(e) => setEdit({ ...edit, captionShort: e.target.value })} /></label>
+            <label className="field"><span>Long caption (Facebook, LinkedIn, Instagram)</span><textarea className="input" rows={6} value={edit.captionLong} onChange={(e) => setEdit({ ...edit, captionLong: e.target.value })} /></label>
+          </>}
+          <div className="row">
+            <button className="btn primary" onClick={saveEdit}>{edit.status === "pending" ? "Save & approve" : "Save"}</button>
+            <button className="btn ghost" onClick={() => setEdit(null)}>Cancel</button>
+          </div>
+        </div>
+      )}
+      {!data ? <p className="muted">Loading…</p> : items.length === 0 ? <p className="muted">{status === "pending" ? "Nothing waiting. Generate more above." : "No designs here."}</p> : (
+        <div className="kit-grid">
+          {items.map((p) => (
+            <LibCard key={p.id} p={p} bust={bust} ffmpeg={ffmpeg} types={types} onUse={() => onUse(p.key)} onPatch={(b, ok) => patch(p.id, b, ok)}
+              onEdit={() => {
+                const { template: _t, video: _v, ...rest } = p.card;
+                setEdit({ ...p, cardText: p.card.template === "statement" ? undefined : JSON.stringify(rest, null, 2) });
+                window.scrollTo({ top: 0, behavior: "smooth" });
+              }} />
+          ))}
+        </div>
+      )}
     </div>
   );
 }
