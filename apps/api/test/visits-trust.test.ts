@@ -28,6 +28,7 @@ async function onboard(phone: string, device: string, name: string): Promise<Ses
   return s;
 }
 const smsTo = (phone: string) => outbox.filter((m) => m.channel === "sms" && m.to === phone).map((m) => m.body);
+const waTo = (phone: string) => outbox.filter((m) => m.channel === "whatsapp" && m.to === phone.replace(/\D/g, "")).map((m) => m.body);
 const setShift = (id: string, sql: string) => db.query(`UPDATE shifts SET ${sql} WHERE id=$1`, [id]);
 
 beforeAll(async () => {
@@ -98,7 +99,7 @@ describe("negotiation, trust, visits lifecycle, wallet statement, verification l
     expect((await call(worker, "POST", `/v1/shifts/${shifts[2]}/cancel`, { reason: "no" })).status).toBe(400);
     const c = await call(hirer, "POST", `/v1/shifts/${shifts[2]}/cancel`, { reason: "Family travelling that day" });
     expect(c.body.status).toBe("cancelled");
-    expect(smsTo("+2348031234002").some((b) => b.includes("cancelled by the hirer") && b.includes("Family travelling"))).toBe(true);
+    expect(waTo("+2348031234002").some((b) => b.includes("cancelled by the hirer") && b.includes("Family travelling"))).toBe(true);
     expect((await call(worker, "POST", `/v1/shifts/${shifts[2]}/cancel`, { reason: "Changed my mind" })).status).toBe(409);
     const d = (await call(worker, "GET", `/v1/shifts/${shifts[2]}`)).body;
     expect(d.cancelled).toMatchObject({ by: "hirer", reason: "Family travelling that day" });
@@ -110,7 +111,7 @@ describe("negotiation, trust, visits lifecycle, wallet statement, verification l
     const r = await runSweeps(db);
     expect(r.noShows).toBe(1);
     expect((await call(worker, "GET", `/v1/shifts/${shifts[1]}`)).body.status).toBe("no_show");
-    expect(smsTo("+2348031234001").some((b) => b.includes("didn't clock in") && b.includes("won't be charged"))).toBe(true);
+    expect(waTo("+2348031234001").some((b) => b.includes("didn't clock in") && b.includes("won't be charged"))).toBe(true);
   });
 
   it("“Are you safe?” when a shift runs past its hours; unanswered → contacts and the Safety team", async () => {
@@ -178,6 +179,6 @@ describe("negotiation, trust, visits lifecycle, wallet statement, verification l
     const v = (await call(worker, "GET", "/v1/me/verification")).body;
     expect(v).toMatchObject({ level: 3, label: "Verified+" });
     expect(v.trust.asWorker.parts.identity).toBe(40);
-    expect(smsTo("+2348031234002").some((b) => b.includes("You're now Verified+"))).toBe(true);
+    expect(waTo("+2348031234002").some((b) => b.includes("You're now Verified+"))).toBe(true);
   });
 });

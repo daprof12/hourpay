@@ -18,6 +18,8 @@ export interface Assessment {
 interface Program {
   id: string; category: string; categoryName: string; title: string; description: string; mode: string; durationWeeks: number;
   priceKobo: number; seatsLeft: number | null; business: { name: string; city: string; state: string; verified: boolean };
+  /** Paid hours the provider pledges to each graduate on Hourpay (0 = none). */
+  placementHours?: number;
 }
 interface Enrollment {
   id: string; status: string; priceKobo: number; programTitle: string; category: string; categoryName: string; mode: string;
@@ -482,6 +484,7 @@ function Learn() {
             </div>
             <p className="small">{p.business.name} {p.business.verified && <span className="stamp verified">Verified business</span>}</p>
             <p className="small muted">{PROGRAM_MODE[p.mode]} · {p.durationWeeks} weeks · {p.mode === "online" ? "anywhere" : `${p.business.city}, ${p.business.state}`}{p.seatsLeft !== null ? ` · ${p.seatsLeft} seats left` : ""}</p>
+            {!!p.placementHours && <p className="small"><span className="chip creator">Paid work after</span> {p.business.name} pledges {p.placementHours} paid hours to each graduate, and its jobs reach graduates first.</p>}
             <p className="clamp3">{p.description}</p>
             <button className="btn primary" disabled={p.seatsLeft === 0 || mine.some((m) => m.programTitle === p.title && !["cancelled", "refunded"].includes(m.status))} onClick={() => setEnrol(p)}>
               {mine.some((m) => m.programTitle === p.title && !["cancelled", "refunded"].includes(m.status)) ? "Enrolled" : p.seatsLeft === 0 ? "Full" : "Enrol"}

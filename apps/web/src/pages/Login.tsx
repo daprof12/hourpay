@@ -70,7 +70,7 @@ export function Login() {
               <div className="input prefix"><span className="pre mono">+234</span>
                 <input inputMode="tel" autoComplete="tel-national" placeholder="803 123 4567" value={phone} onChange={(e) => setPhone(e.target.value)} required aria-describedby="phone-help" />
               </div>
-              <small id="phone-help" className="muted">We'll send a 6-digit code by SMS. No CV needed, ever.</small>
+              <small id="phone-help" className="muted">We'll send a 6-digit code by SMS, and job alerts and updates on WhatsApp (turn that off any time in Me). No CV needed, ever.</small>
             </label>
             {err && <p className="err" role="alert">{err}</p>}
             <button className="btn primary block lg" disabled={busy}>{busy ? "Sending…" : "Continue"}</button>

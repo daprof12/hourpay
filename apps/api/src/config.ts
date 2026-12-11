@@ -108,6 +108,14 @@ export const config = {
     verifyToken: required("WHATSAPP_VERIFY_TOKEN", "dev-verify-token"),
     graphVersion: env.WHATSAPP_GRAPH_VERSION ?? "v21.0",
     supportNumber: env.SUPPORT_WHATSAPP_NUMBER ?? "2348133774698", // 0813 377 4698. Digits only, for wa.me links
+    // Job alerts go out as approved message templates (free text is only allowed within 24 h of the person writing to us).
+    // Register these in WhatsApp Manager first; the text to submit is in docs/06-process-flows.md §14.
+    templates: {
+      update: env.WHATSAPP_TEMPLATE_UPDATE ?? "hourpay_update", // everything else: {{1}} = the message
+      jobAlert: env.WHATSAPP_TEMPLATE_JOB_ALERT ?? "hourpay_job_alert",
+      autoApplied: env.WHATSAPP_TEMPLATE_AUTO_APPLIED ?? "hourpay_auto_applied",
+      language: env.WHATSAPP_TEMPLATE_LANG ?? "en",
+    },
   },
 
   ai: {

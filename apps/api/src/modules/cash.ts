@@ -6,7 +6,7 @@ import { config } from "../config.js";
 import { bps, conflict, forbidden, notFound } from "../lib/util.js";
 import { requireAdmin, requireUser } from "./auth.js";
 import { balance, post, userAvail, userDebt } from "./ledger.js";
-import { sendSms } from "./messaging.js";
+import { textUser } from "./outreach.js";
 import { loadShift, releaseShift, shiftAmounts } from "./work.js";
 import { receiptRef } from "./receipts.js";
 
@@ -137,7 +137,7 @@ export function cashRoutes(app: FastifyInstance, db: Db) {
     const autoAt = new Date(Date.now() + CASH.confirmHours * 3_600_000);
     await db.query(`UPDATE shifts SET hirer_paid_at = COALESCE(hirer_paid_at, now()), auto_approve_at=$2 WHERE id=$1`, [s.id, autoAt]);
     const w = await db.one(`SELECT phone FROM users WHERE id=$1`, [s.worker_id]);
-    await sendSms(w.phone, `Hourpay: your hirer says they've paid you ${naira(due(s).hirerPaysKobo)} for day ${s.day_index + 1} of "${s.title}". Open Hourpay and tap "I received it", or "I wasn't paid" within ${CASH.confirmHours} hours.`);
+    await textUser(db, w.phone, `Hourpay: your hirer says they've paid you ${naira(due(s).hirerPaysKobo)} for day ${s.day_index + 1} of "${s.title}". Open Hourpay and tap "I received it", or "I wasn't paid" within ${CASH.confirmHours} hours.`);
     return { status: "awaiting_approval", hirerPaidAt: new Date(), autoConfirmAt: autoAt, due: due(s) };
   });
 
@@ -168,7 +168,7 @@ export function cashRoutes(app: FastifyInstance, db: Db) {
       await q.query(`INSERT INTO audit_log (actor_id, action, target, detail) VALUES ($1,'shift.dispute',$2,$3)`, [s.worker_id, s.id, JSON.stringify({ reason, payProblem: true })]);
     });
     const h = await db.one(`SELECT phone FROM users WHERE id=$1`, [s.hirer_id]);
-    await sendSms(h.phone, `Hourpay: your worker says they haven't been paid ${naira(due(s).hirerPaysKobo)} for day ${s.day_index + 1} of "${s.title}". Please pay them now. Support will contact you within 4 hours.`);
+    await textUser(db, h.phone, `Hourpay: your worker says they haven't been paid ${naira(due(s).hirerPaysKobo)} for day ${s.day_index + 1} of "${s.title}". Please pay them now. Support will contact you within 4 hours.`);
     return { status: "disputed", message: "Support will contact you and the hirer within 4 hours. If they pay you before then, tap \"I received it\"." };
   });
 

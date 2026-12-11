@@ -7,19 +7,21 @@ import { StarInput, StarRow } from "../Stars";
 import { contactsLine, HoldSos } from "../Safety";
 import { RescheduleNotice, type RescheduleInfo } from "../Reschedule";
 import { SettleCash, type DirectPay } from "../SettleCash";
-import { MessageButton } from "./Messages";
+import { CallButton, MessageButton } from "./Messages";
 import { Avatar } from "../Avatar";
 
 interface Shift {
   id: string; dayIndex: number; scheduledStart: string; status: string; clockInAt: string | null; clockOutAt: string | null;
   billableMinutes: number | null; autoApproveAt: string | null; handshakeId: string | null; handshakeStatus: string | null;
   reschedule?: RescheduleInfo | null;
+  /** Remote work: what the worker did and links to it, sent at clock-out. */
+  workLog?: string | null; workLinks?: string[];
   // Cash/transfer days only
   hirerPaidAt?: string | null; workerReceivedAt?: string | null; payProblemAt?: string | null; due?: DirectPay["due"] | null;
 }
 interface Engagement {
   id: string; role: "worker" | "hirer"; status: string; title: string; categoryName: string; highSafety: boolean;
-  area: string; address: string; lat: number; lng: number; paymentRule: string; rateKobo: number; hoursPerDay: number; days: number; payType?: PayType;
+  area: string; address: string | null; lat: number; lng: number; workMode?: "onsite" | "remote"; paymentRule: string; rateKobo: number; hoursPerDay: number; days: number; payType?: PayType;
   counterparty: { name: string }; shifts: Shift[]; jobId: string; workerId: string;
   paymentMethod?: "wallet" | "cash" | "transfer";
   canReview: boolean; reviewAfter?: "job_end" | null; clockInOpensMin?: number; myReview: { rating: number; comment: string | null } | null; reviewOfMe: { rating: number; comment: string | null } | null;
@@ -160,10 +162,11 @@ function EngagementCard({ e, onChange, now }: { e: Engagement; onChange: () => v
         </div>
         <span className="row wrap">{e.paymentMethod && e.paymentMethod !== "wallet" && <span className="stamp cash">{e.paymentMethod === "cash" ? "Cash" : "Transfer"}</span>}
         {e.highSafety && <span className="chip">Safety-checked</span>}
-        <MessageButton jobId={e.jobId} workerId={e.role === "hirer" ? e.workerId : undefined} label={`Message ${e.counterparty.name.split(" ")[0]}`} /></span>
+        <MessageButton jobId={e.jobId} workerId={e.role === "hirer" ? e.workerId : undefined} label={`Message ${e.counterparty.name.split(" ")[0]}`} />
+        {e.status !== "cancelled" && <CallButton engagementId={e.id} name={e.counterparty.name.split(" ")[0]} />}</span>
       </div>
-      <p className="small">📍 {e.address}</p>
-      {e.role === "hirer" && (
+      <p className="small">{e.workMode === "remote" ? "💻 Remote · done online. Share files and links in Messages" : <>📍 {e.address}</>}</p>
+      {e.role === "hirer" && e.workMode !== "remote" && (
         <div className="qr-box">
           {qr ? <><span className="lbl">Clock-in code</span><span className="mono big">{qr.code}</span><span className="muted small">changes in {qr.expiresInSec}s</span></>
             : <button className="btn ghost" onClick={() => api("GET", `/v1/engagements/${e.id}/qr`).then(setQr)}>Show clock-in code for the worker</button>}
@@ -240,6 +243,9 @@ function ShiftRow({ s, e, onChange, now }: { s: Shift; e: Engagement; onChange: 
   const [qrCode, setQrCode] = useState("");
   const [atJob, setAtJob] = useState(!pos.real && isDev);
   const [devMin, setDevMin] = useState(240);
+  const remote = e.workMode === "remote";
+  const [log, setLog] = useState("");
+  const [links, setLinks] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const here = atJob ? { lat: e.lat, lng: e.lng, accuracyM: 10 } : { lat: pos.lat, lng: pos.lng, accuracyM: Math.round(pos.accuracy) };
@@ -259,7 +265,8 @@ function ShiftRow({ s, e, onChange, now }: { s: Shift; e: Engagement; onChange: 
   }
 
   const arrive = () => act(async () => {
-    const r = await api<{ status: string; handshake?: { id: string } }>("POST", `/v1/shifts/${s.id}/arrive`, { ...here, qrCode: qrCode || undefined });
+    const r = await api<{ status: string; handshake?: { id: string } }>("POST", `/v1/shifts/${s.id}/arrive`, remote ? {} : { ...here, qrCode: qrCode || undefined });
+    if (remote) { toast("Clocked in. Your hirer can see you've started"); return; }
     if (r.handshake) nav(`/handshake/${r.handshake.id}`);
     else { toast("Clocked in. Have a good shift"); nav(`/shift/${s.id}`); }
   });
@@ -279,9 +286,11 @@ function ShiftRow({ s, e, onChange, now }: { s: Shift; e: Engagement; onChange: 
       )}
       {e.role === "worker" && s.status === "scheduled" && now >= opensAt(s, e) && (
         <div className="stack">
+          {remote ? <p className="small muted">Remote work: no location or door check. Clock in when you start, and say what you did when you clock out.</p> : <>
           {isDev && <label className="check"><input type="checkbox" checked={atJob} onChange={(x) => setAtJob(x.target.checked)} /> Demo: pretend I'm at the job location</label>}
           {!e.highSafety && <input className="input mono" inputMode="numeric" maxLength={6} placeholder="Hirer's 6-digit code (optional)" value={qrCode} onChange={(x) => setQrCode(x.target.value.replace(/\D/g, ""))} />}
-          <button className="btn primary lg" disabled={busy} onClick={arrive}>I've arrived · clock in</button>
+          </>}
+          <button className="btn primary lg" disabled={busy} onClick={arrive}>{remote ? "Start work · clock in" : "I've arrived · clock in"}</button>
         </div>
       )}
       {s.status === "arrived" && s.handshakeId && <Link className="btn accent" to={`/handshake/${s.handshakeId}`}>{e.role === "hirer" ? "Confirm who's at your door" : "Waiting at the door: open handshake"}</Link>}
@@ -290,10 +299,24 @@ function ShiftRow({ s, e, onChange, now }: { s: Shift; e: Engagement; onChange: 
           {s.status === "in_progress" && (
             <>
               {isDev && <label className="field small"><span>Demo: minutes worked</span><input className="input mono" type="number" value={devMin} onChange={(x) => setDevMin(Number(x.target.value))} /></label>}
-              <button className="btn primary" disabled={busy} onClick={() => act(() => api("POST", `/v1/shifts/${s.id}/clock-out`, { lat: here.lat, lng: here.lng, devWorkedMinutes: isDev ? devMin : undefined }), "Clocked out. Waiting for the hirer to approve")}>Clock out</button>
+              {remote && <>
+                <label className="field"><span>What did you do today?</span>
+                  <textarea className="input" rows={3} maxLength={2000} value={log} onChange={(x) => setLog(x.target.value)} placeholder="e.g. Finished the login and home screens; started the wallet screen. Next: settings." /></label>
+                <label className="field"><span>Links to the work (optional, one per line, https://)</span>
+                  <textarea className="input mono small" rows={2} value={links} onChange={(x) => setLinks(x.target.value)} placeholder="https://…" /></label>
+              </>}
+              <button className="btn primary" disabled={busy || (remote && log.trim().length < 20)} onClick={() => act(() => api("POST", `/v1/shifts/${s.id}/clock-out`, remote
+                ? { workLog: log.trim(), workLinks: links.split(/\s+/).filter(Boolean), devWorkedMinutes: isDev ? devMin : undefined }
+                : { lat: here.lat, lng: here.lng, devWorkedMinutes: isDev ? devMin : undefined }), "Clocked out. Waiting for the hirer to approve")}>{remote ? "Send work log · clock out" : "Clock out"}</button>
             </>
           )}
-          <button className="btn ghost danger-text" disabled={busy} onClick={() => window.confirm("Leave this job now? There's no penalty. Your safety contacts get a text and our Safety team will call you.") && act(() => api("POST", `/v1/shifts/${s.id}/leave-safely`, { lat: here.lat, lng: here.lng }), "You're out. No penalty. Our Safety team will check in")}>I feel unsafe · leave now</button>
+          {!remote && <button className="btn ghost danger-text" disabled={busy} onClick={() => window.confirm("Leave this job now? There's no penalty. Your safety contacts get a text and our Safety team will call you.") && act(() => api("POST", `/v1/shifts/${s.id}/leave-safely`, { lat: here.lat, lng: here.lng }), "You're out. No penalty. Our Safety team will check in")}>I feel unsafe · leave now</button>}
+        </div>
+      )}
+      {remote && s.workLog && (
+        <div className="worklog small">
+          <b>{e.role === "hirer" ? "Work log" : "Your work log"}</b>{"\n"}{s.workLog}
+          {!!s.workLinks?.length && <>{"\n"}{s.workLinks.map((l) => <span key={l}><a href={l} target="_blank" rel="noopener noreferrer nofollow">{l}</a>{"\n"}</span>)}</>}
         </div>
       )}
       {e.paymentMethod && e.paymentMethod !== "wallet" && s.due && ["awaiting_approval", "disputed"].includes(s.status) && (

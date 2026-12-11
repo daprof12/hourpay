@@ -8,11 +8,12 @@ import { ago } from "./Messages";
 
 interface Notice { id: string; kind: string; title: string; body: string; link: string | null; channels: string[]; createdAt: string; read: boolean }
 interface Prefs {
-  push: boolean; chat: boolean; sms: boolean; quietStart: number; quietEnd: number;
+  push: boolean; chat: boolean; sms: boolean; whatsapp: boolean; quietStart: number; quietEnd: number;
   autoApply: boolean; autoMinRateKobo: number | null; autoMaxKm: number; autoEscrowOnly: boolean; autoDailyCap: number;
 }
 interface PrefsView extends Prefs { pushDevices: number; jobAlertsPerHour: number; skills: { category: string; name: string; rateKobo: number; radiusKm: number }[] }
 
+const CHANNEL: Record<string, string> = { sms: "SMS", whatsapp: "WhatsApp", push: "push", chat: "chat" };
 const ICON: Record<string, string> = { job_alert: "🔔", auto_applied: "⚡", offer: "🤝", booked: "✅", message: "💬", payment: "₦", safety: "🛡" };
 const ping = () => window.dispatchEvent(new Event("hp:inbox"));
 
@@ -33,7 +34,7 @@ export function Notifications() {
         <h1>Notifications</h1>
         <div className="row">
           {unread > 0 && <button className="btn ghost sm" onClick={async () => { await api("POST", "/v1/notifications/read", {}); ping(); load(); }}>Mark all read</button>}
-          <Link className="btn secondary sm" to="/me/alerts">Settings</Link>
+          <Link className="btn secondary sm" to="/me?tab=notifications">Settings</Link>
         </div>
       </div>
       {!items && <div className="skeleton-list"><div /><div /></div>}
@@ -45,7 +46,7 @@ export function Notifications() {
             <span className="grow">
               <span className="row-between"><b>{n.title}</b><span className="muted small">{ago(n.createdAt)}</span></span>
               <span className="small">{n.body}</span>
-              {n.channels.length > 0 && <span className="muted small">Sent by {n.channels.map((c) => (c === "sms" ? "SMS" : c)).join(", ")}</span>}
+              {n.channels.length > 0 && <span className="muted small">Sent by {n.channels.map((c) => CHANNEL[c] ?? c).join(", ")}</span>}
             </span>
           </button>
         ))}
@@ -66,7 +67,8 @@ function Toggle({ label, hint, checked, onChange, disabled }: { label: string; h
   );
 }
 
-export function AlertSettings() {
+/** inline: shown as the Notifications tab in Me (no back button or page title). */
+export function AlertSettings({ inline = false }: { inline?: boolean }) {
   const { toast, me } = useApp();
   const [p, setP] = useState<PrefsView | null>(null);
   const [saved, setSaved] = useState<string>("");
@@ -78,7 +80,7 @@ export function AlertSettings() {
     api<PrefsView>("GET", "/v1/me/alert-prefs").then((r) => { setP(r); setSaved(JSON.stringify(strip(r))); setMinRate(r.autoMinRateKobo ? String(r.autoMinRateKobo / 100) : ""); });
     pushState().then(setPush);
   }, []);
-  if (!p) return <section><BackButton to="/me" /><p className="muted">Loading…</p></section>;
+  if (!p) return <section>{!inline && <BackButton to="/me" />}<p className="muted">Loading…</p></section>;
   const set = (k: Partial<Prefs>) => setP({ ...p, ...k });
   const dirty = JSON.stringify(strip(p)) !== saved;
   const lowestSkillRate = p.skills.length ? Math.min(...p.skills.map((s) => s.rateKobo)) : null;
@@ -103,8 +105,8 @@ export function AlertSettings() {
 
   return (
     <section className="stack">
-      <BackButton to="/me" />
-      <div className="page-head"><h1>Job alerts & notifications</h1></div>
+      {!inline && <><BackButton to="/me" />
+      <div className="page-head"><h1>Job alerts & notifications</h1></div></>}
 
       <div className="card stack">
         <h2>How we reach you</h2>
@@ -117,15 +119,17 @@ export function AlertSettings() {
         {push === "on" && <button className="linklike small" onClick={async () => { await disablePush(); setPush("off"); toast("This device won't get push any more"); }}>Stop push on this device</button>}
         <Toggle label="Chat" checked={p.chat} onChange={(v) => set({ chat: v })}
           hint={<>Job alerts are posted in your <Link to="/messages/hourpay">Hourpay thread in Messages</Link>, with a button to view each job.</>} />
-        <Toggle label="SMS" checked={p.sms} onChange={(v) => set({ sms: v })}
-          hint="Job alerts by text, for when you're offline. Bookings and direct-hire requests always come by SMS." />
+        <Toggle label="WhatsApp" checked={p.whatsapp} onChange={(v) => set({ whatsapp: v })}
+          hint={<>Job alerts and updates on WhatsApp, to {me?.phone ? me.phone.replace(/^\+234/, "0") : "your number"}. Turn it off any time. Bookings, direct-hire requests, payments and safety notices still reach you, by SMS instead.</>} />
+        <Toggle label="SMS for job alerts" checked={p.sms} onChange={(v) => set({ sms: v })}
+          hint={p.whatsapp ? "Not needed while WhatsApp is on: if WhatsApp can't reach you, we text you instead. Your login code always comes by SMS." : "Job alerts by text instead of WhatsApp. Your login code always comes by SMS."} />
         <div className="row wrap">
           <label className="stack-sm"><span className="field-label">Quiet from</span>
             <select className="input" value={p.quietStart} onChange={(e) => set({ quietStart: Number(e.target.value) })}>{hours.map((h) => <option key={h} value={h}>{hh(h)}</option>)}</select></label>
           <label className="stack-sm"><span className="field-label">until</span>
             <select className="input" value={p.quietEnd} onChange={(e) => set({ quietEnd: Number(e.target.value) })}>{hours.map((h) => <option key={h} value={h}>{hh(h)}</option>)}</select></label>
         </div>
-        <p className="muted small">{p.quietStart === p.quietEnd ? "No quiet hours: alerts can come any time." : `No push or SMS between ${hh(p.quietStart)} and ${hh(p.quietEnd)} (Lagos time). Payments and safety alerts still come.`} At most {p.jobAlertsPerHour} job alerts an hour.</p>
+        <p className="muted small">{p.quietStart === p.quietEnd ? "No quiet hours: alerts can come any time." : `No push, SMS or WhatsApp between ${hh(p.quietStart)} and ${hh(p.quietEnd)} (Lagos time). Payments and safety alerts still come.`} At most {p.jobAlertsPerHour} job alerts an hour.</p>
       </div>
 
       <div className="card stack">
@@ -172,6 +176,6 @@ export function AlertSettings() {
 }
 
 const strip = (p: Prefs): Prefs => ({
-  push: p.push, chat: p.chat, sms: p.sms, quietStart: p.quietStart, quietEnd: p.quietEnd, autoApply: p.autoApply,
+  push: p.push, chat: p.chat, sms: p.sms, whatsapp: p.whatsapp, quietStart: p.quietStart, quietEnd: p.quietEnd, autoApply: p.autoApply,
   autoMinRateKobo: p.autoMinRateKobo, autoMaxKm: p.autoMaxKm, autoEscrowOnly: p.autoEscrowOnly, autoDailyCap: p.autoDailyCap,
 });

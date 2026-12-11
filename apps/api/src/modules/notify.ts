@@ -1,9 +1,12 @@
+import { graduatesOf } from "./ranking.js";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { Db, Q } from "../db.js";
+import { config } from "../config.js";
 import { ApiError, haversineM } from "../lib/util.js";
 import { requireUser } from "./auth.js";
-import { sendSms } from "./messaging.js";
+import { textUser } from "./outreach.js";
+import { trustFor } from "./trust.js";
 import { sendPush, vapidKeys } from "./push.js";
 import { makeOffer } from "./marketplace.js";
 
@@ -18,16 +21,16 @@ export const JOB_ALERTS_PER_HOUR = 10;
 export const MATCH_TOP_N = 50;
 
 export interface Prefs {
-  push: boolean; chat: boolean; sms: boolean; quietStart: number; quietEnd: number;
+  push: boolean; chat: boolean; sms: boolean; whatsapp: boolean; quietStart: number; quietEnd: number;
   autoApply: boolean; autoMinRateKobo: number | null; autoMaxKm: number; autoEscrowOnly: boolean; autoDailyCap: number;
 }
-const DEFAULTS: Prefs = { push: true, chat: true, sms: false, quietStart: 22, quietEnd: 6, autoApply: false, autoMinRateKobo: null, autoMaxKm: 10, autoEscrowOnly: true, autoDailyCap: 5 };
+const DEFAULTS: Prefs = { push: true, chat: true, sms: false, whatsapp: true, quietStart: 22, quietEnd: 6, autoApply: false, autoMinRateKobo: null, autoMaxKm: 10, autoEscrowOnly: true, autoDailyCap: 5 };
 
 export async function getPrefs(q: Q, userId: string): Promise<Prefs> {
   const r = await q.one(`SELECT * FROM notification_prefs WHERE user_id=$1`, [userId]);
   if (!r) return { ...DEFAULTS };
   return {
-    push: r.push, chat: r.chat, sms: r.sms, quietStart: r.quiet_start, quietEnd: r.quiet_end,
+    push: r.push, chat: r.chat, sms: r.sms, whatsapp: r.whatsapp, quietStart: r.quiet_start, quietEnd: r.quiet_end,
     autoApply: r.auto_apply, autoMinRateKobo: r.auto_min_rate_kobo == null ? null : Number(r.auto_min_rate_kobo),
     autoMaxKm: r.auto_max_km, autoEscrowOnly: r.auto_escrow_only, autoDailyCap: r.auto_daily_cap,
   };
@@ -63,12 +66,17 @@ export interface Notice {
   ref?: string;
   /** Post into the Hourpay chat thread too (if they chose chat). */
   chat?: boolean;
-  /** "prefs": SMS only if they turned it on; "always": SMS regardless (direct-hire requests, money, safety). */
-  sms?: "prefs" | "always";
+  /**
+   * Outside the app, by WhatsApp (SMS if WhatsApp is off or fails). "prefs": only if they have WhatsApp or SMS on, and not in
+   * quiet hours; "always": regardless (direct-hire requests, bookings, money, safety).
+   */
+  outside?: "prefs" | "always";
   /** Ignores quiet hours (payouts, security, safety). */
   critical?: boolean;
   /** No push (e.g. chat messages while the thread is open is decided by the caller). */
   push?: boolean;
+  /** A specific approved WhatsApp template and its body values, in order. Default: the general update template. */
+  template?: { name: string; params: string[] };
 }
 
 /** Records the notice in the inbox and delivers it. Returns null if it was a duplicate. Never throws. */
@@ -91,9 +99,9 @@ export async function notify(q: Q, userId: string, n: Notice): Promise<{ id: str
     if (!capped) {
       if (n.chat && p.chat) { await postHourpayMessage(q, userId, `${n.title}\n${n.body}`, n.link); channels.push("chat"); }
       if (n.push !== false && p.push && !quiet && (await sendPush(q, userId, { title: n.title, body: n.body, link: n.link, tag: n.ref })) > 0) channels.push("push");
-      if (n.sms === "always" || (n.sms === "prefs" && p.sms && !quiet)) {
+      if (n.outside === "always" || (n.outside === "prefs" && (p.whatsapp || p.sms) && !quiet)) {
         const u = await q.one(`SELECT phone FROM users WHERE id=$1`, [userId]);
-        if (u?.phone) { await sendSms(u.phone, `Hourpay: ${n.title}. ${n.body}`); channels.push("sms"); }
+        if (u?.phone) channels.push(await textUser(q, u.phone, `Hourpay: ${n.title}. ${n.body}`, { template: n.template, urgent: n.kind === "safety" && n.critical }));
       }
     }
     if (channels.length) await q.query(`UPDATE notifications SET channels=$2 WHERE id=$1`, [row.id, channels]);
@@ -109,6 +117,16 @@ const naira = (k: number) => `₦${Math.round(k / 100).toLocaleString("en-NG")}`
 /** Per-hour value of a job's pay, to compare with a worker's own rate (a fixed price spread over the expected hours). */
 export const hourlyEquivalent = (j: { rate_kobo: number | string; pay_type: string; hours_per_day: number | string; days: number }) =>
   j.pay_type === "fixed" ? Number(j.rate_kobo) / Math.max(1, Number(j.hours_per_day) * j.days) : Number(j.rate_kobo);
+
+/**
+ * How well a worker fits a new job, 0–100, for who gets alerted (and auto-applied) first:
+ * closeness within their own radius (up to 40), Trust Score (up to 45), vetted in this skill (10),
+ * and whether the job pays at least their own rate (5). Price alone never decides the order.
+ */
+export function matchScore(m: { distanceM: number; radiusKm: number; trust: number; vetted: boolean; rateFits: boolean }) {
+  const closeness = Math.max(0, 1 - m.distanceM / Math.max(1000, m.radiusKm * 1000));
+  return Math.round(closeness * 40 + Math.min(100, Math.max(0, m.trust)) * 0.45 + (m.vetted ? 10 : 0) + (m.rateFits ? 5 : 0));
+}
 
 /** Why auto-apply skipped a job, or null if it should apply. */
 export function autoApplyBlock(p: Prefs, j: any, skillRateKobo: number, distanceM: number, appliedToday: number): string | null {
@@ -132,18 +150,27 @@ export async function matchJob(db: Db, jobId: string): Promise<{ alerted: number
     const j = await db.one(
       `SELECT j.*, c.name AS category_name, c.high_safety FROM jobs j JOIN categories c ON c.slug=j.category WHERE j.id=$1`, [jobId]);
     if (!j || j.status !== "live" || j.invited_worker_id || j.category === "custom") return { alerted, autoApplied };
+    const remote = j.work_mode === "remote";
     const rows = await db.query(
-      `SELECT ws.user_id, ws.rate_kobo, ws.radius_km, ws.lat, ws.lng FROM worker_skills ws JOIN users u ON u.id=ws.user_id
+      `SELECT ws.user_id, ws.rate_kobo, ws.radius_km, ws.lat, ws.lng, (ws.vetted_until > now()) AS vetted FROM worker_skills ws JOIN users u ON u.id=ws.user_id
         WHERE ws.category=$1 AND u.status='active' AND u.id <> $2
           AND NOT EXISTS (SELECT 1 FROM user_blocks b WHERE (b.blocker_id=u.id AND b.blocked_id=$2) OR (b.blocker_id=$2 AND b.blocked_id=u.id))
           AND NOT EXISTS (SELECT 1 FROM offers o WHERE o.job_id=$3 AND o.worker_id=u.id)`,
       [j.category, j.hirer_id, j.id]);
-    const near = rows
-      .map((w) => ({ ...w, d: haversineM(Number(w.lat), Number(w.lng), Number(j.lat), Number(j.lng)) }))
-      .filter((w) => w.d <= Number(w.radius_km) * 1000)
-      .sort((a, b) => a.d - b.d)
+    const inRange = rows
+      // Remote jobs reach everyone with the skill, wherever they live (distance 0: closeness is equal for all).
+      .map((w) => ({ ...w, d: remote ? 0 : haversineM(Number(w.lat), Number(w.lng), Number(j.lat), Number(j.lng)) }))
+      .filter((w) => remote || w.d <= Number(w.radius_km) * 1000);
+    // MATCH-02: rank by fit and trust together, never by who is cheapest.
+    const trust = await trustFor(db, inRange.map((w) => w.user_id), "worker");
+    // Partner training: people who finished this hirer's own course hear about its jobs first.
+    const grads = await graduatesOf(db, j.hirer_id, inRange.map((w) => w.user_id));
+    const near = inRange
+      .map((w) => ({ ...w, score: (grads.has(w.user_id) ? 25 : 0) + matchScore({ distanceM: w.d, radiusKm: Number(w.radius_km), trust: trust.get(w.user_id)?.score ?? 0, vetted: !!w.vetted, rateFits: Number(w.rate_kobo) <= hourlyEquivalent(j) }) }))
+      .sort((a, b) => b.score - a.score || a.d - b.d)
       .slice(0, MATCH_TOP_N);
     const km = (m: number) => (m < 1000 ? "under 1 km" : `${(m / 1000).toFixed(1)} km`);
+    const where = (m: number) => (remote ? "Remote (online)" : `${j.area}, ${km(m)} away`);
     const pay = j.pay_type === "fixed" ? `${naira(Number(j.rate_kobo))} fixed` : `${naira(Number(j.rate_kobo))}/h, ${Number(j.hours_per_day)} h × ${j.days} day${j.days > 1 ? "s" : ""}`;
     for (const w of near) {
       const p = await getPrefs(db, w.user_id);
@@ -155,9 +182,10 @@ export async function matchJob(db: Db, jobId: string): Promise<{ alerted: number
           await makeOffer(db, { id: w.user_id, deviceId: last?.device_id ?? "auto-apply" }, j.id, undefined, { auto: true });
           autoApplied++;
           await notify(db, w.user_id, {
-            kind: "auto_applied", ref: `job_alert:${j.id}`, chat: true, sms: "prefs",
+            kind: "auto_applied", ref: `job_alert:${j.id}`, chat: true, outside: "prefs",
+            template: { name: config.whatsapp.templates.autoApplied, params: [j.title, where(w.d), pay] },
             title: `We applied for you: ${j.category_name}`,
-            body: `"${j.title}" in ${j.area}, ${km(w.d)} away. ${pay}. Sent at the posted rate. You can withdraw from the job page.`,
+            body: `"${j.title}" ${remote ? "is remote (online)" : `in ${where(w.d)}`}. ${pay}. Sent at the posted rate. You can withdraw from the job page.`,
             link: `/jobs/${j.id}`,
           });
           continue;
@@ -168,9 +196,10 @@ export async function matchJob(db: Db, jobId: string): Promise<{ alerted: number
         }
       }
       const r = await notify(db, w.user_id, {
-        kind: "job_alert", ref: `job_alert:${j.id}`, chat: true, sms: "prefs",
-        title: `New ${j.category_name} job near you`,
-        body: `"${j.title}" in ${j.area}, ${km(w.d)} away. ${pay}.${block && block !== "off" ? ` Not auto-applied: ${block}.` : ""}`,
+        kind: "job_alert", ref: `job_alert:${j.id}`, chat: true, outside: "prefs",
+        template: { name: config.whatsapp.templates.jobAlert, params: [j.category_name, j.title, where(w.d), pay] },
+        title: remote ? `New remote ${j.category_name} job` : `New ${j.category_name} job near you`,
+        body: `"${j.title}" ${remote ? "is remote (online)" : `in ${where(w.d)}`}. ${pay}.${block && block !== "off" ? ` Not auto-applied: ${block}.` : ""}`,
         link: `/jobs/${j.id}`,
       });
       if (r) alerted++;
@@ -183,6 +212,8 @@ export async function matchJob(db: Db, jobId: string): Promise<{ alerted: number
 
 const prefsBody = z.object({
   push: z.boolean(), chat: z.boolean(), sms: z.boolean(),
+  /** Opt-in to WhatsApp job alerts. Omitted: unchanged. */
+  whatsapp: z.boolean().optional(),
   quietStart: z.number().int().min(0).max(23), quietEnd: z.number().int().min(0).max(23),
   autoApply: z.boolean(),
   autoMinRateKobo: z.number().int().positive().nullable(),
@@ -229,11 +260,17 @@ export function notifyRoutes(app: FastifyInstance, db: Db) {
   app.put("/v1/me/alert-prefs", { preHandler: requireUser }, async (req) => {
     const b = prefsBody.parse(req.body);
     await db.query(
-      `INSERT INTO notification_prefs (user_id, push, chat, sms, quiet_start, quiet_end, auto_apply, auto_min_rate_kobo, auto_max_km, auto_escrow_only, auto_daily_cap, updated_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, now())
+      // whatsapp_opted_in_at is the consent record: set when they turn WhatsApp on, cleared when they turn it off.
+      `INSERT INTO notification_prefs (user_id, push, chat, sms, quiet_start, quiet_end, auto_apply, auto_min_rate_kobo, auto_max_km, auto_escrow_only, auto_daily_cap, whatsapp, whatsapp_opted_in_at, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, COALESCE($12::boolean, false), CASE WHEN $12::boolean THEN now() END, now())
        ON CONFLICT (user_id) DO UPDATE SET push=$2, chat=$3, sms=$4, quiet_start=$5, quiet_end=$6, auto_apply=$7, auto_min_rate_kobo=$8,
-         auto_max_km=$9, auto_escrow_only=$10, auto_daily_cap=$11, updated_at=now()`,
-      [req.user!.id, b.push, b.chat, b.sms, b.quietStart, b.quietEnd, b.autoApply, b.autoMinRateKobo, b.autoMaxKm, b.autoEscrowOnly, b.autoDailyCap]);
+         auto_max_km=$9, auto_escrow_only=$10, auto_daily_cap=$11,
+         whatsapp = COALESCE($12::boolean, notification_prefs.whatsapp),
+         whatsapp_opted_in_at = CASE WHEN $12::boolean IS NULL THEN notification_prefs.whatsapp_opted_in_at
+                                     WHEN $12::boolean AND NOT notification_prefs.whatsapp THEN now()
+                                     WHEN $12::boolean THEN notification_prefs.whatsapp_opted_in_at ELSE NULL END,
+         updated_at=now()`,
+      [req.user!.id, b.push, b.chat, b.sms, b.quietStart, b.quietEnd, b.autoApply, b.autoMinRateKobo, b.autoMaxKm, b.autoEscrowOnly, b.autoDailyCap, b.whatsapp ?? null]);
     return getPrefs(db, req.user!.id);
   });
 

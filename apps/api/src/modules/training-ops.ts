@@ -5,7 +5,7 @@ import { config } from "../config.js";
 import { conflict, notFound } from "../lib/util.js";
 import { requireAdmin, requireUser } from "./auth.js";
 import { enrollmentEscrow, platform, post, userAvail } from "./ledger.js";
-import { sendSms } from "./messaging.js";
+import { textUser } from "./outreach.js";
 
 /**
  * Training operations. Learner money sits in escrow per enrolment until the provider marks the learner complete
@@ -62,7 +62,7 @@ export function trainingOpsRoutes(app: FastifyInstance, db: Db) {
     if (!e || e.learner_id !== req.user!.id) throw notFound("Enrolment");
     if (e.status !== "enrolled") throw conflict("bad_state", `This enrolment is already ${e.status}`);
     await db.query(`UPDATE training_enrollments SET issue=$2, issue_at=now() WHERE id=$1`, [e.id, text]);
-    await sendSms(e.owner_phone, `A learner on "${e.title}" reported a problem to Hourpay. Our team will contact you. Their fee stays held until it's sorted. ${support()}`);
+    await textUser(db, e.owner_phone, `A learner on "${e.title}" reported a problem to Hourpay. Our team will contact you. Their fee stays held until it's sorted. ${support()}`);
     return { ok: true };
   });
 
@@ -139,7 +139,7 @@ export function trainingOpsRoutes(app: FastifyInstance, db: Db) {
     if (b.action === "pause") await db.query(`UPDATE training_programs SET admin_paused=true, admin_note=$2 WHERE id=$1`, [p.id, b.reason]);
     else await db.query(`UPDATE training_programs SET admin_paused=false, admin_note=NULL, active=true WHERE id=$1`, [p.id]);
     await audit(db, req.user!.id, `program.${b.action}`, p.id, { reason: b.reason });
-    await sendSms(p.phone, b.action === "pause"
+    await textUser(db, p.phone, b.action === "pause"
       ? `Hourpay paused your course "${p.title}": ${b.reason}. New learners can't enrol until it's resumed. Current learners aren't affected. ${support()}`
       : `Hourpay resumed your course "${p.title}". Learners can enrol again.`);
     return { ok: true };
@@ -178,11 +178,11 @@ export function trainingOpsRoutes(app: FastifyInstance, db: Db) {
     });
     const { e, out, price } = r;
     if (b.action === "refund") {
-      await sendSms(e.learner_phone, `Hourpay refunded your training "${e.title}"${price ? `: ${naira(price)} is back in your wallet` : ""}. ${support()}`);
-      await sendSms(e.owner_phone, `Hourpay refunded a learner on "${e.title}": ${b.reason}. ${support()}`);
+      await textUser(db, e.learner_phone, `Hourpay refunded your training "${e.title}"${price ? `: ${naira(price)} is back in your wallet` : ""}. ${support()}`);
+      await textUser(db, e.owner_phone, `Hourpay refunded a learner on "${e.title}": ${b.reason}. ${support()}`);
     } else {
-      await sendSms(e.owner_phone, `Hourpay marked a learner on "${e.title}" complete${out.paidKobo ? `: ${naira(out.paidKobo)} is in your wallet` : ""}.`);
-      await sendSms(e.learner_phone, `Your training "${e.title}" is marked complete. Next: get vetted from the Grow tab. ${support()}`);
+      await textUser(db, e.owner_phone, `Hourpay marked a learner on "${e.title}" complete${out.paidKobo ? `: ${naira(out.paidKobo)} is in your wallet` : ""}.`);
+      await textUser(db, e.learner_phone, `Your training "${e.title}" is marked complete. Next: get vetted from the Grow tab. ${support()}`);
     }
     return { status: b.action === "refund" ? "refunded" : "completed", ...out };
   });

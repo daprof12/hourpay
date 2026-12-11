@@ -27,6 +27,8 @@ const programView = (p: any) => ({
   durationWeeks: p.duration_weeks, priceKobo: Number(p.price_kobo), seats: p.seats, enrolled: p.enrolled ?? undefined,
   seatsLeft: p.seats != null && p.enrolled != null ? Math.max(0, p.seats - p.enrolled) : null, active: p.active,
   adminPaused: !!p.admin_paused, adminNote: p.admin_note ?? null,
+  // Partner pledge: paid hours this business offers each graduate on Hourpay; its jobs also reach its graduates first.
+  placementHours: Number(p.placement_hours ?? 0),
 });
 
 export function businessRoutes(app: FastifyInstance, db: Db) {
@@ -124,6 +126,7 @@ export function businessRoutes(app: FastifyInstance, db: Db) {
         category: z.string(), title: z.string().trim().min(5).max(120), description: z.string().trim().min(20).max(3000),
         mode: z.enum(["in_person", "online", "hybrid"]), durationWeeks: z.number().int().min(1).max(104),
         priceKobo: z.number().int().min(0).max(5_000_000_00), seats: z.number().int().min(1).max(10_000).nullable().default(null),
+        placementHours: z.number().int().min(0).max(500).default(0),
       })
       .parse(req.body);
     const biz = await db.one(`SELECT * FROM businesses WHERE id=$1`, [(req.params as any).id]);
@@ -132,9 +135,9 @@ export function businessRoutes(app: FastifyInstance, db: Db) {
     if (!biz.offers_training) throw conflict("training_off", "Turn on training for this business first");
     if (!(await db.one(`SELECT 1 FROM categories WHERE slug=$1 AND active`, [b.category]))) throw bad("Unknown trade");
     const p = await db.one(
-      `INSERT INTO training_programs (business_id, category, title, description, mode, duration_weeks, price_kobo, seats)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
-      [biz.id, b.category, b.title, b.description, b.mode, b.durationWeeks, b.priceKobo, b.seats],
+      `INSERT INTO training_programs (business_id, category, title, description, mode, duration_weeks, price_kobo, seats, placement_hours)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+      [biz.id, b.category, b.title, b.description, b.mode, b.durationWeeks, b.priceKobo, b.seats, b.placementHours],
     );
     return programView(p);
   });
@@ -165,7 +168,8 @@ export function businessRoutes(app: FastifyInstance, db: Db) {
     const u = await db.one(`SELECT base_lat, base_lng FROM users WHERE id=$1`, [req.user!.id]);
     const home = u?.base_lat != null ? nearestPlace(u.base_lat, u.base_lng) : null;
     const rank = (r: any) => (r.mode === "online" ? 1 : home && r.city === home.city ? 0 : home && r.state === home.state ? 1 : 2);
-    return rows.sort((a, b) => rank(a) - rank(b) || Number(a.price_kobo) - Number(b.price_kobo)).map(programView);
+    // Courses that pledge paid work to graduates come first within each distance band.
+    return rows.sort((a, b) => rank(a) - rank(b) || Number(b.placement_hours > 0) - Number(a.placement_hours > 0) || Number(a.price_kobo) - Number(b.price_kobo)).map(programView);
   });
 
   app.post("/v1/training/:id/enroll", { preHandler: requireUser }, async (req) => {

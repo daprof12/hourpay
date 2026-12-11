@@ -7,7 +7,7 @@ import { ApiError, bad, bps, conflict, forbidden, haversineM, notFound, randomDi
 import { requireUser } from "./auth.js";
 import { assure } from "./liveness/policy.js";
 import { engEscrow, platform, post, userAvail, balance, userDebt } from "./ledger.js";
-import { sendSms } from "./messaging.js";
+import { textUser } from "./outreach.js";
 import { closeReschedule, expireReschedules } from "./reschedule.js";
 import { collectDebt, directSplit, isDirect, markDebt } from "./cash.js";
 import { CHECKIN_AFTER_MIN, CHECKIN_ESCALATE_MIN, NO_SHOW_AUTO_HOURS, NO_SHOW_REPORT_MIN, notifyContacts } from "./safety.js";
@@ -19,7 +19,7 @@ import { notify } from "./notify.js";
 async function paidNotice(db: Db, r: any) {
   if (!r?.amounts || r.direct || !r.worker_id) return;
   await notify(db, r.worker_id, {
-    kind: "payment", ref: `paid:${r.id}`, critical: true, sms: "prefs",
+    kind: "payment", ref: `paid:${r.id}`, critical: true, outside: "prefs",
     title: `₦${Math.round(r.amounts.workerNet / 100).toLocaleString("en-NG")} is in your wallet`,
     body: `For day ${r.day_index + 1} of "${r.title}". Withdraw to your bank any time.`, link: "/wallet",
   });
@@ -28,7 +28,7 @@ async function paidNotice(db: Db, r: any) {
 export async function loadShift(q: Q, shiftId: string, lock = false) {
   const s = await q.one(
     `SELECT s.*, e.worker_id, e.hirer_id, e.rate_kobo, e.hours_per_day, e.pay_type, e.days AS eng_days, e.qr_secret, e.job_id, e.status AS eng_status,
-            j.lat, j.lng, j.payment_rule, j.auto_hours, j.title, j.payment_method, c.high_safety
+            j.lat, j.lng, j.payment_rule, j.auto_hours, j.title, j.payment_method, j.work_mode, c.high_safety
        FROM shifts s JOIN engagements e ON e.id=s.engagement_id JOIN jobs j ON j.id=e.job_id JOIN categories c ON c.slug=j.category
       WHERE s.id=$1 ${lock ? "FOR UPDATE OF s" : ""}`,
     [shiftId],
@@ -143,7 +143,7 @@ export function workRoutes(app: FastifyInstance, db: Db) {
 
   // Worker arrives: geofence + (liveness or hirer QR) → either straight to work or a Door Handshake.
   app.post("/v1/shifts/:id/arrive", { preHandler: requireUser }, async (req) => {
-    const b = z.object({ lat: z.number(), lng: z.number(), accuracyM: z.number().min(0).max(5000).default(30), qrCode: z.string().regex(/^\d{6}$/).optional() }).parse(req.body);
+    const b = z.object({ lat: z.number().optional(), lng: z.number().optional(), accuracyM: z.number().min(0).max(5000).default(30), qrCode: z.string().regex(/^\d{6}$/).optional() }).parse(req.body ?? {});
     const u = req.user!;
     const s = await loadShift(db, (req.params as any).id);
     if (s.worker_id !== u.id) throw forbidden();
@@ -153,7 +153,17 @@ export function workRoutes(app: FastifyInstance, db: Db) {
       const t = opensAt.toLocaleString("en-NG", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "Africa/Lagos" });
       throw conflict("too_early", `This day hasn't started yet. You can clock in from ${t}`, { opensAt: opensAt.toISOString() });
     }
-    const dist = haversineM(b.lat, b.lng, s.lat, s.lng);
+    if (s.work_mode === "remote") {
+      // Online work: no place to be, so no geofence, door handshake, face check or safety contacts. The hirer is told
+      // the worker has started; the work log at clock-out is what they approve.
+      await closeReschedule(db, s.id);
+      await db.query(`UPDATE shifts SET status='in_progress', clock_in_at=now(), clock_in_proof='remote' WHERE id=$1`, [s.id]);
+      await notify(db, s.hirer_id, { kind: "booked", ref: `remote_start:${s.id}`, title: `Work has started on "${s.title}"`, body: "Your worker clocked in online. You'll see their work log when they clock out.", link: "/work" });
+      return { status: "in_progress", proof: "remote", contactsNotified: 0 };
+    }
+    if (b.lat === undefined || b.lng === undefined) throw bad("Turn on location to clock in at the job");
+    const { lat, lng } = b as { lat: number; lng: number };
+    const dist = haversineM(lat, lng, s.lat, s.lng);
     if (dist > config.geofenceM + Math.min(b.accuracyM, 50)) {
       throw new ApiError(422, "outside_geofence", `You're about ${Math.round(dist)} m from the job. Move closer to clock in`, { distanceM: Math.round(dist) });
     }
@@ -183,7 +193,7 @@ export function workRoutes(app: FastifyInstance, db: Db) {
     await closeReschedule(db, s.id); // they've turned up: an open request to move the day no longer applies
     return db.tx(async (q) => {
       if (!needsHandshake) {
-        await q.query(`UPDATE shifts SET status='in_progress', clock_in_at=now(), clock_in_proof=$2, last_lat=$3, last_lng=$4, last_seen_at=now() WHERE id=$1`, [s.id, proof, b.lat, b.lng]);
+        await q.query(`UPDATE shifts SET status='in_progress', clock_in_at=now(), clock_in_proof=$2, last_lat=$3, last_lng=$4, last_seen_at=now() WHERE id=$1`, [s.id, proof, lat, lng]);
         const n = await notifyContacts(q, u.id, "started", { shiftId: s.id });
         return { status: "in_progress", proof, contactsNotified: n.notified };
       }
@@ -194,9 +204,9 @@ export function workRoutes(app: FastifyInstance, db: Db) {
         `INSERT INTO handshakes (shift_id, worker_check_id, code, expires_at) VALUES ($1,$2,$3, now() + interval '10 minutes') RETURNING *`,
         [s.id, check?.id ?? null, randomDigits(4)],
       );
-      await q.query(`UPDATE shifts SET status='arrived', clock_in_proof=$2, last_lat=$3, last_lng=$4, last_seen_at=now() WHERE id=$1`, [s.id, proof, b.lat, b.lng]);
+      await q.query(`UPDATE shifts SET status='arrived', clock_in_proof=$2, last_lat=$3, last_lng=$4, last_seen_at=now() WHERE id=$1`, [s.id, proof, lat, lng]);
       const hirer = await q.one(`SELECT phone FROM users WHERE id=$1`, [s.hirer_id]);
-      await sendSms(hirer.phone, `Hourpay: your worker for "${s.title}" has arrived. Open the app to confirm it's them before letting them in.`);
+      await textUser(q, hirer.phone, `Hourpay: your worker for "${s.title}" has arrived. Open the app to confirm it's them before letting them in.`);
       return { status: "arrived", handshake: { id: hs.id, expiresAt: hs.expires_at } };
     });
   });
@@ -278,10 +288,19 @@ export function workRoutes(app: FastifyInstance, db: Db) {
   });
 
   app.post("/v1/shifts/:id/clock-out", { preHandler: requireUser }, async (req) => {
-    const b = z.object({ lat: z.number(), lng: z.number(), devWorkedMinutes: z.number().int().min(0).max(1440).optional() }).parse(req.body);
+    const b = z.object({
+      lat: z.number().optional(), lng: z.number().optional(), devWorkedMinutes: z.number().int().min(0).max(1440).optional(),
+      // Remote work: what was done today, and links to it (a shared doc, a design file, a pull request).
+      workLog: z.string().trim().max(2000).optional(),
+      workLinks: z.array(z.string().trim().url().max(500).refine((x) => /^https:\/\//.test(x), "Links must start with https://")).max(10).default([]),
+    }).parse(req.body ?? {});
     const s = await loadShift(db, (req.params as any).id);
     if (s.worker_id !== req.user!.id) throw forbidden();
     if (s.status !== "in_progress") throw conflict("bad_state", `Shift is ${s.status}`);
+    const remote = s.work_mode === "remote";
+    if (remote && (b.workLog ?? "").length < 20) throw bad("Say what you did today in at least 20 characters, so the hirer can approve it");
+    if (!remote && (b.lat === undefined || b.lng === undefined)) throw bad("Turn on location to clock out");
+    if (remote) await db.query(`UPDATE shifts SET work_log=$2, work_links=$3 WHERE id=$1`, [s.id, b.workLog, b.workLinks]);
     const now = new Date();
     // Dev/demo only: simulate a worked duration so the payment flow can be tried without waiting hours.
     const clockIn = b.devWorkedMinutes !== undefined && !config.isProd ? new Date(now.getTime() - b.devWorkedMinutes * 60_000) : new Date(s.clock_in_at);
@@ -291,7 +310,8 @@ export function workRoutes(app: FastifyInstance, db: Db) {
       `UPDATE shifts SET status='awaiting_approval', clock_out_at=now(), billable_minutes=$2, auto_approve_at=$3, safety_ok_at = CASE WHEN safety_check_at IS NOT NULL THEN now() END WHERE id=$1`,
       [s.id, minutes, autoAt],
     );
-    await notifyContacts(db, s.worker_id, "finished", { shiftId: s.id });
+    if (remote) await notify(db, s.hirer_id, { kind: "booked", ref: `remote_done:${s.id}`, title: `Work to check on "${s.title}"`, body: "Your worker clocked out and sent a work log. Approve it or raise a problem in Work.", link: "/work" });
+    else await notifyContacts(db, s.worker_id, "finished", { shiftId: s.id });
     const amounts = shiftAmounts(Number(s.rate_kobo), minutes, s.pay_type, s.eng_days);
     return { status: "awaiting_approval", billableMinutes: minutes, autoApproveAt: autoAt, amounts, paymentMethod: s.payment_method, due: isDirect(s.payment_method) ? directSplit(amounts) : null };
   });
@@ -344,7 +364,7 @@ export function workRoutes(app: FastifyInstance, db: Db) {
       await maybeCompleteEngagement(q, s.engagement_id);
     });
     const other = await db.one(`SELECT phone FROM users WHERE id=$1`, [by === "worker" ? s.hirer_id : s.worker_id]);
-    await sendSms(other.phone, `Hourpay: day ${s.day_index + 1} of "${s.title}" was cancelled by the ${by}. Reason: ${reason}${by === "worker" ? ". The money for it stays yours." : ""}`);
+    await textUser(db, other.phone, `Hourpay: day ${s.day_index + 1} of "${s.title}" was cancelled by the ${by}. Reason: ${reason}${by === "worker" ? ". The money for it stays yours." : ""}`);
     return { status: "cancelled", late, message: late && by === "worker" ? "Cancelled. Cancelling less than 12 hours before the start counts against your reliability." : "Cancelled." };
   });
 
@@ -391,8 +411,8 @@ async function markNoShow(db: Db, shiftId: string, by: "hirer" | "system") {
     `SELECT j.title, w.phone AS wp, h.phone AS hp FROM engagements e JOIN jobs j ON j.id=e.job_id JOIN users w ON w.id=e.worker_id JOIN users h ON h.id=e.hirer_id WHERE e.id=$1`,
     [s.engagement_id],
   );
-  await sendSms(p.wp, `Hourpay: you didn't clock in for day ${s.day_index + 1} of "${p.title}", so it's marked as a no-show and won't be paid. If this is wrong, contact support.`);
-  await sendSms(p.hp, by === "system" ? `Hourpay: your worker didn't clock in for day ${s.day_index + 1} of "${p.title}". It's closed as a no-show and you won't be charged for it.` : `Hourpay: no-show recorded for day ${s.day_index + 1} of "${p.title}". You won't be charged for it.`);
+  await textUser(db, p.wp, `Hourpay: you didn't clock in for day ${s.day_index + 1} of "${p.title}", so it's marked as a no-show and won't be paid. If this is wrong, contact support.`);
+  await textUser(db, p.hp, by === "system" ? `Hourpay: your worker didn't clock in for day ${s.day_index + 1} of "${p.title}". It's closed as a no-show and you won't be charged for it.` : `Hourpay: no-show recorded for day ${s.day_index + 1} of "${p.title}". You won't be charged for it.`);
 }
 
 export async function runSweeps(db: Db) {
@@ -422,8 +442,8 @@ export async function runSweeps(db: Db) {
 
   // "Are you safe?": a shift still running 30 min after its agreed hours (then every hour after an answer).
   const ask = await db.query(
-    `SELECT s.id, w.phone FROM shifts s JOIN engagements e ON e.id=s.engagement_id JOIN users w ON w.id=e.worker_id
-      WHERE s.status='in_progress'
+    `SELECT s.id, w.phone FROM shifts s JOIN engagements e ON e.id=s.engagement_id JOIN users w ON w.id=e.worker_id JOIN jobs j ON j.id=e.job_id
+      WHERE s.status='in_progress' AND j.work_mode <> 'remote' -- online work: nobody is in someone's home
         AND (s.safety_check_at IS NULL OR (s.safety_ok_at IS NOT NULL AND s.safety_ok_at >= s.safety_check_at))
         AND COALESCE(s.safety_ok_at + interval '60 minutes', s.clock_in_at + make_interval(mins => (e.hours_per_day * 60)::int + $1)) < now()
       LIMIT 100`,
@@ -431,7 +451,7 @@ export async function runSweeps(db: Db) {
   );
   for (const a of ask) {
     await db.query(`UPDATE shifts SET safety_check_at=now() WHERE id=$1`, [a.id]);
-    await sendSms(a.phone, `Hourpay: you're past your agreed hours. Are you safe? Open Hourpay and tap "I'm safe", or clock out. If we don't hear back in ${CHECKIN_ESCALATE_MIN} minutes we'll alert your safety contacts.`);
+    await textUser(db, a.phone, `Hourpay: you're past your agreed hours. Are you safe? Open Hourpay and tap "I'm safe", or clock out. If we don't hear back in ${CHECKIN_ESCALATE_MIN} minutes we'll alert your safety contacts.`, { urgent: true });
   }
   const silent = await db.query(
     `SELECT s.id, e.worker_id FROM shifts s JOIN engagements e ON e.id=s.engagement_id

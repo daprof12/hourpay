@@ -53,6 +53,7 @@ export function adminRoutes(app: FastifyInstance, db: Db) {
              (SELECT count(*)::int FROM shifts WHERE status='disputed') AS disputes_open,
              (SELECT count(*)::int FROM shifts WHERE status='awaiting_approval') AS shifts_awaiting,
              (SELECT count(*)::int FROM safety_events WHERE status <> 'resolved') AS safety_open,
+             (SELECT count(*)::int FROM chat_reports WHERE status='open') AS chat_reports_open,
              (SELECT count(*)::int FROM safety_events WHERE status='open' AND kind IN ('sos','whatsapp_sos','handshake_mismatch')) AS safety_urgent,
              (SELECT count(*)::int FROM withdrawals WHERE status='processing') AS payouts_processing,
              (SELECT count(*)::int FROM social_posts WHERE status IN ('draft','failed')) AS social_drafts,

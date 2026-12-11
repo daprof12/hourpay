@@ -4,6 +4,7 @@ import type { Db, Q } from "../db.js";
 import { config } from "../config.js";
 import { ApiError, conflict, hmacHex, notFound, safeEqual, shortRef } from "../lib/util.js";
 import { requireAdmin, requireUser } from "./auth.js";
+import { whatsappDeliveryFailed } from "./outreach.js";
 import { sendWhatsAppText } from "./messaging.js";
 
 /**
@@ -114,7 +115,13 @@ export function supportRoutes(app: FastifyInstance, db: Db) {
           await handleInbound(db, m, names.get(m.from));
           handled++;
         }
-        // value.statuses (sent/delivered/read) could update support_messages.delivery here.
+        // Delivery reports for messages we sent. A failed one is sent again by SMS.
+        for (const st of value.statuses ?? []) {
+          if (st?.status === "failed") { if (await whatsappDeliveryFailed(db, String(st.id), Number(st.errors?.[0]?.code) || undefined)) handled++; }
+          else if (st?.status === "delivered" || st?.status === "read") {
+            await db.query(`UPDATE outbound_messages SET status=$2 WHERE wa_message_id=$1 AND status <> 'failed'`, [String(st.id), st.status]);
+          }
+        }
       }
     }
     return { ok: true, handled }; // always 200 quickly so Meta doesn't retry

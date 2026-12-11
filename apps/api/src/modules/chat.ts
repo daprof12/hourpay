@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { Db, Q } from "../db.js";
+import { config } from "../config.js";
 import { ApiError, bad, forbidden, notFound } from "../lib/util.js";
 import { requireAdmin, requireUser } from "./auth.js";
 import { avatarUrl } from "./avatars.js";
@@ -32,7 +33,8 @@ const shortName = (n?: string | null) => { if (!n) return "Hourpay user"; const 
 async function loadConversation(q: Q, id: string, userId: string) {
   const c = await q.one(
     `SELECT c.*, j.title AS job_title, j.status AS job_status, w.name AS worker_name, w.avatar_at AS worker_avatar_at, h.name AS hirer_name, h.avatar_at AS hirer_avatar_at,
-            EXISTS (SELECT 1 FROM engagements e WHERE e.job_id=c.job_id AND e.worker_id=c.worker_id AND e.status <> 'cancelled') AS booked
+            EXISTS (SELECT 1 FROM engagements e WHERE e.job_id=c.job_id AND e.worker_id=c.worker_id AND e.status <> 'cancelled') AS booked,
+            (SELECT e.id FROM engagements e WHERE e.job_id=c.job_id AND e.worker_id=c.worker_id AND e.status <> 'cancelled' ORDER BY e.created_at DESC LIMIT 1) AS engagement_id
        FROM conversations c LEFT JOIN jobs j ON j.id=c.job_id JOIN users w ON w.id=c.worker_id LEFT JOIN users h ON h.id=c.hirer_id
       WHERE c.id=$1`, [id]);
   if (!c) throw notFound("Conversation");
@@ -109,7 +111,7 @@ export function chatRoutes(app: FastifyInstance, db: Db) {
     const read = await db.one(`SELECT last_read_at FROM conversation_reads WHERE conversation_id=$1 AND user_id=$2`, [c.id, other.id ?? "00000000-0000-0000-0000-000000000000"]);
     return {
       id: c.id, kind: c.kind, job: c.job_id ? { id: c.job_id, title: c.job_title, status: c.job_status } : null,
-      other, booked: c.booked, role: c.kind === "alerts" ? "worker" : c.worker_id === me ? "worker" : "hirer",
+      other, booked: c.booked, engagementId: c.engagement_id ?? null, role: c.kind === "alerts" ? "worker" : c.worker_id === me ? "worker" : "hirer",
       blocked: await blockState(db, me, other.id),
       otherReadAt: read?.last_read_at ?? null,
       messages: msgs.map((m) => ({ id: m.id, mine: m.sender_id === me, fromHourpay: m.sender_id == null, body: m.body, masked: m.masked, link: m.link, at: m.created_at })),
@@ -177,26 +179,76 @@ export function chatRoutes(app: FastifyInstance, db: Db) {
     return { ok: true, blocked };
   });
 
-  // Safety team: chat reports, newest first.
+  // Safety team: chat reports. status=open (default) or reviewed. Each comes with the chat (last 40 messages),
+  // how often the reported person was reported before, and whether they're still active.
   app.get("/v1/admin/chat-reports", { preHandler: requireAdmin }, async (req) => {
+    const { status } = z.object({ status: z.enum(["open", "reviewed"]).default("open") }).parse(req.query ?? {});
     const rows = await db.query(
-      `SELECT r.*, a.name AS reporter_name, b.name AS reported_name, j.title AS job_title FROM chat_reports r
-         JOIN users a ON a.id=r.reporter_id JOIN users b ON b.id=r.reported_id JOIN conversations c ON c.id=r.conversation_id LEFT JOIN jobs j ON j.id=c.job_id
-        ORDER BY (r.status='open') DESC, r.created_at DESC LIMIT 100`);
+      `SELECT r.*, a.name AS reporter_name, a.phone AS reporter_phone, b.name AS reported_name, b.phone AS reported_phone, b.status AS reported_status,
+              j.id AS job_id, j.title AS job_title, j.area AS job_area, hb.name AS handler_name,
+              (SELECT count(*)::int FROM chat_reports x WHERE x.reported_id=r.reported_id AND x.id <> r.id) AS prior_reports,
+              (SELECT count(DISTINCT x.reporter_id)::int FROM chat_reports x WHERE x.reported_id=r.reported_id) AS distinct_reporters,
+              EXISTS (SELECT 1 FROM engagements e WHERE e.job_id=c.job_id AND e.worker_id=c.worker_id AND e.status <> 'cancelled') AS booked,
+              (CASE WHEN c.worker_id=r.reported_id THEN 'worker' ELSE 'hirer' END) AS reported_role
+         FROM chat_reports r
+         JOIN users a ON a.id=r.reporter_id JOIN users b ON b.id=r.reported_id
+         JOIN conversations c ON c.id=r.conversation_id LEFT JOIN jobs j ON j.id=c.job_id LEFT JOIN users hb ON hb.id=r.handled_by
+        WHERE r.status=$1 ORDER BY r.created_at ${status === "open" ? "ASC" : "DESC"} LIMIT 100`, [status]);
     const out = [];
     for (const r of rows) {
-      const msgs = await db.query(`SELECT sender_id, body, created_at FROM messages WHERE conversation_id=$1 ORDER BY created_at DESC LIMIT 30`, [r.conversation_id]);
+      const msgs = await db.query(`SELECT sender_id, body, masked, created_at FROM messages WHERE conversation_id=$1 ORDER BY created_at DESC LIMIT 40`, [r.conversation_id]);
       out.push({
-        id: r.id, reason: r.reason, note: r.note, status: r.status, createdAt: r.created_at, job: r.job_title,
-        reporter: { id: r.reporter_id, name: r.reporter_name }, reported: { id: r.reported_id, name: r.reported_name },
-        messages: msgs.reverse().map((m) => ({ from: m.sender_id === r.reporter_id ? "reporter" : m.sender_id === r.reported_id ? "reported" : "hourpay", body: m.body, at: m.created_at })),
+        id: r.id, reason: r.reason, note: r.note, status: r.status, createdAt: r.created_at,
+        job: r.job_id ? { id: r.job_id, title: r.job_title, area: r.job_area } : null, booked: r.booked,
+        reporter: { id: r.reporter_id, name: r.reporter_name, phone: r.reporter_phone },
+        reported: { id: r.reported_id, name: r.reported_name, phone: r.reported_phone, status: r.reported_status, role: r.reported_role, priorReports: r.prior_reports, distinctReporters: r.distinct_reporters },
+        outcome: r.outcome, resolution: r.resolution, handledBy: r.handler_name, handledAt: r.handled_at,
+        messages: msgs.reverse().map((m) => ({ from: m.sender_id === r.reporter_id ? "reporter" : m.sender_id === r.reported_id ? "reported" : "hourpay", body: m.body, masked: m.masked, at: m.created_at })),
       });
     }
     return out;
   });
 
+  // Decide a report: no action, a warning (texted and in the app), or suspension (signed out everywhere).
+  // Every open report against the same person is closed with the same decision. The reporter is told it was reviewed.
   app.post("/v1/admin/chat-reports/:id/review", { preHandler: requireAdmin }, async (req) => {
-    await db.query(`UPDATE chat_reports SET status='reviewed' WHERE id=$1`, [(req.params as any).id]);
-    return { ok: true };
+    const b = z.object({
+      outcome: z.enum(["no_action", "warned", "suspended"]),
+      note: z.string().trim().min(10, "Say what you found and why (at least 10 characters)").max(2000),
+    }).parse(req.body);
+    const r = await db.one(`SELECT r.*, u.phone AS reported_phone FROM chat_reports r JOIN users u ON u.id=r.reported_id WHERE r.id=$1`, [(req.params as any).id]);
+    if (!r) throw notFound("Report");
+    if (r.status !== "open") throw new ApiError(409, "already_reviewed", "Someone already reviewed this report");
+    if (b.outcome === "suspended" && r.reported_id === req.user!.id) throw forbidden("You can't suspend your own account");
+    if (b.outcome === "suspended" && config.adminPhones.includes(r.reported_phone)) throw forbidden("Founding admin accounts (ADMIN_PHONES) can't be suspended here");
+    const closed = await db.tx(async (q) => {
+      const ids = await q.query(
+        `UPDATE chat_reports SET status='reviewed', outcome=$2, resolution=$3, handled_by=$4, handled_at=now()
+          WHERE reported_id=$1 AND status='open' RETURNING id, reporter_id`, [r.reported_id, b.outcome, b.note, req.user!.id]);
+      if (b.outcome === "suspended") {
+        await q.query(`UPDATE users SET status='suspended', suspended_at=now(), suspended_reason=$2 WHERE id=$1`, [r.reported_id, `Chat report: ${b.note}`]);
+        await q.query(`UPDATE refresh_tokens SET revoked=true WHERE user_id=$1`, [r.reported_id]);
+      }
+      await q.query(`INSERT INTO audit_log (actor_id, action, target, detail) VALUES ($1,$2,$3,$4)`,
+        [req.user!.id, `chat_report.${b.outcome}`, r.reported_id, JSON.stringify({ reports: ids.map((x: any) => x.id), note: b.note })]);
+      return ids as { id: string; reporter_id: string }[];
+    });
+    if (b.outcome === "warned") {
+      await notify(db, r.reported_id, {
+        kind: "safety", ref: `warning:${r.id}`, outside: "always", critical: true,
+        title: "A warning from Hourpay's Safety team",
+        body: "We reviewed a report about your messages. Keep chats respectful, never ask for payment outside Hourpay, and follow the community rules. Another report may suspend your account.",
+        link: "/support",
+      });
+    }
+    for (const reporter of new Set(closed.map((x) => x.reporter_id))) {
+      await notify(db, reporter, {
+        kind: "safety", ref: `report_reviewed:${r.id}:${reporter}`,
+        title: "We reviewed your report",
+        body: b.outcome === "no_action" ? "Thanks for telling us. We looked into it and found no rule was broken. You can keep them blocked." : "Thanks for telling us. We've taken action. You can keep them blocked.",
+        link: "/messages",
+      });
+    }
+    return { ok: true, closed: closed.length, outcome: b.outcome };
   });
 }

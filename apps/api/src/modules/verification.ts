@@ -6,6 +6,7 @@ import { ApiError, bad, conflict, normalizeNgPhone, notFound, randomToken } from
 import { requireUser } from "./auth.js";
 import { shortName } from "./locations.js";
 import { sendSms } from "./messaging.js";
+import { textUser } from "./outreach.js";
 import { trustOne } from "./trust.js";
 import { namesMatch } from "./wallet.js";
 
@@ -120,7 +121,7 @@ export function verificationRoutes(app: FastifyInstance, db: Db) {
         await q.query(`UPDATE users SET kyc_level=3, level3_at=now() WHERE id=$1`, [g.user_id]);
         upgraded = true;
       }
-      await sendSms(u.phone, upgraded
+      await textUser(q, u.phone, upgraded
         ? "Hourpay: your guarantors confirmed. You're now Verified+, and hirers will see it on your profile."
         : status === "confirmed" ? `Hourpay: ${g.name} confirmed they're your guarantor.` : `Hourpay: ${g.name} didn't confirm as your guarantor. You can ask someone else.`);
       return { status };

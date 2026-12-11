@@ -7,7 +7,7 @@ import type { Db } from "../db.js";
 import { config } from "../config.js";
 import { ApiError, bad, forbidden, notFound, randomToken, sha256 } from "../lib/util.js";
 import { requireUser } from "./auth.js";
-import { sendSms } from "./messaging.js";
+import { textUser } from "./outreach.js";
 import { lockedUntil, requirePin } from "./pin.js";
 
 /**
@@ -82,7 +82,7 @@ export function biometricRoutes(app: FastifyInstance, db: Db) {
       [c.id, req.user!.id, req.user!.deviceId, b64url(c.publicKey), c.counter, c.transports ?? [], b.label || "This phone"],
     );
     await db.query(`INSERT INTO audit_log (actor_id, action, target, detail) VALUES ($1,'biometric.add',$2,$3)`, [req.user!.id, c.id, JSON.stringify({ device: req.user!.deviceId })]);
-    await sendSms(req.user!.phone, "Fingerprint/face unlock for payments was turned on for your Hourpay account. If this wasn't you, contact Hourpay support on WhatsApp now.");
+    await textUser(db, req.user!.phone, "Fingerprint/face unlock for payments was turned on for your Hourpay account. If this wasn't you, contact Hourpay support on WhatsApp now.", { urgent: true });
     return { id: c.id };
   });
 

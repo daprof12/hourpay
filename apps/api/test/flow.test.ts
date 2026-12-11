@@ -188,7 +188,7 @@ describe("Hourpay MVP end-to-end", () => {
     const arrived = await call(worker, "POST", `/v1/shifts/${shiftId}/arrive`, { ...site });
     expect(arrived.body.status).toBe("arrived");
     handshakeId = arrived.body.handshake.id;
-    expect(outbox.some((m) => m.channel === "sms" && m.body.includes("has arrived"))).toBe(true);
+    expect(outbox.some((m) => m.channel === "whatsapp" && m.body.includes("has arrived"))).toBe(true);
   });
 
   it("hirer confirms at the door after their own face check; both get the code", async () => {

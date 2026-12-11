@@ -7,6 +7,7 @@ import { config } from "../config.js";
 import { ApiError, bad, randomDigits, sha256 } from "../lib/util.js";
 import { requireUser } from "./auth.js";
 import { sendSms } from "./messaging.js";
+import { textUser } from "./outreach.js";
 import { assure } from "./liveness/policy.js";
 
 /**
@@ -138,7 +139,7 @@ export function pinRoutes(app: FastifyInstance, db: Db) {
       [id, await hashPin(b.pin)],
     );
     await db.query(`INSERT INTO audit_log (actor_id, action, target, detail) VALUES ($1,$2,$3,'{}')`, [id, `pin.${how}`, id]);
-    if (how !== "set") await sendSms(req.user!.phone, `Your Hourpay transaction PIN was ${how === "reset" ? "reset" : "changed"}. If this wasn't you, contact Hourpay support on WhatsApp now.`);
+    if (how !== "set") await textUser(db, req.user!.phone, `Your Hourpay transaction PIN was ${how === "reset" ? "reset" : "changed"}. If this wasn't you, contact Hourpay support on WhatsApp now.`, { urgent: true });
     return { set: true };
   });
 

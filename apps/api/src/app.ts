@@ -9,6 +9,8 @@ import { profileRoutes } from "./modules/profile.js";
 import { livenessRoutes } from "./modules/liveness/routes.js";
 import type { LivenessProvider } from "./modules/liveness/providers.js";
 import { marketplaceRoutes } from "./modules/marketplace.js";
+import { gigRoutes } from "./modules/gigs.js";
+import { performanceRoutes } from "./modules/performance.js";
 import { workRoutes } from "./modules/work.js";
 import { cashRoutes } from "./modules/cash.js";
 import { avatarRoutes } from "./modules/avatars.js";
@@ -34,6 +36,7 @@ import { pinRoutes } from "./modules/pin.js";
 import { biometricRoutes } from "./modules/biometric.js";
 import { chatRoutes } from "./modules/chat.js";
 import { notifyRoutes } from "./modules/notify.js";
+import { callRoutes } from "./modules/calls.js";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -108,8 +111,11 @@ export async function buildApp(db: Db, opts: { logger?: boolean; livenessProvide
   avatarRoutes(app, db);
   livenessRoutes(app, db, opts.livenessProvider);
   marketplaceRoutes(app, db);
+  gigRoutes(app, db);
+  performanceRoutes(app, db);
   chatRoutes(app, db);
   notifyRoutes(app, db);
+  callRoutes(app, db);
   workRoutes(app, db);
   cashRoutes(app, db);
   walletRoutes(app, db);

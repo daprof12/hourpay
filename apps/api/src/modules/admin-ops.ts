@@ -6,7 +6,7 @@ import { bad, conflict, forbidden, notFound } from "../lib/util.js";
 import { requireAdmin } from "./auth.js";
 import { balance, jobEscrow, platform, post, userAvail, verifyBalances } from "./ledger.js";
 import { maybeCompleteEngagement, releaseShift, shiftAmounts } from "./work.js";
-import { sendSms } from "./messaging.js";
+import { textUser } from "./outreach.js";
 import { avatarUrl } from "./avatars.js";
 import { cashRecordFor, debtOf } from "./cash.js";
 
@@ -98,7 +98,7 @@ export function adminOpsRoutes(app: FastifyInstance, db: Db) {
       }
       await audit(q, req.user!.id, `user.${b.action}`, id, { reason: b.reason });
     });
-    await sendSms(u.phone, b.action === "suspend"
+    await textUser(db, u.phone, b.action === "suspend"
       ? `Your Hourpay account has been suspended. To appeal, message Hourpay support on WhatsApp: +${config.whatsapp.supportNumber}`
       : "Your Hourpay account is active again. Welcome back.");
     return { ok: true, status: b.action === "suspend" ? "suspended" : "active" };
@@ -116,7 +116,7 @@ export function adminOpsRoutes(app: FastifyInstance, db: Db) {
       await q.query(`UPDATE users SET avatar_at=NULL WHERE id=$1`, [id]);
       await audit(q, req.user!.id, "user.avatar_remove", id, { reason: b.reason });
     });
-    await sendSms(u.phone, "Hourpay removed your profile photo because it didn't meet our rules. You can add a clear photo of yourself in Me.");
+    await textUser(db, u.phone, "Hourpay removed your profile photo because it didn't meet our rules. You can add a clear photo of yourself in Me.");
     return { ok: true };
   });
 
@@ -177,7 +177,7 @@ export function adminOpsRoutes(app: FastifyInstance, db: Db) {
       await audit(q, req.user!.id, "job.remove", id, { reason, refundedKobo: left });
       return { phone: j.phone as string, title: j.title as string, refundedKobo: left };
     });
-    await sendSms(r.phone, `Hourpay removed your job "${r.title}" because it broke our rules.${r.refundedKobo > 0 ? ` ₦${(r.refundedKobo / 100).toLocaleString("en-NG")} is back in your wallet.` : ""} Questions? WhatsApp +${config.whatsapp.supportNumber}`);
+    await textUser(db, r.phone, `Hourpay removed your job "${r.title}" because it broke our rules.${r.refundedKobo > 0 ? ` ₦${(r.refundedKobo / 100).toLocaleString("en-NG")} is back in your wallet.` : ""} Questions? WhatsApp +${config.whatsapp.supportNumber}`);
     return { ok: true, refundedKobo: r.refundedKobo };
   });
 
@@ -260,7 +260,7 @@ export function adminOpsRoutes(app: FastifyInstance, db: Db) {
       : b.outcome === "cash_unpaid" ? "we found the worker wasn't paid. This counts against the hirer, who can no longer use cash or transfer after repeated reports"
       : b.outcome === "refund" ? "the shift won't be paid and the money returns to the hirer" : `${naira(out.amounts.workerNet)} has been paid to the worker for ${(out.minutes / 60).toFixed(2)} h`;
     const msg = `Hourpay decision on "${out.s.title}" day ${out.s.day_index + 1}: ${what}. Reply to support on WhatsApp +${config.whatsapp.supportNumber} with any questions.`;
-    await Promise.all([sendSms(out.s.worker_phone, msg), sendSms(out.s.hirer_phone, msg)]);
+    await Promise.all([textUser(db, out.s.worker_phone, msg), textUser(db, out.s.hirer_phone, msg)]);
     return { ok: true, outcome: b.outcome, minutes: out.minutes, amounts: out.amounts };
   });
 
@@ -338,7 +338,7 @@ export function adminOpsRoutes(app: FastifyInstance, db: Db) {
       await audit(q, req.user!.id, `payout.${b.action}`, id, { reason: b.reason, amountKobo: amt });
       return w;
     });
-    if (b.action === "fail") await sendSms(w.phone, `Your Hourpay withdrawal of ₦${(n(w.amount_kobo) / 100).toLocaleString("en-NG")} didn't go through. The money is back in your Hourpay wallet.`);
+    if (b.action === "fail") await textUser(db, w.phone, `Your Hourpay withdrawal of ₦${(n(w.amount_kobo) / 100).toLocaleString("en-NG")} didn't go through. The money is back in your Hourpay wallet.`);
     return { ok: true };
   });
 

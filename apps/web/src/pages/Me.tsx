@@ -11,15 +11,16 @@ import { LevelStamp } from "../Trust";
 import { fmtPhone } from "./Login";
 import { api, ApiError, naira, when } from "../api";
 import { PinSettings } from "../Pin";
+import { AlertSettings } from "./Alerts";
 import { useApp, usePosition } from "../App";
 
 /** Me is split into tabs so nothing is a long scroll. Old deep links (/me#verification) still land on the right tab. */
 const TABS = [
   { id: "profile", label: "Profile" }, { id: "skills", label: "Skills" }, { id: "trust", label: "Trust & pay" },
-  { id: "safety", label: "Safety" }, { id: "settings", label: "Settings" },
+  { id: "safety", label: "Safety" }, { id: "notifications", label: "Notifications" }, { id: "settings", label: "Settings" },
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
-const HASH_TAB: Record<string, Tab> = { "#verification": "trust", "#payments": "trust", "#safety-contacts": "safety", "#certificates": "skills", "#skills": "skills", "#security": "settings" };
+const HASH_TAB: Record<string, Tab> = { "#verification": "trust", "#payments": "trust", "#safety-contacts": "safety", "#certificates": "skills", "#skills": "skills", "#security": "settings", "#notifications": "notifications" };
 
 interface Category { slug: string; name: string; group: string; highSafety: boolean; rateFloorKobo: number }
 
@@ -87,6 +88,11 @@ export function Me() {
         {TABS.map((t) => <button key={t.id} role="tab" aria-selected={tab === t.id} onClick={() => go(t.id)}>{t.label}</button>)}
       </div>
 
+      <div className="row wrap">
+        <Link className="btn ghost" to="/me/performance">Your performance</Link>
+        <Link className="btn ghost" to="/gigs/mine">My gigs</Link>
+      </div>
+
       {tab === "profile" && <ProfileEditor />}
 
       {tab === "skills" && <>
@@ -94,7 +100,7 @@ export function Me() {
       <div className="card stack">
         <h2>Skills & rates</h2>
         <p className="muted small">You set your own price. Jobs in these trades come first in your feed, then other jobs around you, filtered by the location you pick on the Jobs screen (near you, or the states and cities you choose).</p>
-        <Link className="banner info plain row-between" to="/me/alerts"><span><b>Job alerts & auto-apply</b><br /><span className="small">Get new jobs in these skills by push, chat or SMS, or let Hourpay apply for you.</span></span><span aria-hidden="true">›</span></Link>
+        <Link className="banner info plain row-between" to="/me?tab=notifications"><span><b>Job alerts & auto-apply</b><br /><span className="small">Get new jobs in these skills by push, chat or WhatsApp, or let Hourpay apply for you.</span></span><span aria-hidden="true">›</span></Link>
         <ul className="skills">
           {me.skills.map((s) => (
             <li key={s.category}>
@@ -123,8 +129,6 @@ export function Me() {
       {tab === "safety" && <>
       <SafetyContactsCard />
 
-      <Link className="card plain row-between" to="/me/alerts"><span><b>Notifications</b><br /><span className="muted small">Push, chat and SMS, quiet hours, auto-apply</span></span><span aria-hidden="true">›</span></Link>
-
       <div className="card stack">
         <h2>Safety & security</h2>
         <label className="field"><span>Large Transaction Shield (₦)</span>
@@ -145,6 +149,8 @@ export function Me() {
       </div>
 
       </>}
+
+      {tab === "notifications" && <AlertSettings inline />}
 
       {tab === "settings" && <>
       <PinSettings toast={toast} />

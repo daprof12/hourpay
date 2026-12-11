@@ -8,6 +8,8 @@ import { Login } from "./pages/Login";
 import { Onboarding } from "./pages/Onboarding";
 import { Feed, JobDetail } from "./pages/Worker";
 import { MyJobs, NearbyWorkers, PostJob } from "./pages/Hire";
+import { GigDetail, GigsBrowse, MyGigs } from "./pages/Gigs";
+import { ImpactPage, Performance } from "./pages/Performance";
 import { Work, HandshakePage } from "./pages/Work";
 import { ShiftPage } from "./pages/Shift";
 import { TrackPage } from "./Safety";
@@ -19,6 +21,7 @@ import { Me, Support } from "./pages/Me";
 import { AdminSupport } from "./pages/AdminSupport";
 import { AdminShell } from "./AdminShell";
 import { AdminSocial } from "./pages/AdminSocial";
+import { AdminChatReports } from "./pages/AdminChatReports";
 import { Landing } from "./pages/Landing";
 import { AdminAudit, AdminCustomRequests, AdminDisputes, AdminJobs, AdminPayouts, AdminSafety, AdminSettings, AdminUserDetail, AdminUsers, AdminCentres } from "./pages/AdminOps";
 import { AssessmentPage, Grow, TestPage } from "./pages/Grow";
@@ -28,7 +31,7 @@ import { CertificatePage } from "./pages/Certificate";
 import { AdminOverview, AdminQuestions, AdminSkills, AdminTraining, AdminVetting } from "./pages/Admin";
 import { Logo } from "./Logo";
 import { Messages, ThreadPage } from "./pages/Messages";
-import { AlertSettings, Notifications } from "./pages/Alerts";
+import { Notifications } from "./pages/Alerts";
 import { hasPushSubscription, registerServiceWorker, showSystemNotification } from "./push";
 
 export interface MeData {
@@ -102,6 +105,7 @@ function Shell({ children }: { children: ReactNode }) {
   const hireNav = [
     { to: "/hire", label: "My jobs", icon: "M3 7h18v13H3zM8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" },
     { to: "/hire/workers", label: "Nearby", icon: "M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21zM12 7.5a2 2 0 1 0 0 4 2 2 0 0 0 0-4z" },
+    { to: "/gigs", label: "Gigs", icon: "M4 7h16v12H4zM9 7V4h6v3M4 12h16" },
     { to: "/work", label: "Visits", icon: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2" },
     { to: "/wallet", label: "Wallet", icon: "M3 6h18v13H3zM16 12h2" },
   ];
@@ -252,11 +256,16 @@ function Root() {
         <Route path="/hire" element={<Gate><MyJobs /></Gate>} />
         <Route path="/hire/new" element={<Gate><PostJob /></Gate>} />
         <Route path="/hire/workers" element={<Gate><NearbyWorkers /></Gate>} />
+        <Route path="/gigs" element={<Gate><GigsBrowse /></Gate>} />
+        <Route path="/gigs/mine" element={<Gate><MyGigs /></Gate>} />
+        <Route path="/gigs/:id" element={<Gate><GigDetail /></Gate>} />
+        <Route path="/me/performance" element={<Gate><Performance /></Gate>} />
+        <Route path="/impact" element={<ImpactPage />} />
         <Route path="/work" element={<Gate><Work /></Gate>} />
         <Route path="/messages" element={<Gate><Messages /></Gate>} />
         <Route path="/messages/:id" element={<Gate><ThreadPage /></Gate>} />
         <Route path="/notifications" element={<Gate><Notifications /></Gate>} />
-        <Route path="/me/alerts" element={<Gate><AlertSettings /></Gate>} />
+        <Route path="/me/alerts" element={<Navigate to="/me?tab=notifications" replace />} />
         <Route path="/handshake/:id" element={<Gate><HandshakePage /></Gate>} />
         <Route path="/shift/:id" element={<Gate><ShiftPage /></Gate>} />
         <Route path="/wallet" element={<Gate><Wallet /></Gate>} />
@@ -277,6 +286,7 @@ function Root() {
         <Route path="/admin/custom-requests" element={<AdminShell><AdminCustomRequests /></AdminShell>} />
         <Route path="/admin/disputes" element={<AdminShell><AdminDisputes /></AdminShell>} />
         <Route path="/admin/safety" element={<AdminShell><AdminSafety /></AdminShell>} />
+        <Route path="/admin/chat-reports" element={<AdminShell><AdminChatReports /></AdminShell>} />
         <Route path="/admin/support" element={<AdminShell><AdminSupport /></AdminShell>} />
         <Route path="/admin/vetting" element={<AdminShell><AdminVetting /></AdminShell>} />
         <Route path="/admin/centres" element={<AdminShell><AdminCentres /></AdminShell>} />

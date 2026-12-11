@@ -21,6 +21,7 @@ interface Thread {
   job: { id: string; title: string; status: string } | null;
   other: ConversationRow["other"];
   booked: boolean;
+  engagementId: string | null;
   role: "hirer" | "worker";
   blocked: { byMe: boolean; byThem: boolean };
   otherReadAt: string | null;
@@ -37,6 +38,25 @@ export function ago(iso: string) {
   return d.toLocaleDateString("en-NG", { day: "numeric", month: "short" });
 }
 const ping = () => window.dispatchEvent(new Event("hp:inbox"));
+
+/** Masked call for a booked job: Hourpay rings your phone and connects the other person; neither sees the other's number. */
+export function CallButton({ engagementId, name, className = "btn secondary sm" }: { engagementId: string; name: string; className?: string }) {
+  const { toast } = useApp();
+  const [busy, setBusy] = useState(false);
+  return (
+    <button type="button" className={className} disabled={busy} onClick={async (e) => {
+      e.preventDefault(); e.stopPropagation();
+      if (!window.confirm(`Call ${name}? Hourpay rings your phone first, then connects you. Your numbers stay private.`)) return;
+      setBusy(true);
+      try { const r = await api<{ message: string }>("POST", `/v1/engagements/${engagementId}/call`); toast(r.message); }
+      catch (err) { toast((err as ApiError).problem?.title ?? "Couldn't start the call"); }
+      finally { setBusy(false); }
+    }}>
+      <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" /></svg>
+      <span>{busy ? "Calling…" : "Call"}</span>
+    </button>
+  );
+}
 
 /** "Message" button on an offer, a job or a booking: opens (or finds) the chat for that job. */
 export function MessageButton({ jobId, workerId, label = "Message", className = "btn secondary sm" }: { jobId: string; workerId?: string; label?: string; className?: string }) {
@@ -211,10 +231,11 @@ export function ThreadPage() {
         <div className="grow">
           <b>{alerts ? "Hourpay job alerts" : t.other.name}</b>
           <div className="small muted">
-            {alerts ? <Link to="/me/alerts">Alert settings</Link>
+            {alerts ? <Link to="/me?tab=notifications">Alert settings</Link>
               : <>{t.role === "worker" ? "Hirer" : "Worker"} · <Link to={t.role === "worker" ? `/jobs/${t.job!.id}` : "/hire"}>{t.job!.title}</Link>{t.booked && <> · <span className="ok-text">Booked</span></>}</>}
           </div>
         </div>
+        {!alerts && t.engagementId && !t.blocked.byMe && !t.blocked.byThem && <CallButton engagementId={t.engagementId} name={t.other.name} className="btn ghost sm" />}
         {!alerts && (
           <div className="menu-wrap">
             <button className="btn ghost sm" aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(!menu)} aria-label="Chat options">•••</button>
@@ -229,7 +250,7 @@ export function ThreadPage() {
         )}
       </div>
 
-      {!alerts && !t.booked && <p className="banner info small">Phone numbers and emails stay hidden until {t.role === "worker" ? "you're" : "the worker is"} booked. Never pay or get paid outside Hourpay: escrow protects you both.</p>}
+      {!alerts && !t.booked && <p className="banner info small">Phone numbers and emails stay hidden until {t.role === "worker" ? "you're" : "the worker is"} booked; after that you can call through Hourpay without sharing your number. Never pay or get paid outside Hourpay: escrow protects you both.</p>}
       {t.blocked.byMe && <p className="banner warn small">You blocked {t.other.name}. <button className="linklike" onClick={() => setBlocked(false)}>Unblock</button></p>}
       {t.blocked.byThem && <p className="banner warn small">You can't message {t.other.name} any more.</p>}
 

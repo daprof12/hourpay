@@ -27,6 +27,14 @@ export interface Job {
   city: string;
   address: string | null;
   distanceM?: number;
+  /** "remote": done online, so there is no address or distance. */
+  workMode?: "onsite" | "remote";
+  /** Bought from this worker's gig listing. */
+  gigId?: string | null;
+  /** Feed only: why this job is shown where it is. */
+  rank?: { score: number; reasons: string[] };
+  /** Feed only: the hirer's job-creator level from paid work in the last 90 days. */
+  hirerCreator?: "gold" | "silver" | "bronze" | null;
   /** "fixed": rateKobo is one price for the whole job (per worker), paid in equal daily parts. */
   payType?: PayType;
   rateKobo: number;
@@ -75,12 +83,13 @@ export function JobTicket({ job, footer }: { job: Job; footer?: React.ReactNode 
               {job.vettedOnly && <><i className="dot" /> Vetted workers only</>}
               {isDirect(job.payment) && job.hirer?.cashRecord && <><i className="dot" /> {job.hirer.cashRecord.of ? `Paid workers on time ${job.hirer.cashRecord.paid} of ${job.hirer.cashRecord.of}` : "First cash job"}</>}
             </div>
-            <div className="small">{job.categoryName}{job.custom && <> <span className="chip">Custom request</span></>}</div>
+            <div className="small">{job.categoryName}{job.custom && <> <span className="chip">Custom request</span></>}{job.workMode === "remote" && <> <span className="chip remote">Remote</span></>}{job.hirerCreator && <> <span className={`chip creator ${job.hirerCreator}`}>{CREATOR_LABEL[job.hirerCreator]}</span></>}</div>
+            {!!job.rank?.reasons.length && <div className="why small" title="Why you see this job here">{job.rank.reasons.join(" · ")}</div>}
           </div>
         </div>
         <div className="facts">
           <div className="rate mono">{naira(job.rateKobo)}<small>{job.payType === "fixed" ? " fixed" : "/h"}</small></div>
-          <div className="muted">{job.payType === "fixed" ? "about " : ""}{job.hoursPerDay} h/day × {job.days} day{job.days > 1 ? "s" : ""}<br />{job.distanceM !== undefined && <><span className="mono">{km(job.distanceM)}</span> · </>}{job.area}, {job.city}</div>
+          <div className="muted">{job.payType === "fixed" ? "about " : ""}{job.hoursPerDay} h/day × {job.days} day{job.days > 1 ? "s" : ""}<br />{job.workMode === "remote" ? "Remote · work online" : <>{job.distanceM !== undefined && <><span className="mono">{km(job.distanceM)}</span> · </>}{job.area}, {job.city}</>}</div>
         </div>
       </div>
       <div className="perf" aria-hidden="true" />
@@ -92,13 +101,16 @@ export function JobTicket({ job, footer }: { job: Job; footer?: React.ReactNode 
   );
 }
 
-type Chip = "near" | "today" | "vplus" | "trusted" | "mine" | "escrow" | "cash";
-const CHIP_LABEL: Record<Chip, string> = { near: "Within 10 km", today: "Starts today", vplus: "Verified+ hirers", trusted: "Trust 70+", mine: "My offers", escrow: "Escrow-protected", cash: "Cash or transfer" };
+export const CREATOR_LABEL = { gold: "Gold job creator", silver: "Silver job creator", bronze: "Bronze job creator" } as const;
+type Chip = "remote" | "onsite" | "near" | "today" | "vplus" | "trusted" | "mine" | "escrow" | "cash";
+const CHIP_LABEL: Record<Chip, string> = { remote: "Remote", onsite: "On-site", near: "Within 10 km", today: "Starts today", vplus: "Verified+ hirers", trusted: "Trust 70+", mine: "My offers", escrow: "Escrow-protected", cash: "Cash or transfer" };
 const startsToday = (iso: string) => new Date(iso).toDateString() === new Date().toDateString() || new Date(iso).getTime() < Date.now();
 
 export function Feed() {
   const { me } = useApp();
-  const { data: all, problem, bar, needed, prefs } = useLocationSearch<Job[]>("/v1/feed");
+  // Remote jobs need no location: a worker who hasn't shared one can still see them.
+  const [remoteOnly, setRemoteOnly] = useState(false);
+  const { data: all, problem, bar, needed, prefs } = useLocationSearch<Job[]>("/v1/feed", remoteOnly ? "work=remote" : "");
   const err = problem && !needed ? problem.title : "";
   const [on, setOn] = useState<Set<Chip>>(new Set());
   const [skill, setSkill] = useState<string | null>(null);
@@ -109,6 +121,8 @@ export function Feed() {
     .map(([name, n]) => ({ slug: name, name, group: "Jobs in this list", hint: `${n} job${n === 1 ? "" : "s"}` }));
   const jobs = all?.filter((j) =>
     (!skill || j.categoryName === skill) &&
+    (!on.has("remote") || j.workMode === "remote") &&
+    (!on.has("onsite") || j.workMode !== "remote") &&
     (!on.has("near") || (j.distanceM !== undefined && j.distanceM <= 10_000)) &&
     (!on.has("today") || startsToday(j.startsAt)) &&
     (!on.has("vplus") || (j.hirer?.kycLevel ?? 0) >= 3) &&
@@ -116,7 +130,7 @@ export function Feed() {
     (!on.has("mine") || !!j.myOffer) &&
     (!on.has("escrow") || !isDirect(j.payment)) &&
     (!on.has("cash") || isDirect(j.payment)));
-  const chips: Chip[] = [...(prefs?.mode === "areas" ? [] : (["near"] as Chip[])), "today", "escrow", "cash", "vplus", "trusted", "mine"];
+  const chips: Chip[] = ["remote", "onsite", ...(prefs?.mode === "areas" ? [] : (["near"] as Chip[])), "today", "escrow", "cash", "vplus", "trusted", "mine"];
 
   return (
     <section>
@@ -128,6 +142,8 @@ export function Feed() {
         <p className="banner info">Add your skills and hourly rate in <Link to="/me">Me</Link> to get matched to jobs in your trade.</p>
       )}
       {needed}
+      {needed && <p className="small center"><button className="linklike" onClick={() => setRemoteOnly(true)}>Or see remote jobs: online work needs no location →</button></p>}
+      {remoteOnly && <p className="banner info small row-between"><span>Showing <b>remote jobs only</b>, from anywhere in Nigeria.</span><button className="linklike" onClick={() => setRemoteOnly(false)}>Show all jobs</button></p>}
       {err && <p className="err">{err}</p>}
       {!!all?.length && <SkillPicker options={skillOptions} value={skill ?? ""} onChange={(s) => setSkill(s || null)} allLabel="All skills" placeholder="Search jobs by skill, e.g. plumber, tailor" />}
       {!!all?.length && (
@@ -157,7 +173,7 @@ export function Feed() {
           <>
             <div className="feed-group">
               <h2>In your skills <span className="muted">· {mine.length}</span></h2>
-              <Link className="small" to="/me/alerts">Alerts & auto-apply</Link>
+              <span className="row small"><Link to="/gigs/mine">My gigs</Link><Link to="/me?tab=notifications">Alerts & auto-apply</Link></span>
             </div>
             {mine.length ? list(mine) : <p className="muted small">No {me!.skills.map((s) => s.name.toLowerCase()).join(" or ")} jobs here right now. We'll alert you when one is posted.</p>}
             {other.length > 0 && <>

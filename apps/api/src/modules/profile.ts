@@ -12,7 +12,7 @@ import { avatarUrl } from "./avatars.js";
 
 export function profileRoutes(app: FastifyInstance, db: Db) {
   app.get("/v1/categories", async () =>
-    (await db.query(`SELECT slug, name, group_name AS "group", high_safety AS "highSafety", rate_floor_kobo AS "rateFloorKobo" FROM categories WHERE active ORDER BY group_name, name`)),
+    (await db.query(`SELECT slug, name, group_name AS "group", high_safety AS "highSafety", rate_floor_kobo AS "rateFloorKobo", remote_ok AS "remoteOk" FROM categories WHERE active ORDER BY group_name, name`)),
   );
 
   app.get("/v1/me", { preHandler: requireUser }, async (req) => {

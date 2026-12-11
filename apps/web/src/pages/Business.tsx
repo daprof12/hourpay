@@ -285,14 +285,14 @@ function Programs({ b, reload }: { b: Biz; reload: () => void }) {
   const cats = useCats();
   const { toast } = useApp();
   const [adding, setAdding] = useState(false);
-  const [f, setF] = useState({ category: "", title: "", description: "", mode: "in_person", durationWeeks: 4, price: "", seats: "" });
+  const [f, setF] = useState({ category: "", title: "", description: "", mode: "in_person", durationWeeks: 4, price: "", seats: "", placementHours: "" });
   const [err, setErr] = useState("");
   async function add() {
     setErr("");
     try {
       await api("POST", `/v1/businesses/${b.id}/programs`, {
         category: f.category, title: f.title, description: f.description, mode: f.mode, durationWeeks: f.durationWeeks,
-        priceKobo: Number(f.price || 0) * 100, seats: f.seats ? Number(f.seats) : null,
+        priceKobo: Number(f.price || 0) * 100, seats: f.seats ? Number(f.seats) : null, placementHours: Number(f.placementHours || 0),
       });
       toast("Course listed");
       setAdding(false);
@@ -320,7 +320,9 @@ function Programs({ b, reload }: { b: Biz; reload: () => void }) {
             <label className="field"><span>Weeks</span><input className="input mono" type="number" min={1} max={104} value={f.durationWeeks} onChange={(e) => setF({ ...f, durationWeeks: Number(e.target.value) })} /></label>
             <label className="field"><span>Price (₦)</span><input className="input mono" inputMode="numeric" value={f.price} onChange={(e) => setF({ ...f, price: e.target.value.replace(/\D/g, "") })} placeholder="0 for free" /></label>
             <label className="field"><span>Seats (optional)</span><input className="input mono" inputMode="numeric" value={f.seats} onChange={(e) => setF({ ...f, seats: e.target.value.replace(/\D/g, "") })} /></label>
+            <label className="field"><span>Paid hours you pledge each graduate (optional)</span><input className="input mono" inputMode="numeric" value={f.placementHours} onChange={(e) => setF({ ...f, placementHours: e.target.value.replace(/\D/g, "").slice(0, 3) })} placeholder="e.g. 40" /></label>
           </div>
+          <p className="small muted">Partner pledge: post paid Hourpay jobs for your graduates. Your jobs reach people who finished your course first, their offers show "Trained in your programme", and courses with a pledge are listed first.</p>
           {price > 0 && <p className="small muted">You receive <b className="mono">{naira(Math.round(price * 0.85))}</b> per learner on completion (Hourpay keeps 15%).</p>}
           {err && <p className="err">{err}</p>}
           <div className="row"><button className="btn ghost" onClick={() => setAdding(false)}>Cancel</button><button className="btn primary grow" disabled={!f.category || f.title.length < 5 || f.description.length < 20} onClick={add}>List course</button></div>

@@ -25,6 +25,7 @@
 | 17 | [Skills flows: test record](17-skills-flows-test-record.md) | Seeded walkthrough of Get vetted (online and practical) and Learn a skill: accounts, each step with screenshots, findings and fixes |
 | 18 | [Payments](18-payments.md) | Wallet-first payments (no face check to pay), adding money and withdrawing through Paystack or Flutterwave (sandbox for testing), webhooks, reconciliation and setup |
 | 19 | [Go-to-market](19-go-to-market.md) | The #EverySkillPays movement: objectives, sourced Nigeria data, problem/solution, positioning, audiences and pitches, case studies, platform playbook, 30-day countdown, build journey, ads, safety, and the autopilot social engine |
+| 20 | [Online work, gigs and matching](20-online-gigs-and-matching.md) | How Fiverr, Upwork and PeoplePerHour work and what we took; remote jobs and work logs; gig listings; the ranking before and after (feed, offers, alerts); job-creator levels; partner training; what each user sees; the impact report |
 
 ## Design system assets
 - [`design-system/tokens.css`](../design-system/tokens.css): CSS variables, light + dark

@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { Db, Q } from "../db.js";
 import { bad, conflict, forbidden, notFound } from "../lib/util.js";
 import { requireUser } from "./auth.js";
-import { sendSms } from "./messaging.js";
+import { textUser } from "./outreach.js";
 
 /**
  * Reschedule a day instead of cancelling it. Either side proposes a new start time with a reason; the other side
@@ -50,7 +50,7 @@ export async function expireReschedules(db: Db) {
     `UPDATE shift_reschedules r SET status='expired', decided_at=now() WHERE status='pending' AND expires_at < now() RETURNING r.*`);
   for (const r of gone) {
     const s = await db.one(`${SHIFT} WHERE s.id=$1`, [r.shift_id]);
-    if (s) await sendSms(r.proposed_by === "worker" ? s.worker_phone : s.hirer_phone,
+    if (s) await textUser(db, r.proposed_by === "worker" ? s.worker_phone : s.hirer_phone,
       `Hourpay: your request to move day ${s.day_index + 1} of "${s.title}" wasn't answered in time. It stays on ${lagos(s.scheduled_start)}.`);
   }
   return gone.length;
@@ -90,7 +90,7 @@ export function rescheduleRoutes(app: FastifyInstance, db: Db) {
       `INSERT INTO shift_reschedules (shift_id, proposed_by, proposer_id, old_start, new_start, reason, expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
       [s.id, by, u.id, s.scheduled_start, start.toISOString(), b.reason, expires.toISOString()],
     );
-    await sendSms(by === "worker" ? s.hirer_phone : s.worker_phone,
+    await textUser(db, by === "worker" ? s.hirer_phone : s.worker_phone,
       `Hourpay: the ${by} asks to move day ${s.day_index + 1} of "${s.title}" from ${lagos(s.scheduled_start)} to ${lagos(start)}. Reason: ${b.reason}. Open Hourpay to accept or decline by ${lagos(expires)}.`);
     return { id: r.id, status: "pending", expiresAt: r.expires_at };
   });
@@ -115,7 +115,7 @@ export function rescheduleRoutes(app: FastifyInstance, db: Db) {
       } else {
         await q.query(`UPDATE shift_reschedules SET status='declined', decline_note=$2, decided_at=now() WHERE id=$1`, [r.id, b.note || null]);
       }
-      await sendSms(r.proposed_by === "worker" ? s.worker_phone : s.hirer_phone, b.action === "accept"
+      await textUser(q, r.proposed_by === "worker" ? s.worker_phone : s.hirer_phone, b.action === "accept"
         ? `Hourpay: day ${s.day_index + 1} of "${s.title}" is moved to ${lagos(r.new_start)}. Both of you agreed.`
         : `Hourpay: the ${role} kept day ${s.day_index + 1} of "${s.title}" on ${lagos(s.scheduled_start)}.${b.note ? ` They said: ${b.note}` : ""} You can still cancel the day if that time doesn't work.`);
       return b.action === "accept" ? { status: "accepted", scheduledStart: r.new_start } : { status: "declined", scheduledStart: s.scheduled_start };

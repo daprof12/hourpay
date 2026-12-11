@@ -40,7 +40,7 @@ afterAll(async () => {
 });
 
 const prefs = (over: Partial<Prefs> = {}) => ({
-  push: true, chat: true, sms: false, quietStart: 22, quietEnd: 6,
+  push: true, chat: true, sms: false, whatsapp: false, quietStart: 22, quietEnd: 6,
   autoApply: false, autoMinRateKobo: null, autoMaxKm: 10, autoEscrowOnly: true, autoDailyCap: 5, ...over,
 });
 

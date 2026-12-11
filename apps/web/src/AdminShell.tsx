@@ -17,6 +17,7 @@ const I = {
   custom: "M12 5v14M5 12h14M4 4h4M4 4v4M20 20h-4M20 20v-4",
   disputes: "M12 3v18M5 7h14M5 7l-3 7a4 4 0 0 0 6 0zM19 7l-3 7a4 4 0 0 0 6 0z",
   safety: "M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7zM12 8v5M12 16h.01",
+  chat: "M4 5h16v11H9l-5 4zM12 8v3M12 13.5h.01",
   support: "M21 12a8 8 0 0 1-11.8 7L3 21l2-6A8 8 0 1 1 21 12z",
   vetting: "M12 15a6 6 0 1 0 0-12 6 6 0 0 0 0 12zM8.5 14L7 22l5-3 5 3-1.5-8",
   skills: "M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z",
@@ -42,6 +43,7 @@ export const ADMIN_NAV: { title: string; items: Item[] }[] = [
   ] },
   { title: "Trust & safety", items: [
     { to: "/admin/safety", label: "Safety alerts", icon: I.safety, badge: (c) => c.safety_open, urgent: (c) => c.safety_urgent > 0 },
+    { to: "/admin/chat-reports", label: "Chat reports", icon: I.chat, badge: (c) => c.chat_reports_open, urgent: (c) => c.chat_reports_open > 0 },
     { to: "/admin/support", label: "Support inbox", icon: I.support, badge: (c) => c.tickets_open, urgent: (c) => c.tickets_urgent > 0 },
     { to: "/admin/vetting", label: "Vetting", icon: I.vetting, badge: (c) => c.assessments_open },
     { to: "/admin/centres", label: "Centres & audits", icon: I.vetting, badge: (c) => c.centre_audits, urgent: (c) => c.centre_audits > 0 },

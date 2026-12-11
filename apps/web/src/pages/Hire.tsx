@@ -15,8 +15,8 @@ import { Avatar } from "../Avatar";
 
 interface HireCard { id: string; name: string; avatarUrl: string | null; kycLevel: number; acceptsCash: boolean;
   skills: { category: string; categoryName: string; rateKobo: number; vetted: boolean; highSafety: boolean; needsVerifiedPlus: boolean }[] }
-interface Category { slug: string; name: string; group: string; highSafety: boolean; rateFloorKobo: number }
-interface Offer { id: string; workerId: string; workerName: string; avatarUrl?: string | null; kycLevel: number; vettedUntil: string | null; shiftsDone: number; jobsDone: number; rating: number | null; reviews: number; handle: string | null; rateKobo: number; deltaKobo: number; round: number; lastActor: string; status: string; expiresAt: string; countersLeft: number; yourTurn: boolean; trust: TrustChipData | null }
+interface Category { slug: string; name: string; group: string; highSafety: boolean; rateFloorKobo: number; remoteOk?: boolean }
+interface Offer { id: string; workerId: string; workerName: string; avatarUrl?: string | null; kycLevel: number; vettedUntil: string | null; shiftsDone: number; jobsDone: number; rating: number | null; reviews: number; handle: string | null; rateKobo: number; deltaKobo: number; round: number; lastActor: string; status: string; expiresAt: string; countersLeft: number; yourTurn: boolean; trust: TrustChipData | null; fit?: { score: number; reasons: string[] }; trainedByYou?: boolean }
 
 export function PostJob() {
   const { toast } = useApp();
@@ -33,6 +33,7 @@ export function PostJob() {
     state: "", city: "", rateKobo: Number(params.get("rate")) || 3000_00, hoursPerDay: 6, days: 1, headcount: 1, paymentRule: "auto", startsAt: tomorrow9(), vettedOnly: false,
     payType: "hourly" as PayType,
     paymentMethod: "wallet" as "wallet" | "cash" | "transfer",
+    workMode: (params.get("work") === "remote" ? "remote" : "onsite") as "onsite" | "remote",
   });
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
@@ -60,6 +61,9 @@ export function PostJob() {
   const set = (k: keyof typeof f, v: unknown) => setF((x) => ({ ...x, [k]: v }));
   const cat = cats.find((c) => c.slug === f.category);
   const isCustom = f.category === "custom";
+  const remote = f.workMode === "remote";
+  // Remote: only skills that can be done online (never home, family, driving or security work).
+  const canRemote = isCustom || !!cat?.remoteOk;
   const hourFloor = cat?.rateFloorKobo ?? 400_00;
   const fixed = f.payType === "fixed";
   const hours = f.hoursPerDay * f.days;
@@ -110,11 +114,11 @@ export function PostJob() {
     setErr("");
     setBusy(true);
     try {
-      const pin = pos.real ? { lat: pos.lat, lng: pos.lng } : {}; // no GPS: server uses the chosen city's centre
+      const pin = pos.real ? { lat: pos.lat, lng: pos.lng } : {}; // no GPS: server uses the chosen city's centre (remote: reports only)
       const job = await api<Job>("POST", "/v1/jobs", { ...f, ...pin, inviteWorkerId: hw?.id, customSkill: isCustom ? f.customSkill : undefined, vettedOnly: f.vettedOnly && !isCustom, state: f.state || undefined, city: f.city || undefined, startsAt: new Date(f.startsAt).toISOString() });
       try {
         await api("POST", `/v1/jobs/${job.id}/fund`);
-        toast(hw ? `Sent to ${endSentence(hw.name)} They have 24 hours to accept, counter or decline` : f.paymentMethod === "wallet" ? "Job funded and live. Workers nearby are being notified" : "Job live. Workers who take cash and transfer jobs are being notified");
+        toast(hw ? `Sent to ${endSentence(hw.name)} They have 24 hours to accept, counter or decline` : remote ? "Job funded and live. Workers with this skill across Nigeria are being notified" : f.paymentMethod === "wallet" ? "Job funded and live. Workers nearby are being notified" : "Job live. Workers who take cash and transfer jobs are being notified");
       } catch (e) {
         const p = (e as ApiError).problem as any;
         if (p?.code === "insufficient_funds" && p.shortByKobo) { setAwaitingFee({ jobId: job.id, feeKobo: p.shortByKobo, fee: !!p.payIn }); return; }
@@ -141,6 +145,12 @@ export function PostJob() {
       )}
       {step === 1 && (
         <div className="card stack">
+          <div className="seg block" role="group" aria-label="Where the work happens">
+            <button aria-pressed={!remote} onClick={() => set("workMode", "onsite")}>On-site · at a place</button>
+            <button aria-pressed={remote} onClick={() => setF((x) => ({ ...x, workMode: "remote", paymentMethod: "wallet" }))}>Remote · online</button>
+          </div>
+          {remote && <p className="muted small">Remote jobs reach workers with this skill anywhere in Nigeria. There's no address or door check: the worker clocks in online and sends a work log you approve before they're paid. Paid through the Hourpay wallet only.</p>}
+          {remote && !canRemote && cat && <p className="banner warn">{cat.name} is on-site work. Pick a skill that can be done online (design, writing, tech, admin, tutoring…), or switch to On-site.</p>}
           {hw ? (
             <label className="field"><span>Which of {hw.name}'s skills?</span>
               <select className="input" value={f.category} onChange={(e) => { const s = hw.skills.find((x) => x.category === e.target.value)!; setF((x) => ({ ...x, category: s.category, rateKobo: s.rateKobo })); }}>
@@ -173,13 +183,16 @@ export function PostJob() {
           <label className="field"><span>Description {f.aiDrafted && <span className="chip">AI draft · please review</span>}</span>
             <textarea className="input" rows={8} value={f.description} onChange={(e) => set("description", e.target.value)} />
           </label>
-          <button className="btn primary lg" disabled={f.title.length < 5 || f.description.length < 20 || (isCustom && f.customSkill.trim().length < 3)} onClick={() => setStep(2)}>Next: when & where</button>
+          <button className="btn primary lg" disabled={f.title.length < 5 || f.description.length < 20 || (isCustom && f.customSkill.trim().length < 3) || (remote && !canRemote)} onClick={() => setStep(2)}>Next: {remote ? "when" : "when & where"}</button>
         </div>
       )}
       {step === 2 && (
         <div className="card stack">
+          {!remote && <>
           <label className="field"><span>Area (shown to workers)</span><input className="input" value={f.area} onChange={(e) => set("area", e.target.value)} placeholder="e.g. Lekki Phase 1" /></label>
           <label className="field"><span>Exact address (private until you confirm a worker)</span><input className="input" value={f.address} onChange={(e) => set("address", e.target.value)} placeholder="House number, street, landmark" /></label>
+          </>}
+          {remote && <p className="small"><span className="chip remote">Remote</span> Your state and city are only used for Hourpay's reports. Workers see "Remote".</p>}
           <div className="grid2">
             <label className="field"><span>State</span>
               <select className="input" value={f.state} onChange={(e) => setF((x) => ({ ...x, state: e.target.value, city: "" }))}>
@@ -194,14 +207,14 @@ export function PostJob() {
               </select>
             </label>
           </div>
-          <p className="muted small">{pos.real ? "📍 The job pin is your current location, so nearby workers see the right distance." : "Location is off, so the job pin is the centre of the city you choose. Turn on location for a precise pin."}</p>
+          {!remote && <p className="muted small">{pos.real ? "📍 The job pin is your current location, so nearby workers see the right distance." : "Location is off, so the job pin is the centre of the city you choose. Turn on location for a precise pin."}</p>}
           <label className="field"><span>Start</span><input className="input" type="datetime-local" value={f.startsAt} onChange={(e) => set("startsAt", e.target.value)} /></label>
           <div className="grid2">
             <Stepper label="Hours per day" value={f.hoursPerDay} step={0.5} min={1} max={12} onChange={(v) => set("hoursPerDay", v)} />
             <Stepper label="Days" value={f.days} step={1} min={1} max={60} onChange={(v) => set("days", v)} />
             {!hw && <Stepper label="Workers needed" value={f.headcount} step={1} min={1} max={50} onChange={(v) => set("headcount", v)} />}
           </div>
-          <div className="row"><button className="btn ghost" onClick={() => setStep(1)}>Back</button><button className="btn primary grow lg" disabled={f.area.length < 2 || f.address.length < 5 || (!pos.real && !f.city)} onClick={() => { if (f.rateKobo < floor) setRate(floor); setStep(3); }}>Next: pay</button></div>
+          <div className="row"><button className="btn ghost" onClick={() => setStep(1)}>Back</button><button className="btn primary grow lg" disabled={(!remote && (f.area.length < 2 || f.address.length < 5)) || (!pos.real && !f.city)} onClick={() => { if (f.rateKobo < floor) setRate(floor); setStep(3); }}>Next: pay</button></div>
         </div>
       )}
       {step === 3 && (
@@ -225,7 +238,7 @@ export function PostJob() {
             : <>Minimum {naira(floor)}/h.</>}</p>
           <div className="field"><span>How will you pay the worker?</span>
             <div className="seg nocap" role="group" aria-label="Payment method">
-              {(["wallet", "cash", "transfer"] as const).map((m) => <button key={m} type="button" aria-pressed={f.paymentMethod === m} disabled={!!hw && !hw.acceptsCash && m !== "wallet"} onClick={() => set("paymentMethod", m)}>{m === "wallet" ? "Hourpay wallet" : m === "cash" ? "Cash" : "Bank transfer"}</button>)}
+              {(remote ? ["wallet"] as const : ["wallet", "cash", "transfer"] as const).map((m) => <button key={m} type="button" aria-pressed={f.paymentMethod === m} disabled={!!hw && !hw.acceptsCash && m !== "wallet"} onClick={() => set("paymentMethod", m)}>{m === "wallet" ? "Hourpay wallet" : m === "cash" ? "Cash" : "Bank transfer"}</button>)}
             </div>
           </div>
           {hw && !hw.acceptsCash && <p className="small muted">{hw.name} only takes jobs paid through the Hourpay wallet.</p>}
@@ -405,6 +418,7 @@ function Offers({ job, onChange }: { job: MyJob; onChange: () => void }) {
 
   if (!offers) return <p className="muted small">Loading offers…</p>;
   const order = (o: Offer) => (o.status === "pending" && o.yourTurn ? 0 : o.status === "pending" ? 1 : o.status === "accepted" ? 2 : 3);
+  // The server sends best fit first; keep that order within each group.
   const list = [...offers].sort((a, b) => order(a) - order(b));
   const counterKobo = Number(counterText.replace(/\D/g, "")) * 100;
 
@@ -420,6 +434,7 @@ function Offers({ job, onChange }: { job: MyJob; onChange: () => void }) {
             <div className="grow">
               <div className="strong">{o.handle ? <Link to={`/p/${o.handle}`}>{o.workerName}</Link> : o.workerName} <LevelStamp level={o.kycLevel} /> {o.vettedUntil && new Date(o.vettedUntil) > new Date() && <span className="stamp vetted" title="Passed Hourpay's skills assessment for this trade">Vetted</span>}</div>
               <div className="muted small"><TrustChip t={o.trust} /> <Stars rating={o.rating} reviews={o.reviews} /> · {o.jobsDone} job{o.jobsDone === 1 ? "" : "s"} done</div>
+              {o.fit && <div className="fit small" title="How well this worker fits your job: trust, vetting, reviews and history with you. Price isn't part of it."><span className="score">Fit {o.fit.score}</span>{o.fit.reasons.map((r) => <span key={r} className="chip">{r}</span>)}</div>}
               {pending && <div className="small"><Countdown to={o.expiresAt} label={o.yourTurn ? "Answer within" : "They have"} /></div>}
             </div>
             <div className="right">
