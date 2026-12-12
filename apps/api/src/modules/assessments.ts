@@ -10,6 +10,7 @@ import { findCity, nearestPlace } from "../lib/ngLocations.js";
 import { haversineM } from "../lib/util.js";
 import { canGenerateTests, cleanQuestions, generateTest } from "./ai.js";
 import { issueCertificate, revokeCertificate } from "./certificates.js";
+import { notify } from "./notify.js";
 
 /**
  * Skill vetting. A worker pays a fee per trade, proves it's them with a face check, then passes an online
@@ -698,6 +699,17 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
       await q.query(`INSERT INTO audit_log (actor_id, action, target, detail) VALUES ($1,$2,$3,$4::jsonb)`,
         [req.user!.id, `assessment.audit_${b.decision}`, a.id, JSON.stringify({ note: b.note, centrePaidAlready: !!a.centre_paid_at })]);
     });
+    if (b.decision === "void") {
+      const info = await db.one(`SELECT c.name AS category, bz.owner_id, bz.name AS centre FROM categories c, businesses bz WHERE c.slug=$1 AND bz.id=$2`, [a.category, a.center_id]);
+      await notify(db, a.user_id, {
+        kind: "safety", title: `Your ${info?.category ?? a.category} practical result was cancelled`, chat: true, outside: "always", link: "/grow?tab=vetted",
+        body: `Hourpay audited it and couldn't accept it: ${b.note}${a.status === "passed" ? " Your vetting for this skill has been removed." : ""} You can book the assessment again.`, ref: `audit-void:${a.id}`,
+      });
+      if (info?.owner_id) await notify(db, info.owner_id, {
+        kind: "payment", title: `A practical at ${info.centre} was voided in audit`, chat: true, outside: "always", link: "/business",
+        body: `${b.note}${a.centre_paid_at ? "" : " The centre's share of the fee is forfeited."} Repeated voided results can lead to suspension.`, ref: `audit-void-centre:${a.id}`,
+      });
+    }
     return { auditStatus: b.decision === "clear" ? "cleared" : "voided", centrePaidAlready: !!a.centre_paid_at };
   });
 
@@ -708,6 +720,7 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
       `UPDATE assessments SET audit_status='pending', audit_note=$2 WHERE id=$1 AND center_id IS NOT NULL AND audit_status IS DISTINCT FROM 'voided' RETURNING id, centre_paid_at`,
       [(req.params as any).id, note]);
     if (!r) throw notFound("Assessment");
+    await db.query(`INSERT INTO audit_log (actor_id, action, target, detail) VALUES ($1,$2,$3,$4::jsonb)`, [req.user!.id, "assessment.audit_flag", r.id, JSON.stringify({ note })]);
     return { auditStatus: "pending", centrePaidAlready: !!r.centre_paid_at };
   });
 

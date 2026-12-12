@@ -5,6 +5,7 @@ import { openDb, type Db } from "../src/db.js";
 import { buildApp } from "../src/app.js";
 import { feedScore, offerFit } from "../src/modules/ranking.js";
 import { IMPACT_MIN_WORKERS } from "../src/modules/performance.js";
+import { config } from "../src/config.js";
 
 let db: Db;
 let app: FastifyInstance;
@@ -176,6 +177,15 @@ describe("gig listings", () => {
     expect(feed[0].rank.reasons[0]).toBe("Sent to you directly");
     expect((await call(designer, "GET", "/v1/gigs/mine")).body[0].sold).toBe(1);
     expect((await call(designer, "POST", `/v1/gigs/${gigId}/buy`, { brief: "Buying my own gig to test this thing out.", startsAt: soon() })).status).toBe(400);
+  });
+
+  it("staff can take a gig down; the worker is told why", async () => {
+    const admin = await onboard(config.adminPhones[0], "rg-admin", "Hourpay Admin");
+    expect((await call(admin, "POST", `/v1/admin/gigs/${gigId}/hide`, { hidden: true, note: "The sample images belong to another studio." })).status).toBe(200);
+    const n = await db.one(`SELECT title, body, link FROM notifications WHERE user_id=$1 AND title LIKE 'Your gig%' ORDER BY created_at DESC LIMIT 1`, [designer.id]);
+    expect(n).toMatchObject({ title: 'Your gig "I will design your mobile app screens" was taken down', link: "/gigs/mine" });
+    expect(n.body).toContain("The sample images belong to another studio.");
+    await call(admin, "POST", `/v1/admin/gigs/${gigId}/hide`, { hidden: false, note: "Images replaced; thanks." });
   });
 
   it("a paused gig can't be found or bought", async () => {

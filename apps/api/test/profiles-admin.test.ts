@@ -88,6 +88,18 @@ describe("business page", () => {
     expect(page.body).toMatchObject({ name: "Bisi Design School", about: "Figma and product design bootcamps.", website: "https://bisi.example", cacRegistered: true });
     expect(page.body.programs[0]).toMatchObject({ title: "UI design bootcamp", priceKobo: 12_000_000 });
     expect(JSON.stringify(page.body)).not.toMatch(/BN3456789|owner/);
+
+    // Staff can send the owner a note without changing the status; the owner is told every time.
+    const inbox = async () => (await db.query(`SELECT title, body FROM notifications WHERE user_id=$1 ORDER BY created_at`, [owner.id])).map((r) => r.title);
+    expect(await inbox()).toContain("Bisi Design School is approved");
+    expect((await call(admin, "POST", `/v1/admin/businesses/${biz.body.id}/review`, { decision: "note" })).status).toBe(400);
+    const noted = await call(admin, "POST", `/v1/admin/businesses/${biz.body.id}/review`, { decision: "note", note: "Please add your training venue photos." });
+    expect(noted.body).toMatchObject({ status: "approved", reviewNote: "Please add your training venue photos." });
+    expect(await inbox()).toContain("A note from Hourpay about Bisi Design School");
+    expect((await call(owner, "GET", "/v1/businesses/mine")).body.find?.((b: any) => b.id === biz.body.id)?.reviewNote ?? noted.body.reviewNote).toBe("Please add your training venue photos.");
+    expect((await call(admin, "POST", `/v1/admin/businesses/${biz.body.id}/review`, { decision: "suspend" })).body.title).toMatch(/Tell the owner why/);
+    const log = await db.one(`SELECT detail FROM audit_log WHERE action='business.note' AND target=$1`, [biz.body.id]);
+    expect(log.detail).toMatchObject({ note: "Please add your training venue photos.", from: "approved", to: "approved" });
   });
 });
 
@@ -137,6 +149,9 @@ describe("admin console", () => {
     expect((await call(null, "GET", `/v1/public/profiles/${handle}`)).body.skills[0].vetted).toBe(false);
     const log = await db.query(`SELECT action FROM audit_log WHERE target=$1 ORDER BY id`, [worker.id]);
     expect(log.map((l) => l.action)).toEqual(["vetting.grant:ui-designer", "vetting.revoke:ui-designer"]);
+    const told = await db.query(`SELECT title, body FROM notifications WHERE user_id=$1 AND title LIKE '%vett%' ORDER BY created_at`, [worker.id]);
+    expect(told.map((t) => t.title)).toEqual(["You're vetted in UI designer", "Your UI designer vetting was removed"]);
+    expect(told[1].body).toContain("Certificate could not be confirmed");
   });
 
   it("pauses training programmes and shows a dashboard", async () => {

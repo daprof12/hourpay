@@ -233,6 +233,10 @@ describe("assessment centre fraud controls", () => {
     expect((await call(null, "GET", `/v1/public/certificates/${cert.number}`)).body.status).toBe("revoked"); // shared links now say so
     expect(await balance(db, "user", owner.id, "available")).toBe(before);
     expect((await runSweeps(db)).centresPaid).toBe(0);
+    // Both sides are told why: the candidate (vetting removed) and the centre (share forfeited).
+    const told = async (u: S) => (await db.query(`SELECT body FROM notifications WHERE user_id=$1 AND ref LIKE 'audit-void%'`, [u.id])).map((r) => r.body);
+    expect((await told(c3))[0]).toMatch(/couldn't cut in an edge\..*vetting for this skill has been removed/);
+    expect((await told(owner))[0]).toContain("share of the fee is forfeited");
 
     const q = (await call(admin, "GET", "/v1/admin/centres/quality")).body;
     const row = q.centres.find((c: any) => c.id === centreId);

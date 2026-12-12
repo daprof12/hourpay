@@ -466,12 +466,17 @@ export function AdminBusinesses({ embedded }: { embedded?: boolean } = {}) {
   useEffect(() => { load(); }, [status]);
   if (me?.role !== "admin") return <p className="err">Admins only. <Link to="/me">Back</Link></p>;
 
-  async function review(id: string, decision: "approve" | "reject" | "suspend") {
+  const [busy, setBusy] = useState<string | null>(null);
+  async function review(id: string, decision: "approve" | "reject" | "suspend" | "note") {
+    const note = notes[id]?.trim();
+    if ((decision === "reject" || decision === "suspend" || decision === "note") && !note) { toast(decision === "note" ? "Write the note first" : `Add a note telling the owner why, then ${decision}`); return; }
+    setBusy(id);
     try {
-      await api("POST", `/v1/admin/businesses/${id}/review`, { decision, note: notes[id] || undefined });
-      toast(`Business ${decision === "approve" ? "approved" : decision === "reject" ? "rejected" : "suspended"}`);
+      await api("POST", `/v1/admin/businesses/${id}/review`, { decision, note: note || undefined });
+      toast(decision === "note" ? "Note sent to the owner" : `Business ${decision === "approve" ? "approved" : decision === "reject" ? "rejected" : "suspended"}. The owner has been told.`);
+      setNotes((n) => ({ ...n, [id]: "" }));
       load();
-    } catch (e) { toast(errOf(e, "Failed")); }
+    } catch (e) { toast(errOf(e, "Failed")); } finally { setBusy(null); }
   }
   return (
     <section className="stack">
@@ -490,11 +495,15 @@ export function AdminBusinesses({ embedded }: { embedded?: boolean } = {}) {
             {b.offersAssessment && <span className="chip">Assesses: {b.assessmentCategories.join(", ")}</span>}
           </div>
           {b.about && <p className="small">{b.about}</p>}
-          <input className="input" placeholder="Note to the owner (optional)" value={notes[b.id] ?? ""} onChange={(e) => setNotes({ ...notes, [b.id]: e.target.value })} />
+          {b.reviewNote && <p className="small muted"><b>Last note sent:</b> {b.reviewNote}</p>}
+          <label className="field"><span className="small">Note to the owner (required to reject or suspend; sent with any decision)</span>
+            <textarea className="input" rows={2} maxLength={500} value={notes[b.id] ?? ""} onChange={(e) => setNotes({ ...notes, [b.id]: e.target.value })} placeholder="e.g. Upload a clearer CAC certificate" />
+          </label>
           <div className="row wrap">
-            {b.status !== "approved" && <button className="btn primary" onClick={() => review(b.id, "approve")}>Approve</button>}
-            {b.status === "pending" && <button className="btn ghost" onClick={() => review(b.id, "reject")}>Reject</button>}
-            {b.status === "approved" && <button className="btn ghost danger-text" onClick={() => review(b.id, "suspend")}>Suspend</button>}
+            {b.status !== "approved" && <button className="btn primary" disabled={busy === b.id} onClick={() => review(b.id, "approve")}>Approve</button>}
+            {b.status === "pending" && <button className="btn ghost" disabled={busy === b.id} onClick={() => review(b.id, "reject")}>Reject</button>}
+            {b.status === "approved" && <button className="btn ghost danger-text" disabled={busy === b.id} onClick={() => review(b.id, "suspend")}>Suspend</button>}
+            <button className="btn ghost" disabled={busy === b.id || !notes[b.id]?.trim()} onClick={() => review(b.id, "note")}>Send note only</button>
           </div>
         </div>
       ))}

@@ -5,6 +5,7 @@ import { config } from "../config.js";
 import { bad, conflict, notFound } from "../lib/util.js";
 import { requireAdmin } from "./auth.js";
 import { issueCertificate, revokeCertificate } from "./certificates.js";
+import { notify } from "./notify.js";
 
 /**
  * Admin console: the skills catalogue (add, edit, retire), question banks, vetting (see, grant, revoke),
@@ -173,8 +174,12 @@ export function adminRoutes(app: FastifyInstance, db: Db) {
         await revokeCertificate(q, { userId: b.userId, category: b.category });
       }
       await q.query(`INSERT INTO vetting_overrides (user_id, category, action, reason, admin_id) VALUES ($1,$2,$3,$4,$5)`, [b.userId, b.category, b.action, b.reason, req.user!.id]);
-      await q.query(`INSERT INTO audit_log (actor_id, action, target) VALUES ($1,$2,$3)`, [req.user!.id, `vetting.${b.action}:${b.category}`, b.userId]);
+      await q.query(`INSERT INTO audit_log (actor_id, action, target, detail) VALUES ($1,$2,$3,$4)`, [req.user!.id, `vetting.${b.action}:${b.category}`, b.userId, JSON.stringify({ reason: b.reason })]);
     });
+    const cat = (await db.one(`SELECT name FROM categories WHERE slug=$1`, [b.category]))?.name ?? b.category;
+    await notify(db, b.userId, b.action === "grant"
+      ? { kind: "payment", title: `You're vetted in ${cat}`, body: `Hourpay staff checked your evidence. Vetted workers rank higher and can take vetted-only jobs. Your certificate is on your profile.`, link: "/me?tab=skills", chat: true, outside: "always", ref: `vetting:${b.userId}:${b.category}:grant:${Date.now()}` }
+      : { kind: "safety", title: `Your ${cat} vetting was removed`, body: `${b.reason} You can take the assessment again from the Grow tab.`, link: "/grow?tab=vetted", chat: true, outside: "always", ref: `vetting:${b.userId}:${b.category}:revoke:${Date.now()}` });
     return { ok: true };
   });
 

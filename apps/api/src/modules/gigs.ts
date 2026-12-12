@@ -7,6 +7,7 @@ import { requireAdmin, requireUser } from "./auth.js";
 import { avatarUrl } from "./avatars.js";
 import { trustFor } from "./trust.js";
 import { createJob, fundJob, minRateKobo } from "./marketplace.js";
+import { notify } from "./notify.js";
 
 /**
  * Gig listings: a worker's ready-made offer, like a shop shelf. "I'll design your logo: ₦25,000, delivered in 3 days"
@@ -195,9 +196,12 @@ export function gigRoutes(app: FastifyInstance, db: Db) {
   // ---- Staff: hide a gig that breaks the rules ----
   app.post("/v1/admin/gigs/:id/hide", { preHandler: requireAdmin }, async (req) => {
     const { hidden, note } = z.object({ hidden: z.boolean(), note: z.string().trim().min(5).max(300) }).parse(req.body);
-    const g = await db.one(`UPDATE gig_listings SET admin_hidden=$2, active = CASE WHEN $2 THEN false ELSE active END, updated_at=now() WHERE id=$1 RETURNING id, worker_id`, [(req.params as any).id, hidden]);
+    const g = await db.one(`UPDATE gig_listings SET admin_hidden=$2, active = CASE WHEN $2 THEN false ELSE active END, updated_at=now() WHERE id=$1 RETURNING id, worker_id, title`, [(req.params as any).id, hidden]);
     if (!g) throw notFound("Gig");
     await db.query(`INSERT INTO audit_log (actor_id, action, target, detail) VALUES ($1,$2,$3,$4)`, [req.user!.id, hidden ? "gig.hide" : "gig.unhide", g.id, JSON.stringify({ note })]);
+    await notify(db, g.worker_id, hidden
+      ? { kind: "safety", title: `Your gig "${g.title}" was taken down`, body: `${note} Edit it to fix this, or reply in this chat to ask Hourpay.`, link: "/gigs/mine", chat: true, outside: "prefs", ref: `gig-hide:${g.id}:${Date.now()}` }
+      : { kind: "safety", title: `Your gig "${g.title}" can be shown again`, body: `${note} Turn it back on from your gigs when you're ready.`, link: "/gigs/mine", chat: true, outside: "prefs", ref: `gig-unhide:${g.id}:${Date.now()}` });
     return { ok: true };
   });
 }

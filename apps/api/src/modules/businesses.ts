@@ -143,15 +143,35 @@ export function businessRoutes(app: FastifyInstance, db: Db) {
     return rows.map((b) => ({ ...bizView(b), owner: { id: b.owner_id, name: b.owner_name, phone: b.owner_phone, kycLevel: b.owner_kyc } }));
   });
 
+  // Approve, reject or suspend (with an optional note), or just send the owner a note ("note": the status stays).
+  // The owner is told every time: in their inbox and Hourpay chat, and by WhatsApp/SMS for decisions.
   app.post("/v1/admin/businesses/:id/review", { preHandler: requireAdmin }, async (req) => {
-    const b = z.object({ decision: z.enum(["approve", "reject", "suspend"]), note: z.string().trim().max(500).optional() }).parse(req.body);
-    const status = { approve: "approved", reject: "rejected", suspend: "suspended" }[b.decision];
+    const id = z.string().uuid().parse((req.params as any).id);
+    const b = z.object({ decision: z.enum(["approve", "reject", "suspend", "note"]), note: z.string().trim().max(500).optional() }).parse(req.body);
+    const note = b.note || null;
+    if (b.decision === "note" && !note) throw bad("Write the note first");
+    if ((b.decision === "reject" || b.decision === "suspend") && !note) throw bad(`Tell the owner why: add a note before you ${b.decision}`);
+    const cur = await db.one(`SELECT * FROM businesses WHERE id=$1`, [id]);
+    if (!cur) throw notFound("Business");
+    const status = b.decision === "note" ? cur.status : { approve: "approved", reject: "rejected", suspend: "suspended" }[b.decision];
     const r = await db.one(
-      `UPDATE businesses SET status=$2, review_note=$3, reviewed_by=$4, reviewed_at=now() WHERE id=$1 RETURNING *`,
-      [(req.params as any).id, status, b.note ?? null, req.user!.id],
+      b.decision === "note"
+        ? `UPDATE businesses SET review_note=$3 WHERE id=$1 AND $2::text IS NOT NULL RETURNING *`
+        : `UPDATE businesses SET status=$2, review_note=$3, reviewed_by=$4, reviewed_at=now() WHERE id=$1 RETURNING *`,
+      b.decision === "note" ? [id, status, note] : [id, status, note, req.user!.id],
     );
-    if (!r) throw notFound("Business");
-    await db.query(`INSERT INTO audit_log (actor_id, action, target) VALUES ($1,$2,$3)`, [req.user!.id, `business.${b.decision}`, r.id]);
+    await db.query(`INSERT INTO audit_log (actor_id, action, target, detail) VALUES ($1,$2,$3,$4)`,
+      [req.user!.id, `business.${b.decision}`, r.id, JSON.stringify({ note, from: cur.status, to: status })]);
+    const title = {
+      approve: `${r.name} is approved`, reject: `${r.name} wasn't approved`, suspend: `${r.name} is suspended`, note: `A note from Hourpay about ${r.name}`,
+    }[b.decision];
+    const body = b.decision === "approve"
+      ? `You can now list training and assessments.${note ? ` Note from Hourpay: ${note}` : ""}`
+      : note!;
+    await notify(db, r.owner_id, {
+      kind: "safety", title, body, link: "/business", chat: true, ref: `biz:${r.id}:${b.decision}:${Date.now()}`,
+      outside: b.decision === "note" ? "prefs" : "always",
+    });
     return bizView(r);
   });
 
