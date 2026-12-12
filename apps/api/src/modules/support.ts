@@ -137,6 +137,12 @@ export function supportRoutes(app: FastifyInstance, db: Db) {
     emergency: "112",
   }));
 
+  // Today's fees, for the app's wording ("Service fee (10%)"). A posted job carries its own rates in its cost/payment.
+  app.get("/v1/public/fees", async () => ({
+    employerPct: config.fees.employerBps / 100, workerPct: config.fees.workerBps / 100,
+    trainingCommissionPct: config.training.commissionBps / 100, centreSharePct: config.vetting.centreShareBps / 100,
+  }));
+
   // In-app: deep link that opens WhatsApp with a prefilled message carrying a non-sensitive reference.
   app.get("/v1/support/contact", { preHandler: requireUser }, async (req) => {
     const ref = req.user!.id.slice(0, 8).toUpperCase();

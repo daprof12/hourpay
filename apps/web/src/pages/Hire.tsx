@@ -13,6 +13,7 @@ import { Stars } from "../Stars";
 import { MessageButton } from "./Messages";
 import { Avatar } from "../Avatar";
 import { GigsBrowse } from "./Gigs";
+import { pctText, useFees } from "../fees";
 
 interface HireCard { id: string; name: string; avatarUrl: string | null; kycLevel: number; acceptsCash: boolean;
   skills: { category: string; categoryName: string; rateKobo: number; vetted: boolean; highSafety: boolean; needsVerifiedPlus: boolean }[] }
@@ -21,6 +22,7 @@ interface Offer { id: string; workerId: string; workerName: string; avatarUrl?: 
 
 export function PostJob() {
   const { toast } = useApp();
+  const fees = useFees();
   const nav = useNavigate();
   const pos = usePosition();
   const [params] = useSearchParams();
@@ -81,7 +83,7 @@ export function PostJob() {
     setRateText("");
   }
   const gross = (fixed ? fixedGross(f.rateKobo, f.days) : Math.round(f.rateKobo * f.hoursPerDay * f.days)) * f.headcount;
-  const fee = Math.round(gross * 0.1);
+  const fee = Math.round((gross * fees.employerPct) / 100);
   const direct = f.paymentMethod !== "wallet";
   // Cash/transfer: no escrow. Prepaid: only the 10% fee now. In cash: nothing now; the fee goes in the daily cash.
   const payNow = direct ? fee : gross + fee;
@@ -244,7 +246,7 @@ export function PostJob() {
           </div>
           {hw && !hw.acceptsCash && <p className="small muted">{hw.name} only takes jobs paid through the Hourpay wallet.</p>}
           {hwSkill && <p className="small muted">{hw!.name} asks {naira(hwSkill.rateKobo, { perHour: true })} for {hwSkill.categoryName.toLowerCase()}.{f.payType === "hourly" && f.rateKobo < hwSkill.rateKobo ? " Offering less is fine, but they may counter." : ""}</p>}
-          {direct && <p className="small muted">You pay the worker yourself. Hourpay's 10% service fee (<span className="mono">{naira(fee)}</span>) is paid now, from your wallet or by a transfer to your Hourpay account. Days that don't happen are refunded to your wallet.</p>}
+          {direct && <p className="small muted">You pay the worker yourself. Hourpay's {pctText(fees.employerPct)} service fee (<span className="mono">{naira(fee)}</span>) is paid now, from your wallet or by a transfer to your Hourpay account. Days that don't happen are refunded to your wallet.</p>}
           {!direct && <label className="field"><span>When should workers be paid?</span>
             <select className="input" value={f.paymentRule} onChange={(e) => set("paymentRule", e.target.value)}>
               <option value="auto">Auto-pay 24 h after each shift (unless I dispute)</option>
@@ -253,7 +255,7 @@ export function PostJob() {
           </label>}
           <div className="sum">
             <span>{fixed ? `${f.headcount} × fixed price` : `${f.headcount} × ${f.hoursPerDay} h × ${f.days} days`}</span><span className="mono">{naira(gross)}</span>
-            <span>Service fee (10%)</span><span className="mono">{naira(fee)}</span>
+            <span>Service fee ({pctText(fees.employerPct)})</span><span className="mono">{naira(fee)}</span>
             {direct && <><span>Paid to the worker by {f.paymentMethod}</span><span className="mono">−{naira(gross)}</span></>}
             <span className="strong">You pay in the app now</span><span className="mono strong">{naira(payNow)}</span>
           </div>
@@ -265,7 +267,7 @@ export function PostJob() {
           ) : <p className="muted small">Money is held in escrow and only released for {fixed ? "approved days" : "approved hours"}. Unused money comes back to your wallet.</p>}
           {awaitingFee && (
             <div className="card stack-sm">
-              <b>Saved. Your wallet is <span className="mono">{naira(awaitingFee.feeKobo)}</span> short{awaitingFee.fee ? " of the 10% service fee" : ""}</b>
+              <b>Saved. Your wallet is <span className="mono">{naira(awaitingFee.feeKobo)}</span> short{awaitingFee.fee ? ` of the ${pctText(fees.employerPct)} service fee` : ""}</b>
               <AddMoney amountKobo={awaitingFee.feeKobo} returnTo={`/hire?fund=${awaitingFee.jobId}`} />
               <span className="small muted">When it's added we publish the job for you. Or leave it: it waits in My jobs as a draft.</span>
             </div>
@@ -454,7 +456,7 @@ function Offers({ job, onChange }: { job: MyJob; onChange: () => void }) {
             <div className="full stack-sm">
               <div className="row wrap">
                 {!pending && <span className={`stamp ${o.status === "accepted" ? "approved" : "pending"}`}>{o.status === "accepted" ? "Booked" : o.status === "declined" ? "Declined" : "Expired"}</span>}
-                <MessageButton jobId={job.id} workerId={o.workerId} label={`Message ${first}`} className="btn ghost sm" />
+                <MessageButton jobId={job.id} workerId={o.workerId} name={first} className="btn ghost sm" compact />
               </div>
 
               {pending && open && blockedVplus && (

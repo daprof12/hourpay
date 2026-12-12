@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { feesOf, JOB_FEES } from "../lib/fees.js";
 import { z } from "zod";
 import type { Db, Q } from "../db.js";
 import { conflict, forbidden, notFound } from "../lib/util.js";
@@ -39,12 +40,12 @@ export async function ratingOf(q: Q, userId: string, direction: "hirer_to_worker
 /** The worker's track record, built only from paid work and hirers' reviews. */
 export async function buildPortfolio(q: Q, userId: string, opts: { showEarnings: boolean }) {
   const shifts = await q.query(
-    `SELECT e.id AS engagement_id, e.hirer_id, e.rate_kobo, e.pay_type, e.days AS eng_days, sh.billable_minutes, j.category
+    `SELECT e.id AS engagement_id, e.hirer_id, e.rate_kobo, e.pay_type, e.days AS eng_days, sh.billable_minutes, j.category, ${JOB_FEES}
        FROM shifts sh JOIN engagements e ON e.id=sh.engagement_id JOIN jobs j ON j.id=e.job_id
       WHERE e.worker_id=$1 AND sh.status='approved'`,
     [userId],
   );
-  const earned = shifts.reduce((t, s) => t + shiftAmounts(n(s.rate_kobo), s.billable_minutes ?? 0, s.pay_type, s.eng_days).workerNet, 0);
+  const earned = shifts.reduce((t, s) => t + shiftAmounts(n(s.rate_kobo), s.billable_minutes ?? 0, s.pay_type, s.eng_days, feesOf(s)).workerNet, 0);
   const minutes = shifts.reduce((t, s) => t + (s.billable_minutes ?? 0), 0);
   const engagements = new Set(shifts.map((s) => s.engagement_id));
   const perHirer = new Map<string, Set<string>>();
@@ -74,7 +75,7 @@ export async function buildPortfolio(q: Q, userId: string, opts: { showEarnings:
   }
 
   const jobs = await q.query(
-    `SELECT e.id, e.rate_kobo, e.pay_type, e.days AS eng_days, j.title, j.category, CASE WHEN j.category='custom' THEN j.custom_skill ELSE c.name END AS category_name, j.area, j.city, j.state, h.name AS hirer_name,
+    `SELECT e.id, e.rate_kobo, e.pay_type, e.days AS eng_days, ${JOB_FEES}, j.title, j.category, CASE WHEN j.category='custom' THEN j.custom_skill ELSE c.name END AS category_name, j.area, j.city, j.state, h.name AS hirer_name,
             count(sh.id)::int AS days, coalesce(sum(sh.billable_minutes),0)::int AS minutes, array_agg(sh.billable_minutes) AS minute_list,
             max(sh.approved_at) AS last_at, r.rating, r.comment, r.created_at AS reviewed_at
        FROM engagements e JOIN jobs j ON j.id=e.job_id JOIN categories c ON c.slug=j.category JOIN users h ON h.id=e.hirer_id
@@ -107,7 +108,7 @@ export async function buildPortfolio(q: Q, userId: string, opts: { showEarnings:
       place: j.city ? `${j.area ? `${j.area}, ` : ""}${j.city}` : j.area,
       days: j.days,
       hours: round1(j.minutes / 60),
-      earnedKobo: opts.showEarnings ? (j.minute_list as number[]).reduce((t, m) => t + shiftAmounts(n(j.rate_kobo), m ?? 0, j.pay_type, j.eng_days).workerNet, 0) : null,
+      earnedKobo: opts.showEarnings ? (j.minute_list as number[]).reduce((t, m) => t + shiftAmounts(n(j.rate_kobo), m ?? 0, j.pay_type, j.eng_days, feesOf(j)).workerNet, 0) : null,
       completedAt: j.last_at,
       hirer: shortName(j.hirer_name) || "Hirer",
       review: j.rating ? { rating: j.rating, comment: j.comment, at: j.reviewed_at } : null,

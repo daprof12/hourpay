@@ -40,11 +40,11 @@ export function ago(iso: string) {
 const ping = () => window.dispatchEvent(new Event("hp:inbox"));
 
 /** Masked call for a booked job: Hourpay rings your phone and connects the other person; neither sees the other's number. */
-export function CallButton({ engagementId, name, className = "btn secondary sm" }: { engagementId: string; name: string; className?: string }) {
+export function CallButton({ engagementId, name, className = "btn secondary sm", compact }: { engagementId: string; name: string; className?: string; compact?: boolean }) {
   const { toast } = useApp();
   const [busy, setBusy] = useState(false);
   return (
-    <button type="button" className={className} disabled={busy} onClick={async (e) => {
+    <button type="button" className={compact ? `${className} contact-btn` : className} disabled={busy} aria-label={`Call ${name}`} title={`Call ${name}`} onClick={async (e) => {
       e.preventDefault(); e.stopPropagation();
       if (!window.confirm(`Call ${name}? Hourpay rings your phone first, then connects you. Your numbers stay private.`)) return;
       setBusy(true);
@@ -53,18 +53,18 @@ export function CallButton({ engagementId, name, className = "btn secondary sm" 
       finally { setBusy(false); }
     }}>
       <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" /></svg>
-      <span>{busy ? "Calling…" : "Call"}</span>
+      <span className="btn-label">{busy ? "Calling…" : "Call"}</span>
     </button>
   );
 }
 
 /** "Message" button on an offer, a job or a booking: opens (or finds) the chat for that job. */
-export function MessageButton({ jobId, workerId, label = "Message", className = "btn secondary sm" }: { jobId: string; workerId?: string; label?: string; className?: string }) {
+export function MessageButton({ jobId, workerId, label = "Message", name, className = "btn secondary sm", compact }: { jobId: string; workerId?: string; label?: string; name?: string; className?: string; compact?: boolean }) {
   const nav = useNavigate();
   const { toast } = useApp();
   const [busy, setBusy] = useState(false);
   return (
-    <button type="button" className={className} disabled={busy} onClick={async (e) => {
+    <button type="button" className={compact ? `${className} contact-btn` : className} disabled={busy} aria-label={name ? `Message ${name}` : undefined} title={name ? `Message ${name}` : undefined} onClick={async (e) => {
       e.preventDefault(); e.stopPropagation();
       setBusy(true);
       try { const r = await api<{ id: string }>("POST", "/v1/conversations", workerId ? { jobId, workerId } : { jobId }); nav(`/messages/${r.id}`); }
@@ -72,7 +72,7 @@ export function MessageButton({ jobId, workerId, label = "Message", className = 
       finally { setBusy(false); }
     }}>
       <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" /></svg>
-      <span>{busy ? "Opening…" : label}</span>
+      <span className="btn-label">{busy ? "Opening…" : label}</span>
     </button>
   );
 }

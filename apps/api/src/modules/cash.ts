@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { Db, Q } from "../db.js";
 import { config } from "../config.js";
 import { bps, conflict, forbidden, notFound } from "../lib/util.js";
+import { feesOf, type Fees } from "../lib/fees.js";
 import { requireAdmin, requireUser } from "./auth.js";
 import { balance, post, userAvail, userDebt } from "./ledger.js";
 import { textUser } from "./outreach.js";
@@ -51,8 +52,8 @@ export function payInAccount(userId: string, name: string | null) {
 }
 
 /** What the hirer puts into the app for one worker's whole booking. */
-export function inAppKobo(grossKobo: number, method: string) {
-  const fee = bps(grossKobo, config.fees.employerBps);
+export function inAppKobo(grossKobo: number, method: string, fees: Fees = feesOf()) {
+  const fee = bps(grossKobo, fees.employerBps);
   return isDirect(method) ? fee : grossKobo + fee;
 }
 
@@ -127,7 +128,7 @@ export function cashRoutes(app: FastifyInstance, db: Db) {
     if (!isDirect(s.payment_method)) throw conflict("not_cash", "This day is paid through the Hourpay wallet");
     return s;
   };
-  const due = (s: any) => directSplit(shiftAmounts(Number(s.rate_kobo), s.billable_minutes ?? 0, s.pay_type, s.eng_days));
+  const due = (s: any) => directSplit(shiftAmounts(Number(s.rate_kobo), s.billable_minutes ?? 0, s.pay_type, s.eng_days, feesOf(s)));
 
   // Hirer: "I've paid". The worker has 24 hours to say they weren't; after that the day closes as paid.
   app.post("/v1/shifts/:id/paid", { preHandler: requireUser }, async (req) => {

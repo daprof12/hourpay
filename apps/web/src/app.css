@@ -494,7 +494,8 @@ a.tile:hover { border-color: var(--brand); }
 .shift-hero { display: grid; grid-template-columns: 112px 1fr; gap: var(--space-4); align-items: center; }
 .hour-ring { width: 112px; height: 112px; }
 .hour-ring text { font-family: var(--font-mono); font-weight: 600; fill: var(--text-primary); font-variant-numeric: tabular-nums; }
-.hour-ring text.sub { fill: var(--text-muted); font-weight: 400; }
+.hour-ring text.sub { fill: var(--text-muted); font-weight: 400; font-family: var(--font-sans, inherit); }
+.hour-ring text.sub.over { fill: var(--accent-text, var(--accent)); font-weight: 600; }
 .hour-ring circle { transition: stroke-dashoffset 1s linear; }
 .earned { margin-top: var(--space-2); font-size: var(--text-sm); }
 .earned b { font-size: var(--text-xl); margin-left: 4px; color: var(--success); }
@@ -847,3 +848,22 @@ img.avatar.photo { object-fit: cover; background: var(--bg-sunken); padding: 0; 
 
 /* Hire → Nearby: Workers | Gigs */
 .nearby-switch { margin-bottom: var(--space-3); }
+
+/* Booking card (Work / Visits): name line and contact buttons on top, title and details across the full width. */
+.eng-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "over actions" "body body"; column-gap: var(--space-3); row-gap: var(--space-1); align-items: center; }
+.eng-head > .overline { grid-area: over; margin: 0; min-width: 0; }
+.eng-actions { grid-area: actions; display: flex; gap: var(--space-2); }
+.eng-body { grid-area: body; min-width: 0; }
+.eng-body h3 { overflow-wrap: anywhere; }
+.eng-body .chips { margin: var(--space-1) 0; }
+/* Contact buttons: icon only on phones, a square tap target with the name in the tooltip and for screen readers. */
+@media (max-width: 600px) {
+  .contact-btn { width: 40px; height: 40px; padding: 0; justify-content: center; flex: none; }
+  .contact-btn .btn-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+}
+
+/* Admin → Settings: inline edit forms */
+.row.wrap-row { flex-wrap: wrap; }
+.link-btn { background: none; border: 0; padding: 0; font: inherit; color: var(--brand-text); text-decoration: underline; cursor: pointer; }
+.link-btn:disabled { opacity: .5; cursor: default; }
+.settings-head { align-items: center; }

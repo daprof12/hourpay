@@ -51,7 +51,7 @@ export interface Job {
   hirer?: { name: string; kycLevel: number; rating: number | null; reviews: number; trust: TrustChipData | null; cashRecord?: { paid: number; of: number } | null };
   /** wallet: escrow through Hourpay. cash/transfer: the hirer pays the worker directly at the end of each day. */
   payment?: JobPayment;
-  cost: { grossKobo: number; serviceFeeKobo: number; totalKobo: number; workerFeeBps: number };
+  cost: { grossKobo: number; serviceFeeKobo: number; totalKobo: number; employerFeeBps: number; workerFeeBps: number };
   /** Sent only to you by the hirer (direct hire from Nearby workers). */
   directHire?: { workerId: string; workerName: string } | null;
   myOffer: { id: string; status: string; rate_kobo: number; last_actor: string; round: number; countersLeft: number; yourTurn: boolean; expiresAt: string } | null;
@@ -291,7 +291,7 @@ export function JobDetail() {
         <dl className="kv">
           <dt>Starts</dt><dd>{when(job.startsAt)}</dd>
           <dt>Location</dt><dd>{job.address ?? `${job.area}. Exact address shown after you're confirmed`}</dd>
-          {isDirect(job.payment) && <><dt>Paid by</dt><dd>{methodLabel(job.payment!.method)}, straight from the hirer at the end of each day: <b className="mono">{naira(job.payment!.perDay!.hirerPaysKobo)}</b> for a full day. You owe Hourpay <span className="mono">{naira(job.payment!.perDay!.workerOwesKobo)}</span> (5%), which you pay by transfer to your Hourpay account within 7 days. The hirer has already paid their 10%.</dd></>}
+          {isDirect(job.payment) && <><dt>Paid by</dt><dd>{methodLabel(job.payment!.method)}, straight from the hirer at the end of each day: <b className="mono">{naira(job.payment!.perDay!.hirerPaysKobo)}</b> for a full day. You owe Hourpay <span className="mono">{naira(job.payment!.perDay!.workerOwesKobo)}</span> ({job.cost.workerFeeBps / 100}%), which you pay by transfer to your Hourpay account within 7 days. The hirer has already paid their {job.cost.employerFeeBps / 100}%.</dd></>}
           <dt>Payment</dt><dd>{fixed ? <>Fixed price for the whole job{job.days > 1 ? `, paid in ${job.days} equal daily parts` : ""}, however long it takes (about {job.hoursPerDay} h/day expected). </> : ""}{job.paymentRule === "auto" ? `Auto-paid ${job.autoHours} h after each shift unless disputed` : "Hirer approves each day"}</dd>
           {job.vettedOnly && <><dt>Vetted only</dt><dd>The hirer only takes workers who passed Hourpay's skills assessment for {job.categoryName}.</dd></>}
           {job.custom && <><dt>Skill</dt><dd>{job.categoryName}. A custom request: the hirer needs a skill that isn't on Hourpay's list yet. Only offer if you can really do it, and tell them about your experience in chat.</dd></>}

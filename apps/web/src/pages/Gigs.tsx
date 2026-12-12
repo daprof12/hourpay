@@ -7,6 +7,7 @@ import { useStates } from "../Location";
 import { Avatar } from "../Avatar";
 import { Stars } from "../Stars";
 import { SkillPicker, catOptions } from "../Skills";
+import { pctText, useFees } from "../fees";
 
 /**
  * Gig listings: a worker's ready-made offer ("I'll design your logo: ₦25,000 in 3 days"). Hirers browse and book in
@@ -92,6 +93,7 @@ const tomorrow9 = () => { const d = new Date(Date.now() + 86_400_000); d.setHour
 
 export function GigDetail() {
   const { id } = useParams();
+  const fees = useFees();
   const { toast } = useApp();
   const nav = useNavigate();
   const pos = usePosition();
@@ -104,7 +106,7 @@ export function GigDetail() {
   if (!g) return <section><BackButton to="/hire/workers?view=gigs" label="Gigs" /><p className="muted">{err || "Loading…"}</p></section>;
   const remote = g.workMode === "remote";
   const total = g.payType === "fixed" ? g.priceKobo : g.priceKobo * g.hours * g.deliveryDays;
-  const fee = Math.round(total * 0.1);
+  const fee = Math.round((total * fees.employerPct) / 100);
   const cities = states.find((s) => s.state === b.state)?.cities ?? [];
   const ok = b.brief.trim().length >= 20 && (remote || (b.area.trim().length >= 2 && b.address.trim().length >= 5 && (pos.real || !!b.city)));
 
@@ -161,7 +163,7 @@ export function GigDetail() {
               <label className="field"><span>City</span><select className="input" value={b.city} disabled={!b.state} onChange={(e) => setB({ ...b, city: e.target.value })}><option value="">Choose…</option>{cities.map((c) => <option key={c}>{c}</option>)}</select></label>
             </div>}
           </>}
-          <div className="sum mono small"><span>Gig</span><span>{naira(total)}</span><span>Service fee (10%)</span><span>{naira(fee)}</span><b>Paid into escrow now</b><b>{naira(total + fee)}</b></div>
+          <div className="sum mono small"><span>Gig</span><span>{naira(total)}</span><span>Service fee ({pctText(fees.employerPct)})</span><span>{naira(fee)}</span><b>Paid into escrow now</b><b>{naira(total + fee)}</b></div>
           <p className="muted small">The money stays in escrow. {g.worker?.name.split(" ")[0] ?? "The worker"} is paid only for work you approve; if they decline, you get it back.</p>
           {err && <p className="err" role="alert">{err}</p>}
           <button className="btn primary lg" disabled={!ok || busy} onClick={buy}>{busy ? "Booking…" : `Book and fund ${naira(total + fee)}`}</button>
@@ -176,6 +178,7 @@ const empty = { category: "", title: "", description: "", workMode: "remote" as 
 /** Workers: their gig shelf. List up to 10, pause or edit any time. */
 export function MyGigs() {
   const { toast, me } = useApp();
+  const fees = useFees();
   const [gigs, setGigs] = useState<Gig[] | null>(null);
   const [cats, setCats] = useState<Category[]>([]);
   const [f, setF] = useState(empty);
@@ -236,7 +239,7 @@ export function MyGigs() {
             <label className="field"><span>{f.payType === "fixed" ? "Hours of work in total" : "Hours per session"}</span><input className="input mono" type="number" min={1} max={200} step={0.5} value={f.hours} onChange={(e) => setF({ ...f, hours: Number(e.target.value) })} /></label>
             <label className="field"><span>{f.payType === "fixed" ? "Days to deliver" : "Sessions"}</span><input className="input mono" type="number" min={1} max={60} value={f.deliveryDays} onChange={(e) => setF({ ...f, deliveryDays: Number(e.target.value) })} /></label>
           </div>
-          <p className="muted small">Minimum {naira(min)}{f.payType === "fixed" ? ` for ${f.hours} h of work` : "/h"} (the minimum wage floor). Hourpay keeps 5% of what you're paid.</p>
+          <p className="muted small">Minimum {naira(min)}{f.payType === "fixed" ? ` for ${f.hours} h of work` : "/h"} (the minimum wage floor). Hourpay keeps {pctText(fees.workerPct)} of what you're paid.</p>
           {err && <p className="err" role="alert">{err}</p>}
           <div className="row"><button className="btn ghost" onClick={() => setOpen(false)}>Cancel</button><button className="btn primary grow" disabled={busy || !f.category || f.title.length < 10 || f.description.length < 40} onClick={save}>{busy ? "Saving…" : editing ? "Save changes" : "List gig"}</button></div>
         </div>

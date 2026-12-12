@@ -3,6 +3,7 @@ import { buildApp } from "./app.js";
 import { config } from "./config.js";
 import { runSweeps } from "./modules/work.js";
 import { runUpkeep } from "./modules/upkeep.js";
+import { loadSettings } from "./modules/settings.js";
 import { runCrm } from "./modules/crm/core.js";
 import { reconcilePayments } from "./modules/payments/routes.js";
 import { providers } from "./modules/payments/providers.js";
@@ -10,11 +11,12 @@ import { publishDue, runAutopilot } from "./modules/social/routes.js";
 import { runGrowth } from "./modules/social/insights.js";
 
 const db = await openDb();
+await loadSettings(db); // staff changes from Admin → Settings
 const app = await buildApp(db, { logger: true });
 
 // Timers (auto-approval, handshake timeouts, offer expiry), then upkeep (close stale jobs and refund, reminders).
 // Production: a dedicated worker with a queue.
-const sweep = setInterval(() => runSweeps(db).then(() => runUpkeep(db)).then(() => runCrm(db)).catch((e) => app.log.error(e)), 30_000);
+const sweep = setInterval(() => loadSettings(db).then(() => runSweeps(db)).then(() => runUpkeep(db)).then(() => runCrm(db)).catch((e) => app.log.error(e)), 30_000);
 // Deposits and payouts whose webhook never came: ask the provider (every minute).
 const payments = setInterval(() => reconcilePayments(db).catch((e) => app.log.error(e)), 60_000);
 // Social: queue today's autopilot posts after each channel's post time, then send approved posts that are due.

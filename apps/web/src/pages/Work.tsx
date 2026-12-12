@@ -153,17 +153,23 @@ function EngagementCard({ e, onChange, now }: { e: Engagement; onChange: () => v
   }, [qr, e.id]);
   return (
     <div className="card stack">
-      <div className="row-between">
-        <div>
-          <p className="overline">{e.role === "worker" ? `For ${e.counterparty.name}` : `Worker: ${e.counterparty.name}`}</p>
+      <div className="eng-head">
+        <p className="overline">{e.role === "worker" ? `For ${e.counterparty.name}` : `Worker: ${e.counterparty.name}`}</p>
+        <span className="eng-actions">
+          <MessageButton jobId={e.jobId} workerId={e.role === "hirer" ? e.workerId : undefined} name={e.counterparty.name.split(" ")[0]} compact />
+          {e.status !== "cancelled" && <CallButton engagementId={e.id} name={e.counterparty.name.split(" ")[0]} compact />}
+        </span>
+        <div className="eng-body">
           <h3>{e.title}</h3>
-          {needs.length > 0 && <p className="chips">{needs.map((n) => <span key={n} className="stamp pending">{n}</span>)}</p>}
+          {(needs.length > 0 || (e.paymentMethod && e.paymentMethod !== "wallet") || e.highSafety) && (
+            <p className="chips">
+              {needs.map((n) => <span key={n} className="stamp pending">{n}</span>)}
+              {e.paymentMethod && e.paymentMethod !== "wallet" && <span className="stamp cash">{e.paymentMethod === "cash" ? "Cash" : "Transfer"}</span>}
+              {e.highSafety && <span className="chip">Safety-checked</span>}
+            </p>
+          )}
           <p className="muted small">{e.categoryName} · <span className="mono">{price(e.rateKobo, e.payType)}</span> · {e.hoursPerDay} h/day</p>
         </div>
-        <span className="row wrap">{e.paymentMethod && e.paymentMethod !== "wallet" && <span className="stamp cash">{e.paymentMethod === "cash" ? "Cash" : "Transfer"}</span>}
-        {e.highSafety && <span className="chip">Safety-checked</span>}
-        <MessageButton jobId={e.jobId} workerId={e.role === "hirer" ? e.workerId : undefined} label={`Message ${e.counterparty.name.split(" ")[0]}`} />
-        {e.status !== "cancelled" && <CallButton engagementId={e.id} name={e.counterparty.name.split(" ")[0]} />}</span>
       </div>
       <p className="small">{e.workMode === "remote" ? "💻 Remote · done online. Share files and links in Messages" : <>📍 {e.address}</>}</p>
       {e.role === "hirer" && e.workMode !== "remote" && (

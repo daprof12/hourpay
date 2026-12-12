@@ -3,6 +3,7 @@ import { readAcquisition } from "../acquisition";
 import { Link, useNavigate } from "react-router-dom";
 import { naira } from "../api";
 import { Logo } from "../Logo";
+import { pctText, useFees, type PublicFees } from "../fees";
 import "./landing.css";
 
 /**
@@ -204,9 +205,9 @@ const COMPARE: [string, string, string][] = [
   ["Learning", "Not their job", "Learn a skill → get vetted → get hired"],
 ];
 
-const FAQ = [
+const faq = (fees: PublicFees) => [
   { q: "Do I need a CV?", a: "No. On Hourpay a CV is optional. Your skills, portfolio, ratings and Vetted badge are what hirers look at." },
-  { q: "How much does it cost?", a: "Joining is free. When you work, Hourpay keeps a small platform fee (5%) from your pay. Hirers pay a service fee (10%) on top of the worker's pay. The worker's rate is always shown as theirs." },
+  { q: "How much does it cost?", a: `Joining is free. When you work, Hourpay keeps a small platform fee (${pctText(fees.workerPct)}) from your pay. Hirers pay a service fee (${pctText(fees.employerPct)}) on top of the worker's pay. The worker's rate is always shown as theirs.` },
   { q: "How do I get paid?", a: "For wallet jobs the hirer funds the job before it starts. When the hours are approved, the money moves into your Hourpay wallet, and you can withdraw to your own bank account. Some hirers pay in cash or by transfer; the app tells you before you take the job." },
   { q: "What is the Vetted badge?", a: "Proof that you can do what you say. You pass an online test and, for practical trades, a hands-on test at a partner centre. Trades that have both parts need both passed for the badge and certificate." },
   { q: "Is it safe to work with strangers?", a: "Everyone verifies their NIN. Home and family jobs only go to workers with extra checks. Every job has check-in, ratings, reports and a team that steps in when something goes wrong. If something looks unusual, we ask for a quick face check." },
@@ -375,6 +376,7 @@ function JobRadar({ data, onFind, onHire }: { data: PublicJobs | null; onFind: (
 
 export function Landing() {
   const root = useRef<HTMLDivElement>(null);
+  const fees = useFees();
   const nav = useNavigate();
   const [data, setData] = useState<PublicJobs | null>(null);
   const [cats, setCats] = useState<Category[]>([]);
@@ -546,7 +548,7 @@ export function Landing() {
               <span className="lp-overline">A month like this pays</span>
               <b className="mono lp-big">{naira(monthly * 100)}</b>
               <div className="lp-bar"><span style={{ width: `${Math.min(100, (70000 / Math.max(monthly, 70000)) * 100)}%` }} /><em style={{ left: `${Math.min(100, (70000 / Math.max(monthly, 70000)) * 100)}%` }}>₦70k minimum wage</em></div>
-              <small>Example only, before Hourpay's 5% fee. Not a promise of work or income: what you earn depends on the jobs you take.</small>
+              <small>Example only, before Hourpay's {pctText(fees.workerPct)} fee. Not a promise of work or income: what you earn depends on the jobs you take.</small>
             </div>
           </div>
         </Section>
@@ -660,7 +662,7 @@ export function Landing() {
         {/* FAQ */}
         <Section id="faq" eyebrow="Questions" title="Good to know">
           <div className="lp-faq">
-            {FAQ.map((f, i) => (
+            {faq(fees).map((f, i) => (
               <details key={f.q} data-reveal style={{ ["--d" as string]: `${i * 50}ms` }}>
                 <summary>{f.q}<span aria-hidden="true" className="lp-plus" /></summary>
                 <div className="lp-ans"><p>{f.a}</p></div>

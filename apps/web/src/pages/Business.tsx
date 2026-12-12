@@ -6,6 +6,7 @@ import { useApp } from "../App";
 import { useStates } from "../Location";
 import { SkillPicker, useCategories } from "../Skills";
 import { shareLink } from "./Profile";
+import { pctText, useFees } from "../fees";
 
 interface Category { slug: string; name: string; group: string }
 interface Program { id: string; category: string; categoryName: string; title: string; mode: string; durationWeeks: number; priceKobo: number; seats: number | null; enrolled?: number; active: boolean; adminPaused: boolean; adminNote: string | null;
@@ -71,6 +72,7 @@ export function BusinessConsole() {
 
 function Register({ onDone, onCancel }: { onDone: () => void; onCancel?: () => void }) {
   const states = useStates();
+  const fees = useFees();
   const cats = useCats();
   const { toast } = useApp();
   const [f, setF] = useState({ name: "", cacNumber: "", state: "", city: "", address: "", about: "", offersTraining: true, offersAssessment: false, assessmentCategories: [] as string[] });
@@ -113,9 +115,9 @@ function Register({ onDone, onCancel }: { onDone: () => void; onCancel?: () => v
 
       <p className="field-label">What do you offer?</p>
       <label className="check"><input type="checkbox" checked={f.offersTraining} onChange={(e) => setF({ ...f, offersTraining: e.target.checked })} />
-        <span><b>Training</b><br /><span className="muted small">List courses with your own prices. Learners pay through Hourpay; you're paid when you mark them complete (Hourpay keeps 15%).</span></span></label>
+        <span><b>Training</b><br /><span className="muted small">List courses with your own prices. Learners pay through Hourpay; you're paid when you mark them complete (Hourpay keeps {pctText(fees.trainingCommissionPct)}).</span></span></label>
       <label className="check"><input type="checkbox" checked={f.offersAssessment} onChange={(e) => setF({ ...f, offersAssessment: e.target.checked })} />
-        <span><b>Assessment centre</b><br /><span className="muted small">Host practical tests for Hourpay candidates. You keep 70% of each practical fee.</span></span></label>
+        <span><b>Assessment centre</b><br /><span className="muted small">Host practical tests for Hourpay candidates. You keep {pctText(fees.centreSharePct)} of each practical fee.</span></span></label>
       {f.offersAssessment && (
         <div className="stack">
           <p className="field-label">Trades you can assess</p>
@@ -284,6 +286,7 @@ function Assessors({ b, reload }: { b: Biz; reload: () => void }) {
 
 function Programs({ b, reload }: { b: Biz; reload: () => void }) {
   const cats = useCats();
+  const fees = useFees();
   const { toast } = useApp();
   const [adding, setAdding] = useState(false);
   const [f, setF] = useState({ category: "", title: "", description: "", mode: "in_person", durationWeeks: 4, price: "", seats: "", placementHours: "" });
@@ -324,7 +327,7 @@ function Programs({ b, reload }: { b: Biz; reload: () => void }) {
             <label className="field"><span>Paid hours you pledge each graduate (optional)</span><input className="input mono" inputMode="numeric" value={f.placementHours} onChange={(e) => setF({ ...f, placementHours: e.target.value.replace(/\D/g, "").slice(0, 3) })} placeholder="e.g. 40" /></label>
           </div>
           <p className="small muted">Partner pledge: post paid Hourpay jobs for your graduates. Your jobs reach people who finished your course first, their offers show "Trained in your programme", and courses with a pledge are listed first.</p>
-          {price > 0 && <p className="small muted">You receive <b className="mono">{naira(Math.round(price * 0.85))}</b> per learner on completion (Hourpay keeps 15%).</p>}
+          {price > 0 && <p className="small muted">You receive <b className="mono">{naira(price - Math.round((price * fees.trainingCommissionPct) / 100))}</b> per learner on completion (Hourpay keeps {pctText(fees.trainingCommissionPct)}).</p>}
           {err && <p className="err">{err}</p>}
           <div className="row"><button className="btn ghost" onClick={() => setAdding(false)}>Cancel</button><button className="btn primary grow" disabled={!f.category || f.title.length < 5 || f.description.length < 20} onClick={add}>List course</button></div>
         </div>

@@ -26,8 +26,19 @@ interface ShiftDetail {
 
 const isDev = import.meta.env.DEV;
 const hm = (min: number) => `${Math.floor(min / 60)}:${String(Math.floor(min % 60)).padStart(2, "0")}`;
-/** h:mm:ss, so a running shift visibly ticks from the first second (like the money does). */
-const hms = (min: number) => { const s = Math.floor(min * 60); return `${Math.floor(s / 3600)}:${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`; };
+/**
+ * Running clock for the ring. Under 10 h: h:mm:ss, so it visibly ticks from the first second (like the money does).
+ * 10–24 h: hh:mm. A day or more (a shift nobody clocked out of): "2d 5h". Always short enough to fit the ring.
+ */
+const clock = (min: number) => {
+  const s = Math.max(0, Math.floor(min * 60));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  if (h >= 24) return `${Math.floor(h / 24)}d ${h % 24}h`;
+  if (h >= 10) return `${h}:${String(m).padStart(2, "0")}`;
+  return `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+};
+/** Agreed hours as a duration: "3 h", "7.5 h". */
+const hrs = (h: number) => `${Number.isInteger(h) ? h : h.toFixed(1)} h`;
 const time = (iso: string | null) => (iso ? new Date(iso).toLocaleTimeString("en-NG", { hour: "2-digit", minute: "2-digit" }) : "—");
 const day = (iso: string) => new Date(iso).toLocaleDateString("en-NG", { weekday: "short", day: "numeric", month: "short" });
 const DAY_STAMP: Record<string, [string, string]> = {
@@ -43,8 +54,8 @@ function HourRing({ minutes, target, live }: { minutes: number; target: number; 
     <svg className="hour-ring" viewBox="0 0 100 100" role="img" aria-label={`${Math.floor(minutes / 60)} hours ${Math.floor(minutes % 60)} minutes of ${target} hours`}>
       <circle cx="50" cy="50" r="42" fill="none" stroke="var(--bg-sunken)" strokeWidth="9" />
       <circle cx="50" cy="50" r="42" fill="none" stroke={frac >= 1 ? "var(--accent)" : "var(--brand)"} strokeWidth="9" strokeDasharray={C} strokeDashoffset={C * (1 - frac)} transform="rotate(-90 50 50)" />
-      <text x="50" y="50" textAnchor="middle" fontSize={live ? 14 : 17}>{live ? hms(minutes) : hm(minutes)}</text>
-      <text x="50" y="66" textAnchor="middle" fontSize="9" className="sub">of {hm(target * 60)}</text>
+      <text x="50" y="52" textAnchor="middle" fontSize={live && minutes < 600 ? 15 : 17}>{live ? clock(minutes) : minutes >= 1440 ? clock(minutes) : hm(minutes)}</text>
+      <text x="50" y="68" textAnchor="middle" fontSize="9" className={frac >= 1 ? "sub over" : "sub"}>{frac >= 1 && live ? `over ${hrs(target)}` : `of ${hrs(target)}`}</text>
     </svg>
   );
 }

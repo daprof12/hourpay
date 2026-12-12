@@ -26,6 +26,7 @@ import { insightsRoutes } from "./modules/insights.js";
 import { profileShareRoutes } from "./modules/profiles.js";
 import { adminRoutes } from "./modules/admin.js";
 import { adminOpsRoutes } from "./modules/admin-ops.js";
+import { settingsRoutes } from "./modules/settings.js";
 import { reviewRoutes } from "./modules/reviews.js";
 import { trainingOpsRoutes } from "./modules/training-ops.js";
 import { receiptRoutes } from "./modules/receipts.js";
@@ -131,6 +132,7 @@ export async function buildApp(db: Db, opts: { logger?: boolean; livenessProvide
   profileShareRoutes(app, db);
   adminRoutes(app, db);
   adminOpsRoutes(app, db);
+  settingsRoutes(app, db);
   reviewRoutes(app, db);
   trainingOpsRoutes(app, db);
   receiptRoutes(app, db);

@@ -42,7 +42,7 @@ export function profileRoutes(app: FastifyInstance, db: Db) {
       .object({
         name: z.string().trim().min(2).max(80).optional(),
         extraSafety: z.boolean().optional(),
-        shieldKobo: z.number().int().min(1_000_00).max(config.liveness.maxShieldKobo).optional(),
+        shieldKobo: z.number().int().min(1_000_00).refine((k) => k <= config.liveness.maxShieldKobo, "That is above the highest shield Hourpay allows").optional(),
       })
       .parse(req.body);
     const u = await db.one(`SELECT shield_kobo FROM users WHERE id=$1`, [req.user!.id]);

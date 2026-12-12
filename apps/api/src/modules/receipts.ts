@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { feesOf, JOB_FEES } from "../lib/fees.js";
 import type { Db } from "../db.js";
 import { config } from "../config.js";
 import { notFound } from "../lib/util.js";
@@ -35,6 +36,8 @@ const naira = (k: number) => `₦${(k / 100).toLocaleString("en-NG", { maximumFr
 const dt = (d: string | Date | null) => (d ? new Date(d).toLocaleString("en-NG", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "–");
 const hrs = (m: number) => `${(m / 60).toFixed(2).replace(/\.?0+$/, "")} h`;
 const pct = (bps: number) => `${bps / 100}%`;
+/** The share `part` is of `whole`, as a label: from the amounts actually booked, not today's rate. */
+const shareOf = (part: number, whole: number) => pct(whole ? Math.round((part * 10_000) / whole) : 0);
 const short = (name: string | null) => {
   if (!name) return "–";
   const [a, b] = name.trim().split(/\s+/);
@@ -67,13 +70,13 @@ export function receiptRoutes(app: FastifyInstance, db: Db) {
       case "shift": {
         const s = await db.one(
           `SELECT s.*, e.rate_kobo, e.pay_type, e.days AS eng_days, e.worker_id, e.hirer_id, j.title, j.area, j.city, w.name AS worker, h.name AS hirer,
-                  CASE WHEN j.category='custom' THEN j.custom_skill ELSE c.name END AS skill
+                  CASE WHEN j.category='custom' THEN j.custom_skill ELSE c.name END AS skill, ${JOB_FEES}
              FROM shifts s JOIN engagements e ON e.id=s.engagement_id JOIN jobs j ON j.id=e.job_id JOIN categories c ON c.slug=j.category
              JOIN users w ON w.id=e.worker_id JOIN users h ON h.id=e.hirer_id WHERE s.id=$1`,
           [je.ref_id],
         );
         if (!s) break;
-        const a = shiftAmounts(Number(s.rate_kobo), s.billable_minutes ?? 0, s.pay_type, s.eng_days);
+        const a = shiftAmounts(Number(s.rate_kobo), s.billable_minutes ?? 0, s.pay_type, s.eng_days, feesOf(s));
         const worker = s.worker_id === uid;
         d("Job", s.title);
         d("Skill", s.skill);
@@ -84,10 +87,10 @@ export function receiptRoutes(app: FastifyInstance, db: Db) {
         d("Approved", s.approved_by === s.hirer_id ? `By the hirer, ${dt(s.approved_at)}` : `Automatically, ${dt(s.approved_at)}`);
         b(`${hrs(s.billable_minutes ?? 0)} × ${naira(Number(s.rate_kobo))}/h`, a.gross);
         if (worker) {
-          b(`Hourpay fee (${pct(config.fees.workerBps)})`, -a.workerFee);
+          b(`Hourpay fee (${pct(feesOf(s).workerBps)})`, -a.workerFee);
           b("You received", a.workerNet, true);
         } else {
-          b(`Service fee (${pct(config.fees.employerBps)})`, a.employerFee);
+          b(`Service fee (${pct(feesOf(s).employerBps)})`, a.employerFee);
           b("Paid from escrow", a.releaseTotal, true);
         }
         break;
@@ -103,11 +106,11 @@ export function receiptRoutes(app: FastifyInstance, db: Db) {
         d("Where", [j.area, j.city].filter(Boolean).join(", "));
         d("Starts", dt(j.starts_at));
         if (je.kind === "job_funding") {
-          const c = costPreview(Number(j.rate_kobo), Number(j.hours_per_day), j.days, j.headcount, j.pay_type);
+          const c = costPreview(Number(j.rate_kobo), Number(j.hours_per_day), j.days, j.headcount, j.pay_type, feesOf(j));
           b(j.pay_type === "fixed"
             ? `${j.headcount} worker${j.headcount > 1 ? "s" : ""} × fixed price ${naira(Number(j.rate_kobo))} (${j.days} day${j.days > 1 ? "s" : ""})`
             : `${j.headcount} worker${j.headcount > 1 ? "s" : ""} × ${Number(j.hours_per_day)} h × ${j.days} day${j.days > 1 ? "s" : ""} × ${naira(Number(j.rate_kobo))}/h`, c.grossKobo);
-          b(`Service fee (${pct(config.fees.employerBps)})`, c.serviceFeeKobo);
+          b(`Service fee (${pct(feesOf(j).employerBps)})`, c.serviceFeeKobo);
           b("Held in escrow", c.totalKobo, true);
           r.note = "This money is held safely and only released for hours you approve. Anything unused comes back to your wallet.";
         } else {
@@ -153,10 +156,10 @@ export function receiptRoutes(app: FastifyInstance, db: Db) {
         d("Provider", e.business);
         if (je.kind === "training_payout") {
           const price = Number(e.price_kobo);
-          const commission = Math.round((price * config.training.commissionBps) / 10_000);
+          const commission = price - amount; // what was kept when it was paid out, at that day's rate
           d("Learner", short(e.learner));
           b("Course fee", price);
-          b(`Hourpay commission (${pct(config.training.commissionBps)})`, -commission);
+          b(`Hourpay commission (${shareOf(commission, price)})`, -commission);
           b("You received", price - commission, true);
         } else if (je.kind === "training_payment") {
           r.note = "Held by Hourpay and paid to the provider only when they mark you complete. Cancel within 48 hours for a full refund.";
@@ -177,7 +180,7 @@ export function receiptRoutes(app: FastifyInstance, db: Db) {
         if (je.kind === "assessment_settled") {
           const fee = Number(a.fee_kobo);
           b("Assessment fee", fee);
-          b(`Hourpay share (${pct(10_000 - config.vetting.centreShareBps)})`, -(fee - amount));
+          b(`Hourpay share (${shareOf(fee - amount, fee)})`, -(fee - amount));
           b("Your centre's share", amount, true);
         }
         break;

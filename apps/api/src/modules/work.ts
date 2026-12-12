@@ -3,6 +3,7 @@ import { releaseCentreShares } from "./assessments.js";
 import { z } from "zod";
 import type { Db, Q } from "../db.js";
 import { config } from "../config.js";
+import { feesOf, JOB_FEES, type Fees } from "../lib/fees.js";
 import { ApiError, bad, bps, conflict, forbidden, haversineM, notFound, randomDigits, rotatingCode, verifyRotatingCode } from "../lib/util.js";
 import { requireUser } from "./auth.js";
 import { assure } from "./liveness/policy.js";
@@ -28,7 +29,7 @@ async function paidNotice(db: Db, r: any) {
 export async function loadShift(q: Q, shiftId: string, lock = false) {
   const s = await q.one(
     `SELECT s.*, e.worker_id, e.hirer_id, e.rate_kobo, e.hours_per_day, e.pay_type, e.days AS eng_days, e.qr_secret, e.job_id, e.status AS eng_status,
-            j.lat, j.lng, j.payment_rule, j.auto_hours, j.title, j.payment_method, j.work_mode, c.high_safety
+            j.lat, j.lng, j.payment_rule, j.auto_hours, j.title, j.payment_method, j.work_mode, c.high_safety, ${JOB_FEES}
        FROM shifts s JOIN engagements e ON e.id=s.engagement_id JOIN jobs j ON j.id=e.job_id JOIN categories c ON c.slug=j.category
       WHERE s.id=$1 ${lock ? "FOR UPDATE OF s" : ""}`,
     [shiftId],
@@ -51,10 +52,10 @@ export const perShiftKobo = (priceKobo: number, days: number) => Math.round(pric
  * What one shift pays. Hourly: rate × billable minutes. Fixed price: the day's share of the price, whatever the hours
  * (the hirer can still dispute a shift). Pass payType/days from the engagement.
  */
-export function shiftAmounts(rateKobo: number, minutes: number, payType: string = "hourly", days = 1) {
+export function shiftAmounts(rateKobo: number, minutes: number, payType: string = "hourly", days = 1, fees: Fees = feesOf()) {
   const gross = payType === "fixed" ? perShiftKobo(rateKobo, Number(days)) : Math.round((rateKobo * minutes) / 60);
-  const employerFee = bps(gross, config.fees.employerBps);
-  const workerFee = bps(gross, config.fees.workerBps);
+  const employerFee = bps(gross, fees.employerBps);
+  const workerFee = bps(gross, fees.workerBps);
   return { gross, employerFee, workerFee, workerNet: gross - workerFee, releaseTotal: gross + employerFee };
 }
 
@@ -63,7 +64,7 @@ export async function releaseShift(q: Q, shiftId: string, approvedBy: string) {
   const s = await loadShift(q, shiftId, true);
   if (s.status === "approved") return s;
   if (s.status !== "awaiting_approval") throw conflict("not_awaiting_approval", "This shift is not waiting for approval");
-  const a = shiftAmounts(Number(s.rate_kobo), s.billable_minutes ?? 0, s.pay_type, s.eng_days);
+  const a = shiftAmounts(Number(s.rate_kobo), s.billable_minutes ?? 0, s.pay_type, s.eng_days, feesOf(s));
   if (isDirect(s.payment_method)) {
     // Cash/transfer: the money changed hands outside Hourpay. Book the commission: the hirer's prepaid 10% leaves
     // escrow, and the worker owes their 5% (settled by transfer to their Hourpay account).
@@ -312,7 +313,7 @@ export function workRoutes(app: FastifyInstance, db: Db) {
     );
     if (remote) await notify(db, s.hirer_id, { kind: "booked", ref: `remote_done:${s.id}`, title: `Work to check on "${s.title}"`, body: "Your worker clocked out and sent a work log. Approve it or raise a problem in Work.", link: "/work" });
     else await notifyContacts(db, s.worker_id, "finished", { shiftId: s.id });
-    const amounts = shiftAmounts(Number(s.rate_kobo), minutes, s.pay_type, s.eng_days);
+    const amounts = shiftAmounts(Number(s.rate_kobo), minutes, s.pay_type, s.eng_days, feesOf(s));
     return { status: "awaiting_approval", billableMinutes: minutes, autoApproveAt: autoAt, amounts, paymentMethod: s.payment_method, due: isDirect(s.payment_method) ? directSplit(amounts) : null };
   });
 
@@ -322,7 +323,7 @@ export function workRoutes(app: FastifyInstance, db: Db) {
     const s = await loadShift(db, (req.params as any).id);
     if (s.hirer_id !== u.id) throw forbidden();
     if (isDirect(s.payment_method)) throw conflict("use_paid", `This day is paid by ${s.payment_method}. Pay the worker, then tap "I've paid"`);
-    const amount = shiftAmounts(Number(s.rate_kobo), s.billable_minutes ?? 0, s.pay_type, s.eng_days).releaseTotal;
+    const amount = shiftAmounts(Number(s.rate_kobo), s.billable_minutes ?? 0, s.pay_type, s.eng_days, feesOf(s)).releaseTotal;
     const hirer = await db.one(`SELECT shield_kobo FROM users WHERE id=$1`, [u.id]);
     await assure(db, u, "release", { amountKobo: amount, shieldKobo: Number(hirer.shield_kobo) });
     await requirePin(db, req);

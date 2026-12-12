@@ -9,6 +9,8 @@ import { maybeCompleteEngagement, releaseShift, shiftAmounts } from "./work.js";
 import { textUser } from "./outreach.js";
 import { avatarUrl } from "./avatars.js";
 import { cashRecordFor, debtOf } from "./cash.js";
+import { feesOf, JOB_FEES } from "../lib/fees.js";
+import { settingsEditView } from "./settings.js";
 
 /**
  * Admin operations: users (suspend, reinstate, role), jobs (take down + refund), disputed shifts (pay, part-pay, refund),
@@ -186,7 +188,7 @@ export function adminOpsRoutes(app: FastifyInstance, db: Db) {
     const { status } = z.object({ status: z.enum(["open", "decided"]).default("open") }).parse(req.query ?? {});
     const rows = await db.query(
       `SELECT sh.id, sh.status, sh.day_index, sh.clock_in_at, sh.clock_out_at, sh.billable_minutes, sh.clock_in_proof,
-              e.id AS engagement_id, e.rate_kobo, e.hours_per_day, e.pay_type, e.days AS eng_days, j.title, j.area, j.payment_method, sh.pay_problem_at,
+              e.id AS engagement_id, e.rate_kobo, e.hours_per_day, e.pay_type, e.days AS eng_days, j.title, j.area, j.payment_method, sh.pay_problem_at, ${JOB_FEES},
               w.id AS worker_id, w.name AS worker, w.phone AS worker_phone, h.id AS hirer_id, h.name AS hirer, h.phone AS hirer_phone,
               (SELECT l.detail->>'reason' FROM audit_log l WHERE l.target=sh.id::text AND l.action='shift.dispute' ORDER BY l.id DESC LIMIT 1) AS reason,
               (SELECT l.actor_id FROM audit_log l WHERE l.target=sh.id::text AND l.action='shift.dispute' ORDER BY l.id DESC LIMIT 1) AS raised_by,
@@ -201,7 +203,7 @@ export function adminOpsRoutes(app: FastifyInstance, db: Db) {
     return rows.map((r) => ({
       shiftId: r.id, status: r.status, day: r.day_index + 1, title: r.title, area: r.area, clockInAt: r.clock_in_at, clockOutAt: r.clock_out_at,
       billableMinutes: r.billable_minutes ?? 0, maxMinutes: Math.round(Number(r.hours_per_day) * 60), clockInProof: r.clock_in_proof,
-      rateKobo: n(r.rate_kobo), payType: r.pay_type, paymentMethod: r.payment_method, notPaid: !!r.pay_problem_at, amounts: shiftAmounts(n(r.rate_kobo), r.billable_minutes ?? 0, r.pay_type, r.eng_days),
+      rateKobo: n(r.rate_kobo), payType: r.pay_type, paymentMethod: r.payment_method, notPaid: !!r.pay_problem_at, amounts: shiftAmounts(n(r.rate_kobo), r.billable_minutes ?? 0, r.pay_type, r.eng_days, feesOf(r)), workerFeeBps: feesOf(r).workerBps,
       worker: { id: r.worker_id, name: r.worker, phone: r.worker_phone }, hirer: { id: r.hirer_id, name: r.hirer, phone: r.hirer_phone },
       reason: r.reason, raisedBy: r.raised_by === r.worker_id ? "worker" : r.raised_by === r.hirer_id ? "hirer" : null, raisedAt: r.raised_at,
       decision: r.outcome ? { outcome: r.outcome, minutes: r.decided_minutes, note: r.decision_note, at: r.decided_at, by: r.decided_by } : null,
@@ -217,7 +219,7 @@ export function adminOpsRoutes(app: FastifyInstance, db: Db) {
     const b = z.object({ outcome: z.enum(["pay_full", "pay_partial", "refund", "cash_paid", "cash_unpaid"]), minutes: z.number().int().min(1).optional(), note: Reason }).parse(req.body);
     const out = await db.tx(async (q) => {
       const s = await q.one(
-        `SELECT sh.*, e.hours_per_day, e.rate_kobo, e.pay_type, e.days AS eng_days, e.worker_id, e.hirer_id, j.title, w.phone AS worker_phone, h.phone AS hirer_phone
+        `SELECT sh.*, e.hours_per_day, e.rate_kobo, e.pay_type, e.days AS eng_days, e.worker_id, e.hirer_id, j.title, w.phone AS worker_phone, h.phone AS hirer_phone, ${JOB_FEES}
            FROM shifts sh JOIN engagements e ON e.id=sh.engagement_id JOIN jobs j ON j.id=e.job_id JOIN users w ON w.id=e.worker_id JOIN users h ON h.id=e.hirer_id
           WHERE sh.id=$1 FOR UPDATE OF sh`, [id]);
       if (!s) throw notFound("Shift");
@@ -253,7 +255,7 @@ export function adminOpsRoutes(app: FastifyInstance, db: Db) {
       }
       await q.query(`INSERT INTO dispute_decisions (shift_id, outcome, billable_minutes, note, admin_id) VALUES ($1,$2,$3,$4,$5)`, [id, b.outcome, minutes, b.note, req.user!.id]);
       await audit(q, req.user!.id, `dispute.${b.outcome}`, id, { minutes, note: b.note });
-      return { s, minutes, amounts: shiftAmounts(n(s.rate_kobo), minutes, s.pay_type, s.eng_days) };
+      return { s, minutes, amounts: shiftAmounts(n(s.rate_kobo), minutes, s.pay_type, s.eng_days, feesOf(s)) };
     });
     const naira = (k: number) => `₦${(k / 100).toLocaleString("en-NG")}`;
     const what = b.outcome === "cash_paid" ? "we found the worker was paid, so the day is closed"
@@ -425,5 +427,6 @@ export function adminOpsRoutes(app: FastifyInstance, db: Db) {
     marketplace: { offerTtlHours: config.offerTtlMin / 60, maxCounterRounds: config.maxCounterRounds },
     admins: (await db.query(`SELECT id, name, phone FROM users WHERE role='admin' ORDER BY name`)).map((a) => ({ ...a, founding: config.adminPhones.includes(a.phone) })),
     ai: { enabled: config.ai.enabled, model: config.ai.model },
+    edit: await settingsEditView(db),
   }));
 }

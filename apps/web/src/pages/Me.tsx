@@ -13,6 +13,7 @@ import { api, ApiError, naira, when } from "../api";
 import { PinSettings } from "../Pin";
 import { AlertSettings } from "./Alerts";
 import { useApp, usePosition } from "../App";
+import { pctText, useFees } from "../fees";
 
 /** Me is split into tabs so nothing is a long scroll. Old deep links (/me#verification) still land on the right tab. */
 const TABS = [
@@ -194,6 +195,7 @@ export function Support({ inline }: { inline?: boolean }) {
 /** Cash and transfer jobs: opt in, and see what's owed to Hourpay from them. */
 function PaymentsCard() {
   const { toast } = useApp();
+  const fees = useFees();
   const [c, setC] = useState<{ acceptsCash: boolean; owedKobo: number; blocked: boolean; dueBy: string | null } | null>(null);
   const load = () => api("GET", "/v1/me/commission").then(setC).catch(() => {});
   useEffect(() => { load(); }, []);
@@ -209,7 +211,7 @@ function PaymentsCard() {
         <input type="checkbox" checked={c.acceptsCash} onChange={(e) => toggle(e.target.checked)} />
         Take jobs paid in cash or by bank transfer
       </label>
-      <p className="small muted">The hirer pays you directly at the end of each day, so there's no escrow: get paid before you leave. You then owe Hourpay its 5% commission: pay it by transfer to your Hourpay account (bank app, USSD or cash at a POS agent) within 7 days. Over ₦5,000 or 7 days and cash jobs pause until it's paid.</p>
+      <p className="small muted">The hirer pays you directly at the end of each day, so there's no escrow: get paid before you leave. You then owe Hourpay its {pctText(fees.workerPct)} commission: pay it by transfer to your Hourpay account (bank app, USSD or cash at a POS agent) within 7 days. Over ₦5,000 or 7 days and cash jobs pause until it's paid.</p>
       {c.owedKobo > 0 && <p className={`banner ${c.blocked ? "warn" : "info"} small`}>You owe Hourpay <b className="mono">{naira(c.owedKobo)}</b>{c.dueBy ? ` · due ${when(c.dueBy)}` : ""}. <Link to="/wallet">Pay from your wallet</Link></p>}
     </div>
   );

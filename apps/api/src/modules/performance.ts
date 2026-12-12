@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { feesOf, JOB_FEES } from "../lib/fees.js";
 import type { Db } from "../db.js";
 import { requireUser } from "./auth.js";
 import { shiftAmounts } from "./work.js";
@@ -18,13 +19,13 @@ const STATE_MIN_WORKERS = 10;
 const ON_TIME_GRACE_MIN = 15;
 const DAY = 86_400_000;
 
-type Paid = { worker_id: string; hirer_id: string; rate_kobo: string; billable_minutes: number | null; pay_type: string; days: number; hours_per_day: string; approved_at: string; work_mode: string; lat: number; lng: number; state: string | null };
+type Paid = { employer_fee_bps: number; worker_fee_bps: number; worker_id: string; hirer_id: string; rate_kobo: string; billable_minutes: number | null; pay_type: string; days: number; hours_per_day: string; approved_at: string; work_mode: string; lat: number; lng: number; state: string | null };
 const minutesOf = (s: Paid) => (s.pay_type === "fixed" ? Math.round(Number(s.hours_per_day) * 60) : s.billable_minutes ?? 0);
-const grossOf = (s: Paid) => shiftAmounts(Number(s.rate_kobo), s.billable_minutes ?? 0, s.pay_type, s.days).gross;
+const grossOf = (s: Paid) => shiftAmounts(Number(s.rate_kobo), s.billable_minutes ?? 0, s.pay_type, s.days, feesOf(s)).gross;
 const hours = (m: number) => Math.round((m / 60) * 10) / 10;
 const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : null);
 
-const PAID_SQL = `SELECT e.worker_id, e.hirer_id, e.rate_kobo, s.billable_minutes, e.pay_type, e.days, e.hours_per_day, s.approved_at, j.work_mode, j.lat, j.lng, j.state
+const PAID_SQL = `SELECT e.worker_id, e.hirer_id, e.rate_kobo, s.billable_minutes, e.pay_type, e.days, e.hours_per_day, s.approved_at, j.work_mode, j.lat, j.lng, j.state, ${JOB_FEES}
   FROM shifts s JOIN engagements e ON e.id=s.engagement_id JOIN jobs j ON j.id=e.job_id WHERE s.status='approved'`;
 
 export function performanceRoutes(app: FastifyInstance, db: Db) {
@@ -38,7 +39,7 @@ export function performanceRoutes(app: FastifyInstance, db: Db) {
     const recent = paid.filter((s) => new Date(s.approved_at).getTime() > since);
     const sum = (xs: Paid[]) => ({
       hours: hours(xs.reduce((t, s) => t + minutesOf(s), 0)),
-      earnedKobo: xs.reduce((t, s) => t + shiftAmounts(Number(s.rate_kobo), s.billable_minutes ?? 0, s.pay_type, s.days).workerNet, 0),
+      earnedKobo: xs.reduce((t, s) => t + shiftAmounts(Number(s.rate_kobo), s.billable_minutes ?? 0, s.pay_type, s.days, feesOf(s)).workerNet, 0),
       shifts: xs.length, hirers: new Set(xs.map((s) => s.hirer_id)).size,
       remoteHours: hours(xs.filter((s) => s.work_mode === "remote").reduce((t, s) => t + minutesOf(s), 0)),
     });

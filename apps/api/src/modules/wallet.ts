@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { feesOf, JOB_FEES } from "../lib/fees.js";
 import { z } from "zod";
 import type { Db } from "../db.js";
 import { config } from "../config.js";
@@ -34,18 +35,18 @@ export function walletRoutes(app: FastifyInstance, db: Db) {
       [id],
     );
     const pendingShifts = await db.query(
-      `SELECT s.billable_minutes, e.rate_kobo, e.pay_type, e.days FROM shifts s JOIN engagements e ON e.id=s.engagement_id JOIN jobs j ON j.id=e.job_id
+      `SELECT s.billable_minutes, e.rate_kobo, e.pay_type, e.days, ${JOB_FEES} FROM shifts s JOIN engagements e ON e.id=s.engagement_id JOIN jobs j ON j.id=e.job_id
         WHERE e.worker_id=$1 AND s.status IN ('awaiting_approval','disputed') AND j.payment_method='wallet'`,
       [id],
     );
-    const pendingKobo = pendingShifts.reduce((t, s) => t + shiftAmounts(Number(s.rate_kobo), s.billable_minutes ?? 0, s.pay_type, s.days).workerNet, 0);
+    const pendingKobo = pendingShifts.reduce((t, s) => t + shiftAmounts(Number(s.rate_kobo), s.billable_minutes ?? 0, s.pay_type, s.days, feesOf(s)).workerNet, 0);
     // Booked and already funded by the hirer, not worked yet: what the worker gets if every shift runs its full hours.
     const upcoming = await db.query(
-      `SELECT e.rate_kobo, e.hours_per_day, e.pay_type, e.days FROM shifts s JOIN engagements e ON e.id=s.engagement_id JOIN jobs j ON j.id=e.job_id
+      `SELECT e.rate_kobo, e.hours_per_day, e.pay_type, e.days, ${JOB_FEES} FROM shifts s JOIN engagements e ON e.id=s.engagement_id JOIN jobs j ON j.id=e.job_id
         WHERE e.worker_id=$1 AND s.status IN ('scheduled','arrived','in_progress') AND j.payment_method='wallet'`,
       [id],
     );
-    const upcomingKobo = upcoming.reduce((t, s) => t + shiftAmounts(Number(s.rate_kobo), Math.round(Number(s.hours_per_day) * 60), s.pay_type, s.days).workerNet, 0);
+    const upcomingKobo = upcoming.reduce((t, s) => t + shiftAmounts(Number(s.rate_kobo), Math.round(Number(s.hours_per_day) * 60), s.pay_type, s.days, feesOf(s)).workerNet, 0);
     const entries = await db.query(
       `SELECT je.id, je.kind, je.memo, je.ref_type, je.ref_id, je.created_at, sum(p.amount_kobo)::bigint AS amount_kobo
          FROM postings p JOIN journal_entries je ON je.id=p.entry_id JOIN ledger_accounts a ON a.id=p.account_id

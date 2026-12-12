@@ -5,6 +5,7 @@ import { useApp } from "../App";
 import { SkillPicker, refreshCategories } from "../Skills";
 import { useAdminCounts } from "../AdminShell";
 import { AdminPage, ReasonSheet, UserLink } from "./AdminOps";
+import { pctText, useFees } from "../fees";
 
 const MODE = { online: "Online", physical: "Practical", both: "Online + practical" } as const;
 const errOf = (e: unknown, d: string) => (e as ApiError).problem?.title ?? d;
@@ -57,9 +58,9 @@ export function AdminOverview() {
         <div className="card stack">
           <h2>Platform revenue (to date)</h2>
           <ul className="ledger">
-            <li><span>Job fees (hirer 10% + worker 5%)</span><span className="mono">{naira(rev.fee_revenue)}</span></li>
+            <li><span>Job fees (hirers + workers)</span><span className="mono">{naira(rev.fee_revenue)}</span></li>
             <li><span>Assessment fees</span><span className="mono">{naira(rev.assessment_revenue)}</span></li>
-            <li><span>Training commission (15%)</span><span className="mono">{naira(rev.training_revenue)}</span></li>
+            <li><span>Training commission</span><span className="mono">{naira(rev.training_revenue)}</span></li>
           </ul>
           <Link className="small" to="/admin/payouts">Payouts and ledger →</Link>
         </div>
@@ -440,11 +441,12 @@ export function AdminTraining() {
 
 function CourseLearners({ p, onChange }: { p: AdminProgram; onChange: () => void }) {
   const { toast } = useApp();
+  const fees = useFees();
   const [list, setList] = useState<AdminEnrolment[] | null>(null);
   const [act, setAct] = useState<null | { e: AdminEnrolment; action: "refund" | "complete" }>(null);
   const load = () => api<AdminEnrolment[]>("GET", `/v1/admin/training/${p.id}/enrollments`).then(setList);
   useEffect(() => { load(); }, [p.id]);
-  const providerGets = (k: number) => k - Math.round(k * 0.15);
+  const providerGets = (k: number) => k - Math.round((k * fees.trainingCommissionPct) / 100);
   if (!list) return <p className="muted small">Loading learners…</p>;
   if (!list.length) return <p className="muted small">Nobody has enrolled yet.</p>;
   return (
@@ -472,7 +474,7 @@ function CourseLearners({ p, onChange }: { p: AdminProgram; onChange: () => void
           placeholder={act.action === "refund" ? "e.g. Centre confirmed the class was cancelled" : "e.g. Learner confirmed by phone that they finished"}
           body={<p className="small">{act.action === "refund"
             ? <>The full <b className="mono">{naira(act.e.priceKobo)}</b> goes back to the learner's wallet and the provider is paid nothing. Use it when the course didn't happen or wasn't as described. Call both sides first.</>
-            : <>The provider gets <b className="mono">{naira(providerGets(act.e.priceKobo))}</b> (Hourpay keeps 15%) and the learner's course shows as completed. Use it when the learner finished but the provider didn't mark it.</>} Both get an SMS. This can't be undone.</p>}
+            : <>The provider gets <b className="mono">{naira(providerGets(act.e.priceKobo))}</b> (Hourpay keeps {pctText(fees.trainingCommissionPct)}) and the learner's course shows as completed. Use it when the learner finished but the provider didn't mark it.</>} Both get an SMS. This can't be undone.</p>}
           onClose={() => setAct(null)}
           onConfirm={async (reason) => {
             const r = await api<{ refundedKobo?: number; paidKobo?: number }>("POST", `/v1/admin/enrollments/${act.e.id}`, { action: act.action, reason });

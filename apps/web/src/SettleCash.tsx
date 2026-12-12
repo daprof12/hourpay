@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { api, naira } from "./api";
+import { shareText } from "./fees";
 
 /** A cash/transfer day: the hirer pays the worker directly, then both confirm. */
 export interface DirectPay {
@@ -50,7 +51,7 @@ export function SettleCash({ s, p, busy, act }: {
       <div className="card stack">
         <b>Pay {other} {amount} {by}</b>
         <p className="small muted">For {hours(s.billableMinutes)} h · {time(s.clockInAt)} → {time(s.clockOutAt)}
-. Your 10% service fee to Hourpay is already paid.
+. Your {shareText(p.due.prepaidFeeKobo, p.due.hirerPaysKobo)} service fee to Hourpay is already paid.
           {p.method === "transfer" ? " Send it to the worker's own account: ask for it in chat." : ""}</p>
         {p.hirerPaidAt
           ? <p className="banner info small">You said you paid at {time(p.hirerPaidAt)}. Waiting for {other} to confirm. If they don't answer within {p.confirmHours} hours, the day closes as paid.</p>
@@ -68,7 +69,7 @@ export function SettleCash({ s, p, busy, act }: {
     <div className="card stack">
       <b>{p.hirerPaidAt ? <>{other} says they paid you {amount} {by}</> : <>{other} owes you {amount} {by}</>}</b>
       <p className="small muted">You keep <span className="mono">{naira(p.due.workerKeepsKobo)}</span>. Hourpay's commission is <span className="mono">{naira(p.due.workerOwesKobo)}</span>
- (5%). Pay it by transfer to your Hourpay account within 7 days (see Wallet); money already in your wallet pays it first.
+ ({shareText(p.due.workerOwesKobo, p.due.hirerPaysKobo)}). Pay it by transfer to your Hourpay account within 7 days (see Wallet); money already in your wallet pays it first.
         {p.hirerPaidAt ? ` If you don't answer within ${p.confirmHours} hours, the day closes as paid.` : " Get paid before you leave."}</p>
       {reporting ? (
         <div className="stack-tight">

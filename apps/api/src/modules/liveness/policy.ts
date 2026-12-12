@@ -66,7 +66,7 @@ export function baseTier(action: Action, c: PolicyCtx): Tier {
     case "onboarding":
       return "NOW_ACTIVE";
     case "withdrawal":
-      return (c.amountKobo ?? 0) >= (c.shieldKobo ?? config.liveness.defaultShieldKobo) || c.firstWithdrawal ? "NOW" : "NONE";
+      return (c.amountKobo ?? 0) >= Math.min(c.shieldKobo ?? config.liveness.defaultShieldKobo, config.liveness.maxShieldKobo) || c.firstWithdrawal ? "NOW" : "NONE";
     case "release":
       // Paying a worker for approved work needs no face check; only if something looks off (a risk flag).
       return c.riskFlag ? "RECENT_24H" : "NONE";

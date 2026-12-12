@@ -16,6 +16,7 @@ import { resolveSearch } from "./locations.js";
 import { ensureHandle } from "./profiles.js";
 import { rateGuide, trustFor, type Trust } from "./trust.js";
 import { perShiftKobo, shiftAmounts } from "./work.js";
+import { feesOf, JOB_FEES, type Fees } from "../lib/fees.js";
 import { CASH, cashRecordFor, directSplit, inAppKobo, isDirect, payInAccount, requireDirectOk } from "./cash.js";
 import { avatarUrl } from "./avatars.js";
 import { balance } from "./ledger.js";
@@ -32,12 +33,12 @@ export const minRateKobo = (floorKobo: number, payType: string, hoursPerDay: num
 const belowFloor = (min: number, payType: string) => bad(payType === "fixed"
   ? `That price is below the minimum wage floor for these hours (at least ₦${(min / 100).toLocaleString("en-NG")})`
   : "That rate is below the minimum wage floor");
-export const withEmployerFee = (gross: number) => gross + bps(gross, config.fees.employerBps);
+export const withEmployerFee = (gross: number, fees: Fees = feesOf()) => gross + bps(gross, fees.employerBps);
 
-export function costPreview(rateKobo: number, hoursPerDay: number, days: number, headcount: number, payType = "hourly") {
+export function costPreview(rateKobo: number, hoursPerDay: number, days: number, headcount: number, payType = "hourly", fees: Fees = feesOf()) {
   const gross = grossKobo(rateKobo, hoursPerDay, days, payType) * headcount;
-  const fee = bps(gross, config.fees.employerBps);
-  return { grossKobo: gross, serviceFeeKobo: fee, totalKobo: gross + fee, workerFeeBps: config.fees.workerBps };
+  const fee = bps(gross, fees.employerBps);
+  return { grossKobo: gross, serviceFeeKobo: fee, totalKobo: gross + fee, employerFeeBps: fees.employerBps, workerFeeBps: fees.workerBps };
 }
 
 async function requireKyc(q: Q, userId: string, level = 1) {
@@ -74,10 +75,10 @@ export const negotiation = (o: any, viewer: "worker" | "hirer") => ({
 function paymentView(j: any) {
   const method = j.payment_method ?? "wallet";
   const gross = grossKobo(Number(j.rate_kobo), Number(j.hours_per_day), j.days, j.pay_type);
-  const day = shiftAmounts(Number(j.rate_kobo), Math.round(Number(j.hours_per_day) * 60), j.pay_type, j.days);
+  const day = shiftAmounts(Number(j.rate_kobo), Math.round(Number(j.hours_per_day) * 60), j.pay_type, j.days, feesOf(j));
   return {
     method, escrow: !isDirect(method),
-    inAppKobo: inAppKobo(gross, method) * j.headcount, // what the hirer pays into Hourpay (cash/transfer: the 10% fee)
+    inAppKobo: inAppKobo(gross, method, feesOf(j)) * j.headcount, // what the hirer pays into Hourpay (cash/transfer: the 10% fee)
     perDay: isDirect(method) ? directSplit(day) : null, // per worker, for a full day
   };
 }
@@ -100,7 +101,7 @@ function jobView(j: any, opts: { revealAddress: boolean; distanceM?: number; hir
     hirer: j.hirer_name !== undefined
       ? { name: j.hirer_name ?? "Hirer", kycLevel: j.hirer_kyc, rating: j.hirer_reviews ? Math.round(j.hirer_rating * 10) / 10 : null, reviews: j.hirer_reviews ?? 0, trust: trustChip(opts.hirerTrust), cashRecord: opts.cashRecord ? { paid: opts.cashRecord.paid, of: opts.cashRecord.of } : null }
       : undefined,
-    cost: costPreview(Number(j.rate_kobo), Number(j.hours_per_day), j.days, j.headcount, j.pay_type),
+    cost: costPreview(Number(j.rate_kobo), Number(j.hours_per_day), j.days, j.headcount, j.pay_type, feesOf(j)),
     // Direct hire: sent to one worker, not listed publicly. The hirer sees who; the worker just sees it's for them.
     directHire: j.invited_worker_id ? { workerId: j.invited_worker_id, workerName: j.invited_name ? shortWorkerName(j.invited_name) : "Worker" } : null,
   };
@@ -175,8 +176,8 @@ async function confirmEngagement(q: Q, offerId: string) {
   const hours = Number(job.hours_per_day);
   if (isDirect(job.payment_method)) await requireDirectOk(q, offer.worker_id, true);
   // Funded per worker at the posted rate; needed at the agreed rate. Cash/transfer: only the prepaid fee, or nothing.
-  const slot = inAppKobo(grossKobo(Number(job.rate_kobo), hours, job.days, job.pay_type), job.payment_method);
-  const need = inAppKobo(grossKobo(Number(offer.rate_kobo), hours, job.days, job.pay_type), job.payment_method);
+  const slot = inAppKobo(grossKobo(Number(job.rate_kobo), hours, job.days, job.pay_type), job.payment_method, feesOf(job));
+  const need = inAppKobo(grossKobo(Number(offer.rate_kobo), hours, job.days, job.pay_type), job.payment_method, feesOf(job));
 
   const eng = await q.one(
     `INSERT INTO engagements (job_id, offer_id, worker_id, hirer_id, rate_kobo, hours_per_day, days, qr_secret, pay_type)
@@ -341,10 +342,11 @@ export async function createJob(db: Db, u: { id: string; deviceId: string }, b: 
     const place = b.state && b.city ? { state: b.state, city: b.city } : nearestPlace(lat, lng);
     const j = await db.one(
       `INSERT INTO jobs (hirer_id, category, title, description, ai_drafted, lat, lng, area, address, rate_kobo, hours_per_day, days,
-                         headcount, payment_rule, auto_hours, starts_at, state, city, vetted_only, custom_skill, pay_type, payment_method, invited_worker_id, work_mode, gig_id)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25) RETURNING id`,
+                         headcount, payment_rule, auto_hours, starts_at, state, city, vetted_only, custom_skill, pay_type, payment_method, invited_worker_id, work_mode, gig_id,
+                         employer_fee_bps, worker_fee_bps)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27) RETURNING id`,
       [u.id, b.category, b.title, b.description, b.aiDrafted, lat, lng, b.area, b.address, b.rateKobo, b.hoursPerDay, b.days,
-        b.headcount, b.paymentRule, b.autoHours, b.startsAt, place.state, place.city, b.vettedOnly && !customSkill, customSkill, b.payType, b.paymentMethod, b.inviteWorkerId ?? null, b.workMode, b.gigId ?? null],
+        b.headcount, b.paymentRule, b.autoHours, b.startsAt, place.state, place.city, b.vettedOnly && !customSkill, customSkill, b.payType, b.paymentMethod, b.inviteWorkerId ?? null, b.workMode, b.gigId ?? null, config.fees.employerBps, config.fees.workerBps],
     );
     return jobView(await db.one(`${JOB_SELECT} WHERE j.id=$1`, [j.id]), { revealAddress: true });
 }
@@ -385,7 +387,7 @@ export async function fundJob(db: Db, userId: string, id: string) {
       if (!j) throw notFound("Job");
       if (j.hirer_id !== userId) throw forbidden();
       if (j.status !== "draft") return { status: j.status, alreadyFunded: true };
-      const totalKobo = inAppKobo(grossKobo(Number(j.rate_kobo), Number(j.hours_per_day), j.days, j.pay_type), j.payment_method) * j.headcount;
+      const totalKobo = inAppKobo(grossKobo(Number(j.rate_kobo), Number(j.hours_per_day), j.days, j.pay_type), j.payment_method, feesOf(j)) * j.headcount;
       if (totalKobo > 0) try {
         await post(q, {
           kind: "job_funding", idempotencyKey: `fund:${id}`, refType: "job", refId: id,
@@ -717,7 +719,7 @@ function moreMarketplaceRoutes(app: FastifyInstance, db: Db) {
 
   app.get("/v1/engagements", { preHandler: requireUser }, async (req) => {
     const rows = await db.query(
-      `SELECT e.*, j.title, j.area, j.address, j.lat, j.lng, j.payment_rule, j.payment_method, j.work_mode, j.category, CASE WHEN j.category='custom' THEN j.custom_skill ELSE c.name END AS category_name, c.high_safety,
+      `SELECT e.*, j.title, j.area, j.address, j.lat, j.lng, j.payment_rule, j.payment_method, j.work_mode, j.category, ${JOB_FEES}, CASE WHEN j.category='custom' THEN j.custom_skill ELSE c.name END AS category_name, c.high_safety,
               w.name AS worker_name, w.phone AS worker_phone, w.avatar_at AS worker_avatar_at, h.name AS hirer_name, h.phone AS hirer_phone, h.avatar_at AS hirer_avatar_at
          FROM engagements e JOIN jobs j ON j.id=e.job_id JOIN categories c ON c.slug=j.category
          JOIN users w ON w.id=e.worker_id JOIN users h ON h.id=e.hirer_id
@@ -750,7 +752,7 @@ function moreMarketplaceRoutes(app: FastifyInstance, db: Db) {
           reschedule: moves.get(s.id) ?? null,
           ...(isDirect(e.payment_method) ? {
             hirerPaidAt: s.hirer_paid_at, workerReceivedAt: s.worker_received_at, payProblemAt: s.pay_problem_at,
-            due: s.billable_minutes != null ? directSplit(shiftAmounts(Number(e.rate_kobo), s.billable_minutes, e.pay_type, e.days)) : null,
+            due: s.billable_minutes != null ? directSplit(shiftAmounts(Number(e.rate_kobo), s.billable_minutes, e.pay_type, e.days, feesOf(e))) : null,
           } : {}),
         })),
         // Reviews open when the whole job is over (no day still to come or unsettled) and at least one day was paid;

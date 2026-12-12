@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { Avatar } from "../Avatar";
 import { BackButton } from "../Back";
@@ -8,6 +8,7 @@ import { useAdminCounts } from "../AdminShell";
 import { fmtPhone } from "./Login";
 import { StarRow } from "../Stars";
 import { SkillPicker, refreshCategories, useCategories } from "../Skills";
+import { refreshFees } from "../fees";
 
 const errOf = (e: unknown, d: string) => (e as ApiError).problem?.title ?? d;
 const date = (iso: string) => new Date(iso).toLocaleDateString("en-NG", { day: "numeric", month: "short", year: "numeric" });
@@ -434,7 +435,7 @@ export function AdminDisputes() {
   useEffect(() => { setList(null); load(); }, [tab]);
 
   const open = (d: any, outcome: Outcome) => { setMinutes(String(Math.round(d.billableMinutes / 2 / 15) * 15 || 60)); setDecide({ d, outcome }); };
-  const partialKobo = (d: any, m: number) => Math.round((d.rateKobo * m) / 60 * 0.95);
+  const partialKobo = (d: any, m: number) => Math.round(((d.rateKobo * m) / 60) * (1 - (d.workerFeeBps ?? 500) / 10_000));
 
   return (
     <AdminPage title="Disputes" sub="Shifts where the worker or hirer disagreed. Payment is frozen until you decide. Promise: a call to both sides within 4 hours.">
@@ -493,7 +494,7 @@ export function AdminDisputes() {
           extra={decide.outcome === "pay_partial" ? (
             <label className="field"><span>Minutes to pay (max {decide.d.maxMinutes})</span>
               <input className="input mono" inputMode="numeric" value={minutes} onChange={(e) => setMinutes(e.target.value.replace(/\D/g, ""))} />
-              <small className="muted">{hrs(Number(minutes) || 0)} → about <b className="mono">{naira(partialKobo(decide.d, Number(minutes) || 0))}</b> to the worker after the 5% fee.</small>
+              <small className="muted">{hrs(Number(minutes) || 0)} → about <b className="mono">{naira(partialKobo(decide.d, Number(minutes) || 0))}</b> to the worker after the {(decide.d.workerFeeBps ?? 500) / 100}% fee.</small>
             </label>
           ) : undefined}
           onClose={() => setDecide(null)}
@@ -704,66 +705,163 @@ export function AdminAudit() {
 }
 
 // ------------------------------------------------------------------ Settings
+type SettingKind = "phone" | "pct" | "naira" | "number";
+interface SettingSpec { key: string; label: string; kind: SettingKind; unit?: string; step?: string; hint?: string; show?: (v: any, all: Record<string, any>) => ReactNode }
+interface SettingsEdit { values: Record<string, any>; defaults: Record<string, any>; changed: Record<string, { by: string; at: string }> }
+
+const showSetting = (f: SettingSpec, v: any, all: Record<string, any>): ReactNode => {
+  if (f.show) return f.show(v, all);
+  if (f.kind === "phone") return fmtPhone(`+${v}`);
+  if (f.kind === "pct") return `${v}%`;
+  if (f.kind === "naira") return naira(Number(v) * 100);
+  return f.unit ? `${v} ${f.unit}` : String(v);
+};
+const toInput = (f: SettingSpec, v: any) => (f.kind === "phone" ? `+${v}` : String(v));
+const fromInput = (f: SettingSpec, s: string) => (f.kind === "phone" ? s : s.trim() === "" ? NaN : Number(s.replace(/,/g, "")));
+
+/** One section of settings: shows the values; Edit opens a form for just this section. */
+function SettingsCard({ title, fields, edit, onSaved, note, children }: {
+  title: string; fields: SettingSpec[]; edit: SettingsEdit; onSaved: () => Promise<void>; note?: ReactNode; children?: ReactNode;
+}) {
+  const [form, setForm] = useState<Record<string, string> | null>(null);
+  const [why, setWhy] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const open = () => { setForm(Object.fromEntries(fields.map((f) => [f.key, toInput(f, edit.values[f.key])]))); setWhy(""); setErr(""); setSaved(false); };
+  const changes = form ? Object.fromEntries(fields.filter((f) => form[f.key] !== toInput(f, edit.values[f.key])).map((f) => [f.key, fromInput(f, form[f.key])])) : {};
+  const n = Object.keys(changes).length;
+
+  async function save(body: Record<string, unknown>) {
+    setBusy(true); setErr("");
+    try {
+      await api("PUT", "/v1/admin/settings", { changes: body, ...(why.trim() ? { note: why.trim() } : {}) });
+      await onSaved();
+      setForm(null); setSaved(true);
+    } catch (e) {
+      setErr(e instanceof ApiError ? e.message : "Couldn't save. Check your connection and try again.");
+    } finally { setBusy(false); }
+  }
+
+  return (
+    <div className="card stack">
+      <div className="row-between settings-head">
+        <h2>{title}</h2>
+        {!form && <button type="button" className="btn ghost sm" onClick={open}>Edit</button>}
+      </div>
+      {form ? (
+        <form className="stack" onSubmit={(e) => { e.preventDefault(); if (n) save(changes); }}>
+          {fields.map((f) => {
+            const isDefault = edit.values[f.key] === edit.defaults[f.key];
+            return (
+              <label key={f.key} className="field">
+                <span>{f.label}{f.unit && f.kind === "number" ? ` (${f.unit})` : f.kind === "pct" ? " (%)" : f.kind === "naira" ? " (₦)" : ""}</span>
+                <input className="input mono" inputMode={f.kind === "phone" ? "tel" : "decimal"} value={form[f.key]} onChange={(e) => setForm({ ...form, [f.key]: e.target.value })} />
+                {f.hint && <small className="muted">{f.hint}</small>}
+                {!isDefault && (
+                  <small className="muted">Default {showSetting(f, edit.defaults[f.key], edit.defaults)}.{" "}
+                    <button type="button" className="link-btn" disabled={busy} onClick={() => save({ [f.key]: null })}>Reset to default</button>
+                  </small>
+                )}
+              </label>
+            );
+          })}
+          {note}
+          <label className="field"><span>Note for the audit log (optional)</span>
+            <input className="input" value={why} maxLength={500} placeholder="Why this changed" onChange={(e) => setWhy(e.target.value)} />
+          </label>
+          {err && <p className="err" role="alert">{err}</p>}
+          <div className="row wrap-row">
+            <button className="btn primary sm" disabled={busy || !n}>{busy ? "Saving…" : n ? `Save ${n} change${n > 1 ? "s" : ""}` : "Save"}</button>
+            <button type="button" className="btn ghost sm" disabled={busy} onClick={() => setForm(null)}>Cancel</button>
+          </div>
+        </form>
+      ) : (
+        <>
+          <dl className="kv">
+            {fields.map((f) => {
+              const c = edit.changed[f.key];
+              return (
+                <Fragment key={f.key}>
+                  <dt>{f.label}</dt>
+                  <dd><span className="mono">{showSetting(f, edit.values[f.key], edit.values)}</span>
+                    {c && <span className="small muted"> · changed by {c.by}, {when(c.at)}</span>}</dd>
+                </Fragment>
+              );
+            })}
+          </dl>
+          {saved && <p className="small ok-text" role="status">Saved. It applies straight away.</p>}
+        </>
+      )}
+      {children}
+    </div>
+  );
+}
+
+const SUPPORT_FIELDS: SettingSpec[] = [
+  { key: "support.whatsappNumber", label: "WhatsApp number", kind: "phone", hint: "Shown under Me → Help, on the login screen and in SMS about suspensions, disputes and removed jobs." },
+];
+const FEE_FIELDS: SettingSpec[] = [
+  { key: "fees.employerPct", label: "Hirer fee", kind: "pct", show: (v) => `${v}% on top of pay` },
+  { key: "fees.workerPct", label: "Worker fee", kind: "pct", show: (v) => `${v}% of pay` },
+  { key: "fees.trainingCommissionPct", label: "Training commission", kind: "pct" },
+  { key: "fees.centreSharePct", label: "Practical test, centre's share", kind: "pct", show: (v) => `${v}% to the centre, ${Math.round((100 - v) * 100) / 100}% Hourpay` },
+];
+const SAFETY_FIELDS: SettingSpec[] = [
+  { key: "safety.matchThreshold", label: "Face match threshold", kind: "number", hint: "0.50 to 0.99. Higher is stricter: fewer impostors, more retries." },
+  { key: "safety.geofenceM", label: "Clock-in geofence", kind: "number", unit: "m", hint: "How close to the job a worker must be to clock in." },
+  { key: "safety.defaultShieldNaira", label: "Transaction Shield default", kind: "naira", hint: "Withdrawals at or above this need a fresh face check." },
+  { key: "safety.maxShieldNaira", label: "Transaction Shield highest", kind: "naira", hint: "Users can lower their shield but not raise it above this." },
+];
+const VETTING_FIELDS: SettingSpec[] = [
+  { key: "vetting.validityMonths", label: "Badge lasts", kind: "number", unit: "months" },
+  { key: "vetting.retakeCooldownDays", label: "Retake after fail", kind: "number", unit: "days" },
+  { key: "vetting.onlineQuestions", label: "Online test questions", kind: "number", unit: "questions" },
+  { key: "vetting.onlineMinutes", label: "Online test time", kind: "number", unit: "min" },
+  { key: "vetting.minBankSize", label: "Smallest question bank", kind: "number", unit: "questions", hint: "Below this, the online stage is skipped and it's practical only." },
+];
+const MARKET_FIELDS: SettingSpec[] = [
+  { key: "marketplace.offerTtlHours", label: "Offers expire after", kind: "number", unit: "h" },
+  { key: "marketplace.maxCounterRounds", label: "Counter-offer rounds", kind: "number" },
+];
+
 export function AdminSettings() {
   const [s, setS] = useState<any>(null);
-  useEffect(() => { api("GET", "/v1/admin/settings").then(setS); }, []);
+  const load = () => api("GET", "/v1/admin/settings").then(setS).then(() => { refreshFees(); });
+  useEffect(() => { load(); }, []);
   if (!s) return <p className="muted">Loading…</p>;
-  const wa = s.support.whatsappNumber;
+  const edit: SettingsEdit = s.edit;
+  const wa = String(edit.values["support.whatsappNumber"]);
   return (
-    <AdminPage title="Settings" sub="How Hourpay is configured. These values come from the server's environment; engineering changes them in a deploy.">
+    <AdminPage title="Settings" sub="Changes apply straight away and are recorded in the audit log. Keys, integrations and staff are managed elsewhere.">
       <div className="admin-cols">
         <div className="stack">
-          <div className="card stack">
-            <h2>Support on WhatsApp</h2>
+          <SettingsCard title="Support on WhatsApp" fields={SUPPORT_FIELDS} edit={edit} onSaved={load}>
             <dl className="kv">
-              <dt>Number</dt><dd><a className="mono strong" href={`https://wa.me/${wa.replace(/\D/g, "")}`} target="_blank" rel="noopener noreferrer">{fmtPhone(wa)}</a> <span className="muted small">({wa})</span></dd>
-              <dt>Inbox</dt><dd>{s.support.whatsappConnected ? <span className="ok-text">Connected to the WhatsApp Cloud API: replies go out from the console</span> : <span className="warn-text">Not connected yet: replies are logged only. Set WHATSAPP_TOKEN and WHATSAPP_PHONE_NUMBER_ID.</span>}</dd>
+              <dt>Inbox</dt><dd>{s.support.whatsappConnected ? <span className="ok-text">Connected to the WhatsApp Cloud API: replies go out from the console</span> : <span className="warn-text">Not connected yet: replies are logged only. Engineering sets WHATSAPP_TOKEN and WHATSAPP_PHONE_NUMBER_ID.</span>}</dd>
             </dl>
-            <p className="muted small">Shown to users under Me → Help, on the login screen, and in every SMS about suspensions, disputes and job removals.</p>
-            <Link className="btn secondary sm" to="/admin/support">Open support inbox</Link>
-          </div>
-          <div className="card stack">
-            <h2>Fees</h2>
-            <dl className="kv">
-              <dt>Hirer fee</dt><dd className="mono">{s.fees.employerPct}% on top of pay</dd>
-              <dt>Worker fee</dt><dd className="mono">{s.fees.workerPct}% of pay</dd>
-              <dt>Training</dt><dd className="mono">{s.fees.trainingCommissionPct}% commission</dd>
-              <dt>Practical test</dt><dd className="mono">{s.fees.centreSharePct}% to the centre, {100 - s.fees.centreSharePct}% Hourpay</dd>
-            </dl>
-          </div>
+            <div className="row wrap-row">
+              <a className="btn secondary sm" href={`https://wa.me/${wa.replace(/\D/g, "")}`} target="_blank" rel="noopener noreferrer">Open in WhatsApp</a>
+              <Link className="btn secondary sm" to="/admin/support">Open support inbox</Link>
+            </div>
+          </SettingsCard>
+          <SettingsCard title="Fees" fields={FEE_FIELDS} edit={edit} onSaved={load}
+            note={<p className="banner warn small">New fees apply to jobs posted, courses paid out and tests settled from now on. Jobs already posted keep the fees they were posted with, so money already in escrow is never short.</p>} />
           <div className="card stack">
             <h2>Staff</h2>
             <ul className="ledger">{s.admins.map((a: any) => <li key={a.id}><div><UserLink id={a.id} name={a.name} phone={a.phone} /><span className="small muted mono">{fmtPhone(a.phone)}</span></div><span className="small muted">{a.founding ? "Founding (ADMIN_PHONES)" : "Added in console"}</span></li>)}</ul>
-            <p className="muted small">To add staff, open their account under Users and choose "Make staff". They must be ID-verified.</p>
+            <p className="muted small">To add staff, open their account under Users and choose "Make staff". They must be ID-verified. Founding staff are set by engineering.</p>
+            <Link className="btn secondary sm" to="/admin/users">Open users</Link>
           </div>
         </div>
         <div className="stack">
-          <div className="card stack">
-            <h2>Safety & identity</h2>
-            <dl className="kv">
-              <dt>Face check provider</dt><dd className="mono">{s.safety.livenessProvider}</dd>
-              <dt>Match threshold</dt><dd className="mono">{s.safety.matchThreshold}</dd>
-              <dt>Clock-in geofence</dt><dd className="mono">{s.safety.geofenceM} m</dd>
-              <dt>Large Transaction Shield</dt><dd className="mono">{naira(s.safety.defaultShieldKobo)} default, {naira(s.safety.maxShieldKobo)} max</dd>
-            </dl>
-          </div>
-          <div className="card stack">
-            <h2>Vetting</h2>
-            <dl className="kv">
-              <dt>Badge lasts</dt><dd className="mono">{s.vetting.validityMonths} months</dd>
-              <dt>Retake after fail</dt><dd className="mono">{s.vetting.retakeCooldownDays} days</dd>
-              <dt>Online test</dt><dd className="mono">{s.vetting.onlineQuestions} questions, {s.vetting.onlineMinutes} min</dd>
-              <dt>Smallest question bank</dt><dd className="mono">{s.vetting.minBankSize}</dd>
-            </dl>
-          </div>
-          <div className="card stack">
-            <h2>Marketplace</h2>
-            <dl className="kv">
-              <dt>Offers expire after</dt><dd className="mono">{s.marketplace.offerTtlHours} h</dd>
-              <dt>Counter-offer rounds</dt><dd className="mono">{s.marketplace.maxCounterRounds}</dd>
-              <dt>AI job drafts</dt><dd>{s.ai.enabled ? <span className="mono">On · {s.ai.model}</span> : "Off (template fallback)"}</dd>
-            </dl>
-          </div>
+          <SettingsCard title="Safety & identity" fields={SAFETY_FIELDS} edit={edit} onSaved={load}>
+            <dl className="kv"><dt>Face check provider</dt><dd className="mono">{s.safety.livenessProvider} <span className="small muted">(set by engineering)</span></dd></dl>
+          </SettingsCard>
+          <SettingsCard title="Vetting" fields={VETTING_FIELDS} edit={edit} onSaved={load} />
+          <SettingsCard title="Marketplace" fields={MARKET_FIELDS} edit={edit} onSaved={load}>
+            <dl className="kv"><dt>AI job drafts</dt><dd>{s.ai.enabled ? <span className="mono">On · {s.ai.model}</span> : "Off (template fallback)"} <span className="small muted">(set by engineering)</span></dd></dl>
+          </SettingsCard>
         </div>
       </div>
     </AdminPage>

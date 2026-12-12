@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { feesOf, JOB_FEES } from "../lib/fees.js";
 import { z } from "zod";
 import type { Db, Q } from "../db.js";
 import { config } from "../config.js";
@@ -115,7 +116,7 @@ export function safetyRoutes(app: FastifyInstance, db: Db) {
     const id = (req.params as any).id as string;
     if (!/^[0-9a-f-]{36}$/i.test(id)) throw notFound("Shift");
     const s = await db.one(
-      `SELECT s.*, e.worker_id, e.hirer_id, e.rate_kobo, e.hours_per_day, e.pay_type, e.days AS eng_days, e.id AS eng_id, j.title, j.payment_method, j.area, j.city, j.address,
+      `SELECT s.*, e.worker_id, e.hirer_id, e.rate_kobo, e.hours_per_day, e.pay_type, e.days AS eng_days, e.id AS eng_id, j.title, j.payment_method, j.area, j.city, j.address, ${JOB_FEES},
               CASE WHEN j.category='custom' THEN j.custom_skill ELSE c.name END AS skill, c.high_safety,
               w.name AS worker_name, h.name AS hirer_name
          FROM shifts s JOIN engagements e ON e.id=s.engagement_id JOIN jobs j ON j.id=e.job_id JOIN categories c ON c.slug=j.category
@@ -139,12 +140,12 @@ export function safetyRoutes(app: FastifyInstance, db: Db) {
       job: { title: s.title, skill: s.skill, area: s.area, city: s.city, address: role === "worker" ? s.address : null, highSafety: !!s.high_safety },
       other: { role: role === "worker" ? "hirer" : "worker", name: shortName(role === "worker" ? s.hirer_name : s.worker_name) },
       rateKobo: Number(s.rate_kobo), hoursPerDay: Number(s.hours_per_day), payType: s.pay_type,
-      fees: { workerBps: config.fees.workerBps, employerBps: config.fees.employerBps },
+      fees: { workerBps: feesOf(s).workerBps, employerBps: feesOf(s).employerBps },
       // Cash/transfer days: the hirer pays the worker directly, then both confirm. due: for the clocked time, else a full day.
       payment: isDirect(s.payment_method) ? {
         method: s.payment_method, confirmHours: CASH.confirmHours,
         hirerPaidAt: s.hirer_paid_at, workerReceivedAt: s.worker_received_at, payProblemAt: s.pay_problem_at, payProblemUpheld: s.pay_problem_upheld,
-        due: directSplit(shiftAmounts(Number(s.rate_kobo), s.billable_minutes ?? Math.round(Number(s.hours_per_day) * 60), s.pay_type, s.eng_days)),
+        due: directSplit(shiftAmounts(Number(s.rate_kobo), s.billable_minutes ?? Math.round(Number(s.hours_per_day) * 60), s.pay_type, s.eng_days, feesOf(s))),
       } : { method: "wallet" },
       handshake: hs ? { id: hs.id, status: hs.status } : null,
       cancelled: s.cancelled_at ? { by: s.cancelled_by, reason: s.cancel_reason, at: s.cancelled_at } : null,
