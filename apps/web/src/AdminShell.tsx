@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, Suspense, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { Link, Navigate, NavLink, useLocation } from "react-router-dom";
 import { api, isLoggedIn } from "./api";
 import { useApp } from "./App";
@@ -126,7 +126,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
           </div>
         </nav>
         {open && <div className="admin-scrim" onClick={() => setOpen(false)} aria-hidden="true" />}
-        <main className="admin-main">{children}</main>
+        <main className="admin-main"><Suspense fallback={<p className="muted" role="status">Loading…</p>}>{children}</Suspense></main>
       </div>
     </CountsCtx.Provider>
   );

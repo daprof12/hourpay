@@ -12,6 +12,7 @@ import { Countdown, LevelStamp, TrustChip, type TrustChipData } from "../Trust";
 import { Stars } from "../Stars";
 import { MessageButton } from "./Messages";
 import { Avatar } from "../Avatar";
+import { GigsBrowse } from "./Gigs";
 
 interface HireCard { id: string; name: string; avatarUrl: string | null; kycLevel: number; acceptsCash: boolean;
   skills: { category: string; categoryName: string; rateKobo: number; vetted: boolean; highSafety: boolean; needsVerifiedPlus: boolean }[] }
@@ -529,6 +530,22 @@ type WorkerChip = "near" | "vplus" | "rated" | "trusted" | "rehired" | "experien
 const WORKER_CHIP: Record<WorkerChip, string> = { near: "Within 5 km", vplus: "Verified+", rated: "★ 4.5+", trusted: "Trust 70+", rehired: "Rehired", experienced: "5+ jobs done" };
 
 /** Hirer: verified workers near you (or in your chosen states/cities), by trade. */
+/** Hire → Nearby: workers around you, or ready-made gigs to book. The choice is kept in the link (?view=gigs). */
+export function HireNearby() {
+  const [params, setParams] = useSearchParams();
+  const view = params.get("view") === "gigs" ? "gigs" : "workers";
+  const pick = (v: "workers" | "gigs") => { const n = new URLSearchParams(v === "gigs" ? params : undefined); v === "gigs" ? n.set("view", "gigs") : n.delete("view"); setParams(n, { replace: true }); };
+  return (
+    <>
+      <div className="seg block nearby-switch" role="tablist" aria-label="Find people">
+        <button role="tab" aria-pressed={view === "workers"} aria-selected={view === "workers"} onClick={() => pick("workers")}>Workers</button>
+        <button role="tab" aria-pressed={view === "gigs"} aria-selected={view === "gigs"} onClick={() => pick("gigs")}>Gigs</button>
+      </div>
+      {view === "gigs" ? <GigsBrowse /> : <NearbyWorkers />}
+    </>
+  );
+}
+
 export function NearbyWorkers() {
   const [cats, setCats] = useState<Category[]>([]);
   const [category, setCategory] = useState("");

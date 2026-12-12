@@ -684,7 +684,7 @@ function moreMarketplaceRoutes(app: FastifyInstance, db: Db) {
       const gig = actor === "worker" ? await db.one(`SELECT gig_id FROM jobs WHERE id=$1 AND gig_id IS NOT NULL AND filled=0`, [o.job_id]) : null;
       const closed = gig ? await db.tx((q) => closeJob(q, o.job_id, "The worker declined the gig booking")) : null;
       if (closed) {
-        await tell(`Gig booking declined: "${info.title}"`, `${myName} can't take this one. ${naira(closed.refundedKobo)} is back in your wallet. Other gigs are in Gigs.`, { kind: "payment", link: "/gigs", outside: "always" });
+        await tell(`Gig booking declined: "${info.title}"`, `${myName} can't take this one. ${naira(closed.refundedKobo)} is back in your wallet. Other gigs are in Hire → Nearby → Gigs.`, { kind: "payment", link: "/hire/workers?view=gigs", outside: "always" });
         return { status: "declined", refundedKobo: closed.refundedKobo };
       }
       await tell(`Offer declined: "${info.title}"`, `${myName} declined. ${actor === "hirer" ? "Other jobs are waiting in Find work." : "Other workers can still offer."}`);

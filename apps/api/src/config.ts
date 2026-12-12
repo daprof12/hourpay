@@ -13,12 +13,22 @@ export const config = {
   isProd,
   port: Number(env.PORT ?? 4000),
   // Postgres connection string for production. Empty → embedded PGlite (real Postgres in WASM) for local dev.
-  databaseUrl: env.DATABASE_URL ?? "",
+  databaseUrl: isProd ? required("DATABASE_URL", "") : env.DATABASE_URL ?? "", // production: managed Postgres only (no embedded fallback)
   pgliteDir: env.PGLITE_DIR ?? "./.data/pg",
   jwtSecret: required("JWT_SECRET", "dev-only-secret-change-me-0123456789abcdef"),
   accessTtlSec: 15 * 60,
   refreshTtlSec: 30 * 24 * 3600,
   otpDevEcho: !isProd && env.OTP_DEV_ECHO !== "false", // return OTP in API response in dev only
+  // SMS-pumping guard on /v1/auth/otp/request (on top of the 60 s per-phone cooldown). Shared networks (campus,
+  // office, mobile carrier NAT) put many people behind one IP, so the per-IP limits are generous.
+  otpLimits: {
+    perIp10Min: Number(env.OTP_LIMIT_IP_10MIN ?? 10),
+    perIpDay: Number(env.OTP_LIMIT_IP_DAY ?? 60),
+    globalHour: Number(env.OTP_LIMIT_GLOBAL_HOUR ?? 3000), // circuit breaker across all IPs
+  },
+  // Proxy hops in front of the API whose X-Forwarded-For we trust. Production: Cloudflare → load balancer = 2.
+  // Never "true" in production: that lets any caller forge their IP (and dodge the limits above).
+  trustProxy: env.TRUST_PROXY_HOPS ? Number(env.TRUST_PROXY_HOPS) : isProd ? 2 : true,
   // Staff phones (E.164). Required in production: no default admin there. Removing a phone revokes admin at once.
   adminPhones: required("ADMIN_PHONES", "+2348000000000").split(",").map((s) => s.trim()).filter(Boolean),
   webOrigin: env.WEB_ORIGIN ?? "http://localhost:5173",

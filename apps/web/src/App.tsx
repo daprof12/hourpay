@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, lazy, useCallback, useContext, useEffect, useState, type ComponentType, type ReactNode } from "react";
 import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { api, isLoggedIn, saveTokens, setOnLoggedOut } from "./api";
 import { LivenessHost } from "./Liveness";
@@ -7,8 +7,8 @@ import { OfflineBanner } from "./Offline";
 import { Login } from "./pages/Login";
 import { Onboarding } from "./pages/Onboarding";
 import { Feed, JobDetail } from "./pages/Worker";
-import { MyJobs, NearbyWorkers, PostJob } from "./pages/Hire";
-import { GigDetail, GigsBrowse, MyGigs } from "./pages/Gigs";
+import { HireNearby, MyJobs, PostJob } from "./pages/Hire";
+import { GigDetail, MyGigs } from "./pages/Gigs";
 import { ImpactPage, Performance } from "./pages/Performance";
 import { Work, HandshakePage } from "./pages/Work";
 import { ShiftPage } from "./pages/Shift";
@@ -18,18 +18,12 @@ import { Statement } from "./pages/Statement";
 import { Wallet } from "./pages/Wallet";
 import { WalletAdded } from "./PayIn";
 import { Me, Support } from "./pages/Me";
-import { AdminSupport } from "./pages/AdminSupport";
 import { AdminShell } from "./AdminShell";
-import { AdminSocial } from "./pages/AdminSocial";
-import { CrmAutomations, CrmCampaigns, CrmContact, CrmContacts, CrmDashboard, CrmPipeline, CrmSequences, CrmSettings, CrmTasks, CrmTemplates } from "./pages/AdminCrm";
-import { AdminChatReports } from "./pages/AdminChatReports";
 import { Landing } from "./pages/Landing";
-import { AdminAudit, AdminCustomRequests, AdminDisputes, AdminJobs, AdminPayouts, AdminSafety, AdminSettings, AdminUserDetail, AdminUsers, AdminCentres } from "./pages/AdminOps";
 import { AssessmentPage, Grow, TestPage } from "./pages/Grow";
 import { AdminBusinesses, BusinessConsole } from "./pages/Business";
 import { PublicBusiness, PublicProfile } from "./pages/Profile";
 import { CertificatePage } from "./pages/Certificate";
-import { AdminOverview, AdminQuestions, AdminSkills, AdminTraining, AdminVetting } from "./pages/Admin";
 import { Logo } from "./Logo";
 import { Messages, ThreadPage } from "./pages/Messages";
 import { Notifications } from "./pages/Alerts";
@@ -37,6 +31,42 @@ import { hasPushSubscription, registerServiceWorker, showSystemNotification } fr
 import { captureAcquisition, sendAcquisition } from "./acquisition";
 
 captureAcquisition();
+
+/** Load one named export of a page module on first use (its own download chunk). */
+function page<M>(load: () => Promise<M>, name: keyof M) {
+  return lazy(async () => ({ default: (await load())[name] as unknown as ComponentType }));
+}
+const adminOps = () => import("./pages/AdminOps");
+const adminCore = () => import("./pages/Admin");
+const adminCrm = () => import("./pages/AdminCrm");
+const AdminOverview = page(adminCore, "AdminOverview");
+const AdminQuestions = page(adminCore, "AdminQuestions");
+const AdminSkills = page(adminCore, "AdminSkills");
+const AdminTraining = page(adminCore, "AdminTraining");
+const AdminVetting = page(adminCore, "AdminVetting");
+const AdminAudit = page(adminOps, "AdminAudit");
+const AdminCustomRequests = page(adminOps, "AdminCustomRequests");
+const AdminDisputes = page(adminOps, "AdminDisputes");
+const AdminJobs = page(adminOps, "AdminJobs");
+const AdminPayouts = page(adminOps, "AdminPayouts");
+const AdminSafety = page(adminOps, "AdminSafety");
+const AdminSettings = page(adminOps, "AdminSettings");
+const AdminUserDetail = page(adminOps, "AdminUserDetail");
+const AdminUsers = page(adminOps, "AdminUsers");
+const AdminCentres = page(adminOps, "AdminCentres");
+const AdminSupport = page(() => import("./pages/AdminSupport"), "AdminSupport");
+const AdminSocial = page(() => import("./pages/AdminSocial"), "AdminSocial");
+const AdminChatReports = page(() => import("./pages/AdminChatReports"), "AdminChatReports");
+const CrmAutomations = page(adminCrm, "CrmAutomations");
+const CrmCampaigns = page(adminCrm, "CrmCampaigns");
+const CrmContact = page(adminCrm, "CrmContact");
+const CrmContacts = page(adminCrm, "CrmContacts");
+const CrmDashboard = page(adminCrm, "CrmDashboard");
+const CrmPipeline = page(adminCrm, "CrmPipeline");
+const CrmSequences = page(adminCrm, "CrmSequences");
+const CrmSettings = page(adminCrm, "CrmSettings");
+const CrmTasks = page(adminCrm, "CrmTasks");
+const CrmTemplates = page(adminCrm, "CrmTemplates");
 
 export interface MeData {
   id: string;
@@ -109,7 +139,6 @@ function Shell({ children }: { children: ReactNode }) {
   const hireNav = [
     { to: "/hire", label: "My jobs", icon: "M3 7h18v13H3zM8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" },
     { to: "/hire/workers", label: "Nearby", icon: "M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21zM12 7.5a2 2 0 1 0 0 4 2 2 0 0 0 0-4z" },
-    { to: "/gigs", label: "Gigs", icon: "M4 7h16v12H4zM9 7V4h6v3M4 12h16" },
     { to: "/work", label: "Visits", icon: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2" },
     { to: "/wallet", label: "Wallet", icon: "M3 6h18v13H3zM16 12h2" },
   ];
@@ -117,7 +146,7 @@ function Shell({ children }: { children: ReactNode }) {
   return (
     <div className="shell">
       <header className="topbar">
-        <div className="logo"><Logo height={28} /></div>
+        <NavLink to={mode === "hire" ? "/hire" : "/jobs"} end className="logo logo-link" aria-label={mode === "hire" ? "Home: My jobs" : "Home: Jobs"}><Logo height={28} /></NavLink>
         <div className="topbar-right">
           <div className="seg" role="group" aria-label="Mode">
             <button aria-pressed={mode === "work"} onClick={() => setMode("work")}>Find work</button>
@@ -199,6 +228,14 @@ function Gate({ children }: { children: ReactNode }) {
   return <Shell>{children}</Shell>;
 }
 
+/** Gigs now live in Hire → Nearby (Workers | Gigs). Old /gigs links keep their filters. */
+function GigsRedirect() {
+  const { search } = useLocation();
+  const q = new URLSearchParams(search);
+  q.set("view", "gigs");
+  return <Navigate to={`/hire/workers?${q}`} replace />;
+}
+
 function Root() {
   const [me, setMe] = useState<MeData | null>(null);
   const [mode, setModeState] = useState<Mode>((localStorage.getItem("hp.mode") as Mode) ?? "work");
@@ -260,8 +297,8 @@ function Root() {
         <Route path="/jobs/:id" element={<Gate><JobDetail /></Gate>} />
         <Route path="/hire" element={<Gate><MyJobs /></Gate>} />
         <Route path="/hire/new" element={<Gate><PostJob /></Gate>} />
-        <Route path="/hire/workers" element={<Gate><NearbyWorkers /></Gate>} />
-        <Route path="/gigs" element={<Gate><GigsBrowse /></Gate>} />
+        <Route path="/hire/workers" element={<Gate><HireNearby /></Gate>} />
+        <Route path="/gigs" element={<GigsRedirect />} />
         <Route path="/gigs/mine" element={<Gate><MyGigs /></Gate>} />
         <Route path="/gigs/:id" element={<Gate><GigDetail /></Gate>} />
         <Route path="/me/performance" element={<Gate><Performance /></Gate>} />

@@ -38,6 +38,8 @@ a { color: var(--brand-text); }
 .topbar { position: sticky; top: 0; z-index: var(--z-sticky); display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) var(--space-4); background: var(--bg-canvas); border-bottom: 1px solid var(--line-subtle); }
 .logo { display: flex; align-items: center; gap: var(--space-2); font-weight: var(--weight-bold); font-size: var(--text-lg); letter-spacing: -0.02em; }
 .logo.lg { font-size: var(--text-2xl); }
+.logo-link { text-decoration: none; color: inherit; width: fit-content; border-radius: var(--radius-sm, 6px); }
+.logo-link:focus-visible { outline: 2px solid var(--brand); outline-offset: 4px; }
 .seg { display: inline-flex; padding: 3px; background: var(--bg-sunken); border-radius: var(--radius-full); border: 1px solid var(--line-subtle); }
 .seg button { border: 0; background: transparent; color: var(--text-secondary); font: inherit; font-size: var(--text-sm); font-weight: var(--weight-medium); padding: 6px 14px; border-radius: var(--radius-full); cursor: pointer; min-height: 32px; text-transform: capitalize; }
 .seg button[aria-pressed="true"] { background: var(--bg-surface); color: var(--text-primary); box-shadow: var(--shadow-raise); }
@@ -842,3 +844,6 @@ img.avatar.photo { object-fit: cover; background: var(--bg-sunken); padding: 0; 
 .danger-text { color: var(--danger, #a32a19); }
 .row.gap-sm { display: flex; gap: var(--space-2); align-items: center; flex-wrap: wrap; }
 .row-between.wrap { flex-wrap: wrap; gap: var(--space-2); }
+
+/* Hire → Nearby: Workers | Gigs */
+.nearby-switch { margin-bottom: var(--space-3); }

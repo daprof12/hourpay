@@ -61,10 +61,11 @@ export function AvatarEditor({ name, url, onChange, toast }: { name?: string | n
         </span>
       </button>
       <input ref={input} type="file" accept="image/*" hidden onChange={(e) => pick(e.target.files?.[0])} />
-      <div className="row wrap avatar-actions">
-        <button type="button" className="linklike small" disabled={busy} onClick={() => input.current?.click()}>{busy ? "Saving…" : url ? "Change photo" : "Add photo"}</button>
-        {url && <button type="button" className="linklike small muted" disabled={busy} onClick={remove}>Remove</button>}
-      </div>
+      {(busy || url) && (
+        <div className="row wrap avatar-actions">
+          {busy ? <span className="small muted">Saving…</span> : <button type="button" className="linklike small muted" onClick={remove}>Remove</button>}
+        </div>
+      )}
     </div>
   );
 }

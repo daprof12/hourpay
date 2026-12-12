@@ -74,12 +74,28 @@ export async function requireAdmin(req: FastifyRequest) {
 
 export function authRoutes(app: FastifyInstance, db: Db) {
   authDb = db;
-  // Per-phone cooldown + attempt limits below; per-IP/device limits belong at the edge (Cloudflare WAF).
+  // Limits: 60 s per phone, 5 attempts per code, and per caller IP + a platform-wide hourly cap (SMS pumping).
+  // Cloudflare WAF rate rules sit in front of this in production; these hold even if the edge is bypassed.
   app.post("/v1/auth/otp/request", async (req) => {
     const { phone: raw } = z.object({ phone: z.string() }).parse(req.body);
     const phone = normalizeNgPhone(raw);
     const prev = await db.one(`SELECT sent_at FROM otps WHERE phone=$1 AND sent_at > now() - interval '60 seconds'`, [phone]);
     if (prev) throw new ApiError(429, "otp_cooldown", "Please wait a minute before requesting another code");
+    const lim = config.otpLimits;
+    const use = await db.one<{ ip10: number; ipday: number; hour: number }>(
+      `SELECT count(*) FILTER (WHERE ip=$1 AND sent_at > now() - interval '10 minutes')::int AS ip10,
+              count(*) FILTER (WHERE ip=$1)::int AS ipday,
+              count(*) FILTER (WHERE sent_at > now() - interval '1 hour')::int AS hour
+         FROM otp_sends WHERE sent_at > now() - interval '1 day'`, [req.ip]);
+    if (use!.hour >= lim.globalHour) {
+      req.log.error({ hour: use!.hour }, "otp global hourly cap reached");
+      throw new ApiError(503, "otp_busy", "Sign-in codes are busy right now. Please try again in a few minutes");
+    }
+    if (use!.ip10 >= lim.perIp10Min || use!.ipday >= lim.perIpDay) {
+      req.log.warn({ ip: req.ip }, "otp per-ip limit");
+      throw new ApiError(429, "otp_ip_limit", "Too many codes requested from this network. Please try again later");
+    }
+    await db.query(`INSERT INTO otp_sends (ip) VALUES ($1)`, [req.ip]);
     const code = randomDigits(6);
     await db.query(
       `INSERT INTO otps (phone, code_hash, expires_at, attempts, sent_at) VALUES ($1,$2, now() + interval '5 minutes', 0, now())

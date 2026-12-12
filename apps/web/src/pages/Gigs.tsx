@@ -101,7 +101,7 @@ export function GigDetail() {
   const [busy, setBusy] = useState(false);
   const [b, setB] = useState({ brief: "", startsAt: tomorrow9(), area: "", address: "", state: "", city: "" });
   useEffect(() => { api<Gig>("GET", `/v1/gigs/${id}`).then(setG).catch((e) => setErr((e as ApiError).problem?.title ?? "Gig not found")); }, [id]);
-  if (!g) return <section><BackButton to="/gigs" label="Gigs" /><p className="muted">{err || "Loading…"}</p></section>;
+  if (!g) return <section><BackButton to="/hire/workers?view=gigs" label="Gigs" /><p className="muted">{err || "Loading…"}</p></section>;
   const remote = g.workMode === "remote";
   const total = g.payType === "fixed" ? g.priceKobo : g.priceKobo * g.hours * g.deliveryDays;
   const fee = Math.round(total * 0.1);
@@ -126,7 +126,7 @@ export function GigDetail() {
 
   return (
     <section>
-      <BackButton to={g.mine ? "/gigs/mine" : "/gigs"} label={g.mine ? "My gigs" : "Gigs"} />
+      <BackButton to={g.mine ? "/gigs/mine" : "/hire/workers?view=gigs"} label={g.mine ? "My gigs" : "Gigs"} />
       <div className="card stack">
         <div className="row wrap small">
           <span className="chip">{g.categoryName}</span>
@@ -147,7 +147,7 @@ export function GigDetail() {
           </div>
         )}
       </div>
-      {g.mine ? <p className="banner info">This is your gig. Hirers see it in Gigs. <Link to="/gigs/mine">Manage your gigs</Link></p> : (
+      {g.mine ? <p className="banner info">This is your gig. Hirers see it in Hire → Nearby → Gigs. <Link to="/gigs/mine">Manage your gigs</Link></p> : (
         <div className="card stack">
           <h2>Book this gig</h2>
           <label className="field"><span>What do you need? (the worker sees this)</span>

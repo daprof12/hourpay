@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { api, ApiError, saveTokens } from "../api";
 import { useApp } from "../App";
 import { Logo } from "../Logo";
@@ -41,7 +41,8 @@ export function Login() {
       sessionStorage.removeItem("hp.suspended");
       setSuspended(false);
       await reload();
-      nav("/jobs");
+      const who = await api<{ role?: string }>("GET", "/v1/me").catch(() => null);
+      nav(who?.role === "admin" ? "/admin" : localStorage.getItem("hp.mode") === "hire" ? "/hire" : "/jobs");
     } catch (e) {
       if ((e as ApiError).problem?.code === "account_suspended") setSuspended(true);
       else setErr((e as ApiError).problem?.title ?? "Couldn't verify the code");
@@ -53,7 +54,7 @@ export function Login() {
   return (
     <div className="auth">
       <div className="auth-card">
-        <div className="logo lg"><Logo height={44} /></div>
+        <Link to="/welcome" className="logo lg logo-link" aria-label="Hourpay home page"><Logo height={44} /></Link>
         <p className="overline">Set your rate · Get paid by the hour</p>
         <h1>{step === "phone" ? "Welcome" : "Enter your code"}</h1>
         {suspended && (

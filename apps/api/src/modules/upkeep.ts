@@ -15,6 +15,7 @@ export const START_GRACE_HOURS = 6; // after this long past the start, nobody ne
 const DEBT_WARN_DAYS = 2;
 
 export async function runUpkeep(db: Db) {
+  await db.query(`DELETE FROM otp_sends WHERE sent_at < now() - interval '2 days'`); // OTP rate-limit log
   // 1. Started long ago and still open.
   const stale = await db.query(
     `SELECT id FROM jobs WHERE status='live' AND starts_at < now() - make_interval(hours => $1) LIMIT 100`, [START_GRACE_HOURS]);
@@ -44,8 +45,8 @@ export async function runUpkeep(db: Db) {
     await notify(db, r.hirerId, {
       kind: "payment", ref: `closed:${g.id}`, outside: "always",
       title: `No answer on your gig booking`,
-      body: `The worker didn't reply to "${r.title}" in time.${r.refundedKobo ? ` ${naira(r.refundedKobo)} is back in your wallet.` : ""} Other gigs are in Gigs.`,
-      link: "/gigs",
+      body: `The worker didn't reply to "${r.title}" in time.${r.refundedKobo ? ` ${naira(r.refundedKobo)} is back in your wallet.` : ""} Other gigs are in Hire → Nearby → Gigs.`,
+      link: "/hire/workers?view=gigs",
     });
   }
 
