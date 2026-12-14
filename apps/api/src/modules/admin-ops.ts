@@ -11,6 +11,7 @@ import { avatarUrl } from "./avatars.js";
 import { cashRecordFor, debtOf } from "./cash.js";
 import { feesOf, JOB_FEES } from "../lib/fees.js";
 import { settingsEditView } from "./settings.js";
+import { refreshUserPlaces } from "../lib/userPlace.js";
 
 /**
  * Admin operations: users (suspend, reinstate, role), jobs (take down + refund), disputed shifts (pay, part-pay, refund),
@@ -25,10 +26,12 @@ const n = (v: unknown) => Number(v ?? 0);
 export function adminOpsRoutes(app: FastifyInstance, db: Db) {
   // ---------------------------------------------------------------- Users
   app.get("/v1/admin/users", { preHandler: requireAdmin }, async (req) => {
-    const q = z.object({ q: z.string().trim().max(60).optional(), status: z.enum(["active", "suspended"]).optional(), role: z.enum(["user", "admin"]).optional(), kyc: z.enum(["0", "1"]).optional() }).parse(req.query ?? {});
+    const q = z.object({ q: z.string().trim().max(60).optional(), status: z.enum(["active", "suspended"]).optional(), role: z.enum(["user", "admin"]).optional(), kyc: z.enum(["0", "1"]).optional(),
+      state: z.string().trim().max(40).optional(), city: z.string().trim().max(60).optional(), unplaced: z.enum(["1"]).optional() }).parse(req.query ?? {});
+    if (q.state || q.unplaced) await refreshUserPlaces(db, { limit: 2000 });
     const term = q.q && q.q.length >= 2 ? q.q : null;
     const rows = await db.query(
-      `SELECT u.id, u.name, u.phone, u.role, u.kyc_level, u.status, u.handle, u.created_at,
+      `SELECT u.id, u.name, u.phone, u.role, u.kyc_level, u.status, u.handle, u.created_at, u.state, u.city, u.place_source,
               (SELECT count(*)::int FROM worker_skills s WHERE s.user_id=u.id) AS skills,
               (SELECT count(*)::int FROM jobs j WHERE j.hirer_id=u.id) AS jobs_posted,
               (SELECT count(*)::int FROM shifts sh JOIN engagements e ON e.id=sh.engagement_id WHERE e.worker_id=u.id AND sh.status='approved') AS shifts_paid,
@@ -36,17 +39,21 @@ export function adminOpsRoutes(app: FastifyInstance, db: Db) {
          FROM users u
         WHERE ($1::text IS NULL OR u.name ILIKE '%'||$1||'%' OR u.phone LIKE '%'||$2||'%' OR u.handle ILIKE $1||'%')
           AND ($3::text IS NULL OR u.status=$3) AND ($4::text IS NULL OR u.role=$4) AND ($5::int IS NULL OR u.kyc_level >= $5)
+          AND ($6::text IS NULL OR u.state=$6) AND ($7::text IS NULL OR u.city=$7) AND ($8::boolean IS NOT TRUE OR u.state IS NULL)
         ORDER BY u.created_at DESC LIMIT 100`,
-      [term, term?.replace(/\D/g, "") || "x", q.status ?? null, q.role ?? null, q.kyc ? Number(q.kyc) : null],
+      [term, term?.replace(/\D/g, "") || "x", q.status ?? null, q.role ?? null, q.kyc ? Number(q.kyc) : null, q.state || null, q.state && q.city ? q.city : null, q.unplaced === "1"],
     );
     return rows.map((r) => ({
       id: r.id, name: r.name, phone: r.phone, role: r.role, kycLevel: r.kyc_level, status: r.status, handle: r.handle, createdAt: r.created_at,
       skills: r.skills, jobsPosted: r.jobs_posted, shiftsPaid: r.shifts_paid, availableKobo: n(r.available),
+      place: r.state ? { state: r.state, city: r.city, source: r.place_source } : null,
     }));
   });
 
   app.get("/v1/admin/users/:id", { preHandler: requireAdmin }, async (req) => {
     const id = (req.params as any).id;
+    if (!/^[0-9a-f-]{36}$/i.test(String(id))) throw notFound("User");
+    await refreshUserPlaces(db, { ids: [id] });
     const u = await db.one(`SELECT * FROM users WHERE id=$1`, [id]);
     if (!u) throw notFound("User");
     const [skills, jobs, work, withdrawals, safety, tickets, businesses, history, overrides] = await Promise.all([
@@ -67,6 +74,7 @@ export function adminOpsRoutes(app: FastifyInstance, db: Db) {
     ]);
     return {
       id: u.id, name: u.name, phone: u.phone, role: u.role, kycLevel: u.kyc_level, ninLast4: u.nin_last4, status: u.status,
+      place: u.state ? { state: u.state, city: u.city, source: u.place_source, at: u.place_at } : null,
       suspendedAt: u.suspended_at, suspendedReason: u.suspended_reason, handle: u.handle, profilePublic: u.profile_public, createdAt: u.created_at,
       protectedAdmin: config.adminPhones.includes(u.phone),
       avatarUrl: avatarUrl(u.id, u.avatar_at),
@@ -139,20 +147,22 @@ export function adminOpsRoutes(app: FastifyInstance, db: Db) {
 
   // ---------------------------------------------------------------- Jobs
   app.get("/v1/admin/jobs", { preHandler: requireAdmin }, async (req) => {
-    const q = z.object({ q: z.string().trim().max(60).optional(), status: z.string().optional() }).parse(req.query ?? {});
+    const q = z.object({ q: z.string().trim().max(60).optional(), status: z.string().optional(), state: z.string().trim().max(40).optional(), city: z.string().trim().max(60).optional(),
+      mode: z.enum(["onsite", "remote"]).optional(), category: z.string().trim().max(60).optional() }).parse(req.query ?? {});
     const rows = await db.query(
-      `SELECT j.id, j.title, j.status, j.rate_kobo, j.pay_type, j.hours_per_day, j.days, j.headcount, j.filled, j.area, j.city, j.state, j.created_at, j.starts_at, j.removed_reason, j.payment_method, j.invited_worker_id IS NOT NULL AS direct_hire,
+      `SELECT j.id, j.title, j.status, j.rate_kobo, j.pay_type, j.hours_per_day, j.days, j.headcount, j.filled, j.area, j.city, j.state, j.created_at, j.starts_at, j.removed_reason, j.payment_method, j.invited_worker_id IS NOT NULL AS direct_hire, j.work_mode,
               CASE WHEN j.category='custom' THEN j.custom_skill ELSE c.name END AS category_name, j.category = 'custom' AS custom, u.id AS hirer_id, u.name AS hirer, u.phone AS hirer_phone, u.status AS hirer_status,
               (SELECT count(*)::int FROM offers o WHERE o.job_id=j.id AND o.status='pending') AS pending_offers,
               (SELECT balance_kobo FROM ledger_accounts a WHERE a.owner_type='job' AND a.owner_id=j.id::text AND a.kind='escrow') AS escrow
          FROM jobs j JOIN categories c ON c.slug=j.category JOIN users u ON u.id=j.hirer_id
         WHERE ($1::text IS NULL OR j.status=$1) AND ($2::text IS NULL OR j.title ILIKE '%'||$2||'%' OR u.name ILIKE '%'||$2||'%' OR j.area ILIKE '%'||$2||'%')
+          AND ($3::text IS NULL OR (j.state=$3 AND j.work_mode='onsite')) AND ($4::text IS NULL OR j.city=$4) AND ($5::text IS NULL OR j.work_mode=$5) AND ($6::text IS NULL OR j.category=$6)
         ORDER BY j.created_at DESC LIMIT 100`,
-      [q.status || null, q.q && q.q.length >= 2 ? q.q : null],
+      [q.status || null, q.q && q.q.length >= 2 ? q.q : null, q.state || null, q.state && q.city ? q.city : null, q.mode ?? null, q.category || null],
     );
     return rows.map((r) => ({
       id: r.id, title: r.title, status: r.status, categoryName: r.category_name, custom: r.custom, rateKobo: n(r.rate_kobo), payType: r.pay_type, hoursPerDay: Number(r.hours_per_day), days: r.days,
-      headcount: r.headcount, filled: r.filled, place: [r.area, r.city, r.state].filter(Boolean).join(", "), createdAt: r.created_at, startsAt: r.starts_at,
+      headcount: r.headcount, filled: r.filled, place: r.work_mode === "remote" ? "Remote (online)" : [...new Set([r.area, r.city, r.state].filter(Boolean))].join(", "), remote: r.work_mode === "remote", createdAt: r.created_at, startsAt: r.starts_at,
       removedReason: r.removed_reason, pendingOffers: r.pending_offers, escrowKobo: n(r.escrow), paymentMethod: r.payment_method, directHire: r.direct_hire,
       hirer: { id: r.hirer_id, name: r.hirer, phone: r.hirer_phone, status: r.hirer_status },
     }));

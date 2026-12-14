@@ -75,6 +75,7 @@ export function Login() {
             </label>
             {err && <p className="err" role="alert">{err}</p>}
             <button className="btn primary block lg" disabled={busy}>{busy ? "Sending…" : "Continue"}</button>
+            <p className="small muted center-text">By continuing you agree to Hourpay's <Link to="/terms">Terms</Link> and <Link to="/privacy">Privacy Policy</Link>.</p>
           </form>
         ) : (
           <form onSubmit={verify} className="stack">

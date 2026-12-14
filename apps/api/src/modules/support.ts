@@ -5,8 +5,9 @@ import type { Db, Q } from "../db.js";
 import { config } from "../config.js";
 import { ApiError, conflict, hmacHex, notFound, safeEqual, shortRef } from "../lib/util.js";
 import { requireAdmin, requireUser } from "./auth.js";
-import { whatsappDeliveryFailed } from "./outreach.js";
-import { sendWhatsAppText } from "./messaging.js";
+import { templateText, whatsappDeliveryFailed } from "./outreach.js";
+import { sendWhatsAppTemplate, sendWhatsAppText } from "./messaging.js";
+import { kickSafetyPager } from "./safety-oncall.js";
 
 /**
  * Customer support over WhatsApp (Meta WhatsApp Business Cloud API).
@@ -49,8 +50,9 @@ function textOf(m: InboundMessage): string {
   return m.text?.body ?? m.button?.text ?? m.interactive?.button_reply?.title ?? m.interactive?.list_reply?.title ?? `[${m.type} message]`;
 }
 
-async function reply(q: Q, ticketId: string, to: string, body: string, agentId: string | null, direction: "out" | "system" = "out") {
-  const r = await sendWhatsAppText(to, body);
+async function reply(q: Q, ticketId: string, to: string, body: string, agentId: string | null, direction: "out" | "system" = "out", viaTemplate = false) {
+  // Outside the 24 h window WhatsApp only delivers approved templates: the "update" template carries the text as {{1}}.
+  const r = viaTemplate ? await sendWhatsAppTemplate(to, config.whatsapp.templates.update, [templateText(body)]) : await sendWhatsAppText(to, body);
   await q.query(
     `INSERT INTO support_messages (ticket_id, direction, body, wa_message_id, agent_id, delivery) VALUES ($1,$2,$3,$4,$5,$6)`,
     [ticketId, direction, body, r.id ?? null, agentId, r.delivery],
@@ -81,6 +83,7 @@ export async function handleInbound(db: Db, m: InboundMessage, profileName?: str
     if (SAFETY_WORDS.test(body)) {
       await q.query(`UPDATE support_tickets SET priority='urgent' WHERE id=$1`, [t.id]);
       await q.query(`INSERT INTO safety_events (user_id, kind, note) VALUES ($1,'whatsapp_sos',$2)`, [t.user_id, body.slice(0, 300)]);
+      kickSafetyPager();
       await reply(q, t.id, m.from,
         "If you are in danger, call 112 now. Our Safety team has been alerted and will call you right away. " +
         "If you're on a job, you can also hold the SOS button in the Hourpay app.", null, "system");
@@ -137,6 +140,18 @@ export function supportRoutes(app: FastifyInstance, db: Db) {
     emergency: "112",
   }));
 
+  // Who runs Hourpay, for the Terms and Privacy pages. Until LEGAL_REVIEWED=true they show a "draft" notice.
+  app.get("/v1/public/legal", async () => ({
+    reviewed: process.env.LEGAL_REVIEWED === "true",
+    company: process.env.LEGAL_ENTITY_NAME ?? null,         // registered company name, e.g. "Hourpay Technologies Ltd"
+    rcNumber: process.env.LEGAL_RC_NUMBER ?? null,           // CAC registration number
+    address: process.env.LEGAL_ADDRESS ?? null,
+    privacyEmail: process.env.PRIVACY_EMAIL ?? null,         // the data protection contact
+    updated: process.env.LEGAL_UPDATED ?? null,              // YYYY-MM-DD shown as "Last updated"
+    supportWhatsapp: `+${config.whatsapp.supportNumber}`,
+    fees: { employerPct: config.fees.employerBps / 100, workerPct: config.fees.workerBps / 100 },
+  }));
+
   // Today's fees, for the app's wording ("Service fee (10%)"). A posted job carries its own rates in its cost/payment.
   app.get("/v1/public/fees", async () => ({
     employerPct: config.fees.employerBps / 100, workerPct: config.fees.workerBps / 100,
@@ -179,13 +194,12 @@ export function supportRoutes(app: FastifyInstance, db: Db) {
     return db.tx(async (q) => {
       const t = await q.one(`SELECT * FROM support_tickets WHERE id=$1 FOR UPDATE`, [(req.params as any).id]);
       if (!t) throw notFound("Ticket");
-      if (!t.last_inbound_at || Date.now() - new Date(t.last_inbound_at).getTime() > 24 * 3_600_000) {
-        throw conflict("template_required", "The 24-hour WhatsApp window has closed. Send an approved template message instead");
-      }
-      const r = await reply(q, t.id, t.wa_phone, body, req.user!.id);
+      const closed = !t.last_inbound_at || Date.now() - new Date(t.last_inbound_at).getTime() > 24 * 3_600_000;
+      if (closed && body.length > 1000) throw conflict("template_too_long", "After 24 hours a reply goes as a template message: keep it under 1,000 characters, on one line");
+      const r = await reply(q, t.id, t.wa_phone, body, req.user!.id, "out", closed);
       await q.query(`UPDATE support_tickets SET updated_at=now() WHERE id=$1`, [t.id]);
-      await q.query(`INSERT INTO audit_log (actor_id, action, target) VALUES ($1,'support.reply',$2)`, [req.user!.id, t.id]);
-      return { delivery: r.delivery };
+      await q.query(`INSERT INTO audit_log (actor_id, action, target, detail) VALUES ($1,'support.reply',$2,$3)`, [req.user!.id, t.id, JSON.stringify({ via: closed ? "template" : "text" })]);
+      return { delivery: r.delivery, via: closed ? "template" : "text" };
     });
   });
 

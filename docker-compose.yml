@@ -1,0 +1,30 @@
+# Production-like stack on one machine: Postgres + API + web. For trying the production build locally or on a single
+# server. Real secrets go in an env file you never commit:  docker compose --env-file .env.production up -d --build
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: hourpay
+      POSTGRES_USER: hourpay
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U hourpay"], interval: 5s, retries: 10 }
+    restart: unless-stopped
+  api:
+    build: { context: ., dockerfile: apps/api/Dockerfile }
+    env_file: [.env.production]
+    environment:
+      DATABASE_URL: postgres://hourpay:${POSTGRES_PASSWORD}@db:5432/hourpay
+      TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-1}
+    volumes: [media:/data/social]
+    depends_on: { db: { condition: service_healthy } }
+    restart: unless-stopped
+  web:
+    build: { context: ., dockerfile: apps/web/Dockerfile }
+    environment: { API_UPSTREAM: http://api:4000 }
+    ports: ["${WEB_PORT:-8080}:80"]
+    depends_on: [api]
+    restart: unless-stopped
+volumes:
+  pgdata:
+  media:

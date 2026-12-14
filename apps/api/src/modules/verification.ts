@@ -9,6 +9,8 @@ import { sendSms } from "./messaging.js";
 import { textUser } from "./outreach.js";
 import { trustOne } from "./trust.js";
 import { namesMatch } from "./wallet.js";
+import { banks } from "./payments/routes.js";
+import { payoutProvider, SandboxProvider } from "./payments/providers.js";
 
 /**
  * Verification levels (PRD §identity).
@@ -16,7 +18,8 @@ import { namesMatch } from "./wallet.js";
  *   Level 2  + home address + a bank account in your own name (name must match NIN) "Verified"
  *   Level 3  + two guarantors who confirm by SMS link that they know you            "Verified+"
  * A guarantor must be someone else, can only vouch once per person, and confirms with their own full name.
- * TODO(prod): bank-name lookup through the payout provider and an optional background check at Level 3.
+ * Level 2's account name comes from the bank (the payout provider's account lookup), never from what the user typed.
+ * Optional later: a background check at Level 3.
  */
 export const GUARANTORS_NEEDED = 2;
 export const levelLabel = (l: number) => (l >= 3 ? "Verified+" : l >= 1 ? "Verified" : "Not verified");
@@ -41,15 +44,29 @@ export function verificationRoutes(app: FastifyInstance, db: Db) {
   app.post("/v1/kyc/level2", { preHandler: requireUser }, async (req) => {
     const b = z.object({
       address: z.string().trim().min(10, "Enter your full home address").max(200),
-      bankName: z.string().trim().min(2).max(60),
+      bankCode: z.string().trim().min(2).max(12).optional(),
+      bankName: z.string().trim().min(2).max(60).optional(), // older app versions sent a typed bank name
       accountNo: z.string().regex(/^\d{10}$/, "Account number is 10 digits (NUBAN)"),
-      accountName: z.string().trim().min(3).max(100),
+      accountName: z.string().trim().min(3).max(100).optional(),
     }).parse(req.body);
     const u = await db.one(`SELECT name, kyc_level FROM users WHERE id=$1`, [req.user!.id]);
     if (u.kyc_level < 1) throw new ApiError(403, "kyc_required", "Verify your NIN and face first");
     if (u.kyc_level >= 2) throw conflict("already", "You're already at Level 2");
-    if (config.isProd) throw new ApiError(503, "kyc_unconfigured", "Bank account lookup isn't configured yet");
-    if (!u.name || !namesMatch(u.name, b.accountName)) {
+    // Whose account it is, according to the bank.
+    let bankName = b.bankName ?? "";
+    let accountName = b.accountName ?? "";
+    if (b.bankCode) {
+      const bank = (await banks()).find((x) => x.code === b.bankCode);
+      if (!bank) throw bad("Choose your bank from the list");
+      bankName = bank.name;
+      const p = payoutProvider();
+      accountName = p.name === "sandbox" ? (SandboxProvider.names.get(b.accountNo) ?? b.accountName ?? u.name ?? "") : (await p.resolveAccount(b.accountNo, b.bankCode)).accountName;
+    } else if (config.isProd) {
+      throw bad("Choose your bank from the list");
+    }
+    if (!bankName || !accountName) throw bad("Choose your bank and enter the account number");
+    b.bankName = bankName;
+    if (!u.name || !namesMatch(u.name, accountName)) {
       throw bad("The account name doesn't match the name on your NIN. Use an account in your own name");
     }
     await db.query(

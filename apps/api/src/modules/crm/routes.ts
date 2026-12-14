@@ -1,3 +1,4 @@
+import { smsProviders } from "../messaging.js";
 import { cleanAcquisition } from "../social/tracking.js";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
@@ -715,7 +716,7 @@ export function crmRoutes(app: FastifyInstance, db: Db) {
     return {
       sender: s, owners: owners.map((o) => ({ id: o.id, name: o.name ?? o.phone })),
       email: { provider: process.env.RESEND_API_KEY && process.env.EMAIL_FROM ? "resend" : null, from: process.env.EMAIL_FROM ?? null },
-      sms: !!process.env.SMS_PROVIDER_KEY, whatsapp: !!process.env.WHATSAPP_TOKEN || !!process.env.WHATSAPP_ACCESS_TOKEN,
+      sms: smsProviders().length > 0, whatsapp: !!process.env.WHATSAPP_TOKEN || !!process.env.WHATSAPP_ACCESS_TOKEN,
       appSegments: await Promise.all(Object.entries(APP_SEGMENTS).map(async ([key, v]) => ({ key, name: v.name, count: (await campaignAudience(db, { kind: "app", segment: key })).length }))),
       rules: { capHours: 48, window: "08:00–20:00 Lagos for SMS, WhatsApp and calls" },
     };

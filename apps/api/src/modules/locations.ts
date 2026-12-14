@@ -50,7 +50,7 @@ export async function resolveSearch(db: Db, userId: string, query: unknown) {
   let origin: { lat: number; lng: number } | null = null;
   if (qs.lat !== undefined && qs.lng !== undefined) {
     origin = { lat: qs.lat, lng: qs.lng };
-    await db.query(`UPDATE users SET base_lat=$2, base_lng=$3 WHERE id=$1`, [userId, round3(qs.lat), round3(qs.lng)]);
+    await db.query(`UPDATE users SET base_lat=$2, base_lng=$3, place_at = CASE WHEN base_lat IS DISTINCT FROM $2 OR base_lng IS DISTINCT FROM $3 THEN NULL ELSE place_at END WHERE id=$1`, [userId, round3(qs.lat), round3(qs.lng)]);
   } else origin = prefs.base;
   if (mode === "nearby" && !origin) {
     throw new ApiError(409, "location_needed", "Turn on location, or choose the states and cities you want", {});
@@ -87,7 +87,7 @@ export function locationRoutes(app: FastifyInstance, db: Db) {
     const areas = validateAreas(b.areas);
     if (b.mode === "areas" && areas.length === 0) throw bad("Choose at least one state or city");
     const prefs: LocationPrefs = { mode: b.mode, radiusKm: b.radiusKm, areas };
-    await db.query(`UPDATE users SET location_prefs=$2::jsonb WHERE id=$1`, [req.user!.id, JSON.stringify(prefs)]);
+    await db.query(`UPDATE users SET location_prefs=$2::jsonb, place_at=NULL WHERE id=$1`, [req.user!.id, JSON.stringify(prefs)]);
     return prefs;
   });
 

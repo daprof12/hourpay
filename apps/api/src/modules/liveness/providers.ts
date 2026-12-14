@@ -1,5 +1,6 @@
 import { config } from "../../config.js";
 import { ApiError, hmacHex, randomToken, safeEqual } from "../../lib/util.js";
+import { matchSelfie, openNin } from "../identity.js";
 
 /**
  * Liveness vendor adapter.
@@ -23,6 +24,11 @@ export interface ProviderResult {
 
 export interface LivenessProvider {
   name: string;
+  /**
+   * Providers that judge a single camera frame sent to /v1/liveness/capture (mock, dojah). Callback-only vendors leave
+   * this out and post their decision to /v1/liveness/callback.
+   */
+  decideFrame?(nonce: string, image: string, ctx: { ninSealed: string | null; forceFail?: boolean }): Promise<ProviderResult>;
   startSession(input: { nonce: string; userId: string; mode: "passive" | "active"; referenceRef: string | null }): Promise<{
     sessionToken: string;
     sdk: Record<string, unknown>;
@@ -52,8 +58,9 @@ function verifyCallbackSignature(headers: Record<string, unknown>, rawBody: stri
 export class MockProvider implements LivenessProvider {
   name = "mock";
   async startSession({ nonce }: { nonce: string }) {
-    return { sessionToken: `mock_${nonce}_${randomToken(8)}`, sdk: { type: "mock-camera", captureUrl: "/v1/liveness/mock/capture" } };
+    return { sessionToken: `mock_${nonce}_${randomToken(8)}`, sdk: { type: "mock-camera", captureUrl: "/v1/liveness/capture" } };
   }
+  async decideFrame(nonce: string, image: string, ctx: { forceFail?: boolean }) { return this.decide(nonce, image, ctx); }
   /** Simulated vendor decision for a captured frame. */
   decide(nonce: string, imageBase64: string, hints: { forceFail?: boolean }): ProviderResult {
     const bytes = Buffer.from(imageBase64.replace(/^data:image\/\w+;base64,/, ""), "base64").length;
@@ -83,7 +90,27 @@ export class VendorProvider implements LivenessProvider {
   }
 }
 
+/**
+ * Dojah: the app sends one camera frame; Dojah matches it to the photo on the user's NIN. A match, not spoof
+ * detection (see modules/identity.ts): `isLive` only means a real camera frame arrived.
+ */
+export class DojahProvider implements LivenessProvider {
+  name = "dojah";
+  async startSession({ nonce }: { nonce: string }) {
+    return { sessionToken: `dojah_${nonce}`, sdk: { type: "camera-frame", captureUrl: "/v1/liveness/capture" } };
+  }
+  async decideFrame(nonce: string, image: string, ctx: { ninSealed: string | null }): Promise<ProviderResult> {
+    const bytes = Buffer.from(image.replace(/^data:image\/\w+;base64,/, ""), "base64").length;
+    if (bytes < 2_000) return { nonce, providerRef: "dojah_noframe", isLive: false, matchScore: 0, injectionDetected: false };
+    if (!ctx.ninSealed) throw new ApiError(409, "nin_required", "Verify your NIN first");
+    const m = await matchSelfie(openNin(ctx.ninSealed), image);
+    return { nonce, providerRef: m.ref, isLive: true, matchScore: m.score, injectionDetected: false };
+  }
+  parseCallback(): ProviderResult { throw new ApiError(404, "not_found", "Not found"); }
+}
+
 export function makeProvider(): LivenessProvider {
+  if (config.liveness.provider === "dojah") return new DojahProvider();
   if (config.liveness.provider === "mock") {
     if (config.isProd) throw new Error("Mock liveness provider must not run in production");
     return new MockProvider();

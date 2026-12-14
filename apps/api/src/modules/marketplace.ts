@@ -197,7 +197,7 @@ async function confirmEngagement(q: Q, offerId: string) {
       const short = Number((e.extra as any)?.shortByKobo ?? need - slot);
       const h = await q.one(`SELECT name FROM users WHERE id=$1`, [job.hirer_id]);
       throw conflict("needs_topup", `This rate needs ₦${((need - slot) / 100).toLocaleString("en-NG")} more than you funded. Add ₦${(short / 100).toLocaleString("en-NG")} to your wallet, then accept`,
-        { needKobo: need - slot, shortByKobo: short, payIn: payInAccount(job.hirer_id, h.name) });
+        { needKobo: need - slot, shortByKobo: short, payIn: await payInAccount(q, job.hirer_id) });
     }
     throw e;
   }
@@ -348,6 +348,8 @@ export async function createJob(db: Db, u: { id: string; deviceId: string }, b: 
       [u.id, b.category, b.title, b.description, b.aiDrafted, lat, lng, b.area, b.address, b.rateKobo, b.hoursPerDay, b.days,
         b.headcount, b.paymentRule, b.autoHours, b.startsAt, place.state, place.city, b.vettedOnly && !customSkill, customSkill, b.payType, b.paymentMethod, b.inviteWorkerId ?? null, b.workMode, b.gigId ?? null, config.fees.employerBps, config.fees.workerBps],
     );
+    // A hirer we couldn't place yet is placed where they post on-site work.
+    if (b.workMode !== "remote") await db.query(`UPDATE users SET place_at=NULL WHERE id=$1 AND (place_source IS NULL OR place_source IN ('none','chosen','job'))`, [u.id]);
     return jobView(await db.one(`${JOB_SELECT} WHERE j.id=$1`, [j.id]), { revealAddress: true });
 }
 
@@ -396,8 +398,7 @@ export async function fundJob(db: Db, userId: string, id: string) {
       } catch (e) {
         if (e instanceof ApiError && e.code === "insufficient_funds") {
           if (isDirect(j.payment_method)) {
-            const u = await q.one(`SELECT name FROM users WHERE id=$1`, [j.hirer_id]);
-            throw conflict("insufficient_funds", `Transfer the ₦${(totalKobo / 100).toLocaleString("en-NG")} service fee to your Hourpay account, then publish`, { ...e.extra, feeKobo: totalKobo, payIn: payInAccount(j.hirer_id, u.name) });
+            throw conflict("insufficient_funds", `Transfer the ₦${(totalKobo / 100).toLocaleString("en-NG")} service fee to your Hourpay account, then publish`, { ...e.extra, feeKobo: totalKobo, payIn: await payInAccount(q, String(j.hirer_id)) });
           }
           throw conflict("insufficient_funds", "Add money to your wallet to fund this job", e.extra);
         }

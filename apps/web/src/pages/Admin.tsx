@@ -69,7 +69,7 @@ export function AdminOverview() {
   );
 }
 
-const BLANK = { name: "", group: "Construction & trades", rateFloor: "1000", highSafety: false, assessmentMode: "physical" as AdminCat["assessmentMode"], fee: "5000", passMark: "70", active: true };
+const BLANK = { name: "", group: "Construction & trades", rateFloor: "1000", highSafety: false, assessmentMode: "both" as AdminCat["assessmentMode"], fee: "5000", passMark: "70", active: true };
 
 export function AdminSkills() {
   const { toast } = useApp();

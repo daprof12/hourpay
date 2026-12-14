@@ -53,6 +53,8 @@ beforeAll(async () => {
   setQuestionGenerator(async (b) => fakeQuestions(b));
   db = await openDb({ memory: true });
   app = await buildApp(db);
+  // The centre tests below are about the practical alone: staff can still make a trade practical-only.
+  await db.query(`UPDATE categories SET assessment_mode='physical' WHERE slug IN ('painter','tiler')`);
 });
 afterAll(async () => {
   setQuestionGenerator(null);
@@ -97,6 +99,60 @@ describe("AI-written online tests", () => {
     expect(t.status).toBe(200);
     expect(briefs[1].avoid).toHaveLength(config.vetting.onlineQuestions);
     expect(briefs[1].avoid[0]).toMatch(/^Accountant question 1-/);
+  });
+
+  it("no two candidates share a question: others' questions are avoided, and a repeat from the model is dropped", async () => {
+    const asked = (await db.query(`SELECT question FROM assessment_questions WHERE category='accountant' AND source='ai'`)).map((r) => r.question as string);
+    let calls = 0;
+    // First reply repeats questions other candidates already had (plus 2 new); the retry is all new.
+    setQuestionGenerator(async (b) => {
+      calls++;
+      const fresh = fakeQuestions(b);
+      if (calls > 1) return fresh;
+      return [...asked.slice(0, 11).map((q) => ({ topic: "t", question: q, options: ["Right way", "Wrong way A", "Wrong way B", "Wrong way C"], answerIndex: 0, explanation: "" })), ...fresh.slice(0, 2)];
+    });
+    const w3 = await onboard("08037770011", "ctl-worker3-device", "Bisi Lawal");
+    await call(w3, "PUT", "/v1/me/skills/accountant", { rateKobo: 500000, ...LEKKI });
+    await call(w3, "POST", "/v1/wallet/dev-fund", { amountKobo: 50_000_00 });
+    const a = (await call(w3, "POST", "/v1/assessments", { category: "accountant" }, idem("ai-unique"))).body;
+    await face(w3, "assessment_start");
+    const t = await call(w3, "POST", `/v1/assessments/${a.id}/online/start`);
+    expect(t.status).toBe(200);
+    expect(calls).toBe(2);
+    expect(t.body.questions).toHaveLength(config.vetting.onlineQuestions);
+    const mine = new Set(t.body.questions.map((q: any) => q.question.toLowerCase()));
+    expect(asked.some((q) => mine.has(q.toLowerCase()))).toBe(false);
+    expect(briefs.at(-1)!.avoid).toEqual(expect.arrayContaining(asked.slice(0, 5))); // the prompt is told what others had
+    setQuestionGenerator(async (b) => fakeQuestions(b));
+  });
+
+  it("with AI on, a failed generation never falls back to the shared bank", async () => {
+    setQuestionGenerator(async () => null);
+    const w4 = await onboard("08037770012", "ctl-worker4-device", "Kemi Ade");
+    await call(w4, "PUT", "/v1/me/skills/electrician", { rateKobo: 300000, ...LEKKI });
+    await call(w4, "POST", "/v1/wallet/dev-fund", { amountKobo: 50_000_00 });
+    expect((await db.one(`SELECT count(*)::int AS n FROM assessment_questions WHERE category='electrician' AND active`)).n).toBeGreaterThan(0);
+    const a = (await call(w4, "POST", "/v1/assessments", { category: "electrician" }, idem("ai-nobank"))).body;
+    expect(a.mode).toBe("both"); // has a reviewed bank, and an online stage
+    await face(w4, "assessment_start");
+    expect((await call(w4, "POST", `/v1/assessments/${a.id}/online/start`)).status).toBe(503);
+    setQuestionGenerator(async (b) => fakeQuestions(b));
+  });
+
+  it("trades that were practical-only now start with a theory test written by Claude, then the practical", async () => {
+    expect((await db.one(`SELECT count(*)::int AS n FROM categories WHERE assessment_mode='physical' AND slug NOT IN ('painter','tiler','custom')`)).n).toBe(0);
+    const cat = (await call(null, "GET", "/v1/vetting/catalog")).body;
+    expect(cat.find((c: any) => c.category === "cleaner").mode).toBe("both");
+    const w5 = await onboard("08037770013", "ctl-worker5-device", "Ngozi Eze");
+    await call(w5, "PUT", "/v1/me/skills/cleaner", { rateKobo: 150000, ...LEKKI });
+    await call(w5, "POST", "/v1/wallet/dev-fund", { amountKobo: 50_000_00 });
+    const a = (await call(w5, "POST", "/v1/assessments", { category: "cleaner" }, idem("ai-cleaner"))).body;
+    expect(a.mode).toBe("both");
+    await face(w5, "assessment_start");
+    const t = await call(w5, "POST", `/v1/assessments/${a.id}/online/start`);
+    expect(t.status).toBe(200);
+    expect(briefs.at(-1)!.trade).toBe("Home cleaner");
+    expect((await db.one(`SELECT questions_source FROM assessments WHERE id=$1`, [a.id])).questions_source).toBe("ai");
   });
 
   it("when the model is unavailable and there's no bank, the candidate is asked to try again (nothing charged twice)", async () => {

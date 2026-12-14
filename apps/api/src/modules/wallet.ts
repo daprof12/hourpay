@@ -66,7 +66,7 @@ export function walletRoutes(app: FastifyInstance, db: Db) {
       upcomingKobo, upcomingShifts: upcoming.length,
       shieldKobo: Number(u.shield_kobo),
       commission: await debtOf(db, id), // owed to Hourpay from cash/transfer jobs
-      payIn: payInAccount(id, u.name), // transfer here to add money or pay what you owe
+      payIn: await payInAccount(db, id), // transfer here to add money or pay what you owe
       entries: entries.map((e) => ({
         id: e.id, kind: e.kind, memo: e.memo, ref: receiptRef(e.id), at: e.created_at, amountKobo: Number(e.amount_kobo),
       })),

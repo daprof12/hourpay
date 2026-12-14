@@ -45,7 +45,7 @@ export function Statement() {
   const next = shift(month, 1);
   return (
     <section className="stack statement">
-      <div className="page-head no-print"><BackButton to="/wallet" label="Wallet" /></div>
+      <BackButton to="/wallet" label="Wallet" className="no-print" />
       <div className="row-between no-print">
         <button className="btn ghost sm" onClick={() => setQ({ month: shift(month, -1) })} aria-label="Previous month">‹ {monthName(shift(month, -1))}</button>
         {next <= thisMonth() && <button className="btn ghost sm" onClick={() => setQ({ month: next })} aria-label="Next month">{monthName(next)} ›</button>}

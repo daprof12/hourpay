@@ -15,6 +15,7 @@ import { CHECKIN_AFTER_MIN, CHECKIN_ESCALATE_MIN, NO_SHOW_AUTO_HOURS, NO_SHOW_RE
 import { avatarUrl } from "./avatars.js";
 import { requirePin } from "./pin.js";
 import { notify } from "./notify.js";
+import { kickSafetyPager, URGENT_SAFETY } from "./safety-oncall.js";
 
 /** Tells the worker a day's pay reached their wallet (not for cash/transfer days: they were paid in hand). */
 async function paidNotice(db: Db, r: any) {
@@ -122,8 +123,9 @@ async function safetyEvent(q: Q, e: { userId?: string; kind: string; shiftId?: s
   await q.query(`INSERT INTO safety_events (user_id, kind, shift_id, lat, lng, note) VALUES ($1,$2,$3,$4,$5,$6)`, [
     e.userId ?? null, e.kind, e.shiftId ?? null, e.lat ?? null, e.lng ?? null, e.note ?? null,
   ]);
-  // TODO(prod): page the 24/7 Safety on-call (docs/10 §8). Safety contacts are texted by notifyContacts().
+  // Urgent kinds page the 24/7 Safety on-call (modules/safety-oncall.ts). Safety contacts are texted by notifyContacts().
   console.warn(`[safety] ${e.kind} user=${e.userId ?? "-"} shift=${e.shiftId ?? "-"} ${e.note ?? ""}`);
+  if (URGENT_SAFETY.includes(e.kind)) kickSafetyPager();
 }
 
 export function workRoutes(app: FastifyInstance, db: Db) {

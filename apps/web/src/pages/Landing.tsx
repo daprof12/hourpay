@@ -6,6 +6,37 @@ import { Logo } from "../Logo";
 import { pctText, useFees, type PublicFees } from "../fees";
 import "./landing.css";
 
+/** Skills the certificate on the "Get vetted" section cycles through, so it doesn't read as electricians only. */
+const CERT_SKILLS: [string, string][] = [
+  ["Electrician", "Online test + practical passed"],
+  ["Graphic designer", "Online test passed"],
+  ["Hairstylist", "Online test + practical passed"],
+  ["Elderly caregiver", "Online test + practical passed"],
+  ["Software engineer", "Online test passed"],
+  ["Plumber", "Online test + practical passed"],
+  ["Chef / cook", "Online test + practical passed"],
+  ["Data analyst", "Online test passed"],
+  ["Fashion designer / tailor", "Online test + practical passed"],
+  ["Solar installer", "Online test + practical passed"],
+];
+
+/** The skill on the certificate: a new one every few seconds, sliding in. Holds on the first under reduced motion. */
+function CertSkill() {
+  const [i, setI] = useState(0);
+  useEffect(() => {
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    const t = setInterval(() => setI((n) => (n + 1) % CERT_SKILLS.length), 2600);
+    return () => clearInterval(t);
+  }, []);
+  const [name, how] = CERT_SKILLS[i];
+  return (
+    <>
+      <b className="lp-cert-skill"><span key={name}>{name}</span></b>
+      <span className="lp-muted lp-cert-how" key={how + i}>{how}</span>
+    </>
+  );
+}
+
 /**
  * Public landing page (logged out). Same "Time Card" brand as the app: paper, ink, kola green, ochre, stamps and
  * punch holes. Motion is CSS only, and is switched off under prefers-reduced-motion. Copy and figures follow
@@ -582,8 +613,7 @@ export function Landing() {
             ))}
             <div className="lp-cert" data-reveal style={{ ["--d" as string]: "420ms" }} aria-hidden="true">
               <span className="lp-overline">Certificate of skill</span>
-              <b>Electrician</b>
-              <span className="lp-muted">Online test + practical passed</span>
+              <CertSkill />
               <span className="lp-seal">VETTED</span>
             </div>
           </div>
@@ -684,6 +714,8 @@ export function Landing() {
           <nav aria-label="Footer">
             {links.map(([h, l]) => <a key={h} href={h}>{l}</a>)}
             <Link to="/login">Log in</Link>
+            <Link to="/terms">Terms</Link>
+            <Link to="/privacy">Privacy</Link>
           </nav>
           <small>© {new Date().getFullYear()} Hourpay · #EverySkillPays</small>
         </div>

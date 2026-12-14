@@ -45,6 +45,20 @@ export async function finalizeDeposit(db: Db, reference: string) {
     return row;
   });
 }
+/**
+ * Money transferred into a user's pay-in account. Checked with the provider first (amount and status), recorded as a
+ * deposit with the provider's reference (so a repeated webhook does nothing), then credited like any deposit.
+ */
+export async function creditPayIn(db: Db, providerName: string, reference: string, customerRef: string) {
+  const u = await db.one(`SELECT id FROM users WHERE payin_customer_ref=$1 AND payin_provider=$2`, [customerRef, providerName]);
+  if (!u) { console.error(`[payin] no user for ${providerName} customer ${customerRef} (ref ${reference})`); return null; }
+  const v = await provider(providerName).verifyDeposit(reference);
+  if (v.status !== "success" || v.amountKobo <= 0) return null;
+  await db.query(
+    `INSERT INTO deposits (user_id, provider, reference, amount_kobo, return_path, purpose, source) VALUES ($1,$2,$3,$4,'/wallet','pay-in transfer','payin')
+     ON CONFLICT (reference) DO NOTHING`, [u.id, providerName, reference, v.amountKobo]);
+  return finalizeDeposit(db, reference);
+}
 const channelLabel = (c?: string | null) =>
   c === "bank_transfer" || c === "banktransfer" ? "Bank transfer" : c === "ussd" ? "USSD" : c === "card" ? "Card" : c === "bank" ? "Bank account" : "Money added";
 
@@ -159,7 +173,9 @@ export function paymentRoutes(app: FastifyInstance, db: Db) {
       const p = providers().find((x) => x.name === name);
       if (!p) return reply.code(404).send({ ok: false });
       const ev = p.parseWebhook(req.headers as Record<string, unknown>, req.rawBody ?? JSON.stringify(req.body ?? {}));
-      if (ev.type === "deposit" && ev.reference) {
+      if (ev.type === "payin" && ev.reference) {
+        await creditPayIn(db, p.name, ev.reference, ev.customerRef);
+      } else if (ev.type === "deposit" && ev.reference) {
         const d = await db.one(`SELECT reference FROM deposits WHERE reference=$1`, [ev.reference]);
         if (d) await finalizeDeposit(db, ev.reference);
       } else if (ev.type === "transfer" && ev.reference && ev.status !== "pending") {

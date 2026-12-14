@@ -64,7 +64,7 @@ export function LivenessHost() {
     } catch {
       stream.current = null; // no camera: dev builds fall back to a synthetic frame below
     }
-    let session: { checkId: string; mode: string; attempt: number };
+    let session: { checkId: string; mode: string; attempt: number; sdk?: { captureUrl?: string } };
     try {
       session = await api("POST", "/v1/liveness/sessions", { action: req.action });
     } catch (e) {
@@ -86,7 +86,7 @@ export function LivenessHost() {
     setPhase("processing");
     setHint("Checking…");
     try {
-      const r = await api<{ result: string; failReason?: string }>("POST", "/v1/liveness/mock/capture", { checkId: session.checkId, image: grabFrame() });
+      const r = await api<{ result: string; failReason?: string }>("POST", session.sdk?.captureUrl ?? "/v1/liveness/capture", { checkId: session.checkId, image: grabFrame() });
       if (r.result === "pass") {
         setPhase("passed");
         setTimeout(() => close(true), 700);

@@ -10,6 +10,7 @@ import { balance, post, userAvail, userDebt } from "./ledger.js";
 import { textUser } from "./outreach.js";
 import { loadShift, releaseShift, shiftAmounts } from "./work.js";
 import { receiptRef } from "./receipts.js";
+import { providers } from "./payments/providers.js";
 
 /**
  * Cash and bank-transfer jobs (docs/02 §5b). The hirer pays the worker directly, day by day, so there's no escrow.
@@ -44,11 +45,31 @@ export function directSplit(a: { gross: number; employerFee: number; workerFee: 
 /**
  * The user's own Hourpay account: a bank account in their name that credits their wallet, so anyone (with or without
  * a bank app: USSD, or cash at a POS agent) can transfer in what they owe. Money in clears commission debt first.
- * TODO(prod): the PSP issues the real virtual account at Level 1 KYC; this is a stable sandbox number.
+ * Issued by the payment provider (a dedicated virtual account) once they are Verified (Level 1), then kept. Null when
+ * the provider can't issue one yet (not verified, provider not set up, or it failed: tried again next time).
  */
-export function payInAccount(userId: string, name: string | null) {
-  const n = createHash("sha256").update(`payin:${userId}`).digest().readUInt32BE(0) % 1_000_000_000;
-  return { bankName: config.payInBank, accountNo: `9${String(n).padStart(9, "0")}`, accountName: `Hourpay / ${name ?? "Customer"}`, sandbox: !config.isProd };
+export async function payInAccount(q: Q, userId: string): Promise<{ bankName: string; accountNo: string; accountName: string; sandbox: boolean } | null> {
+  const u = await q.one(`SELECT id, name, phone, kyc_level, payin_provider, payin_bank, payin_account_no, payin_account_name FROM users WHERE id=$1`, [userId]);
+  if (!u) return null;
+  if (u.payin_account_no) return { bankName: u.payin_bank, accountNo: u.payin_account_no, accountName: u.payin_account_name, sandbox: u.payin_provider === "sandbox" };
+  if (u.kyc_level < 1 && config.isProd) return null;
+  const p = providers().find((x) => x.createPayInAccount);
+  if (!p) return null;
+  const parts = String(u.name ?? "Hourpay Customer").trim().split(/\s+/);
+  try {
+    const a = await p.createPayInAccount!({
+      email: `u${u.id.replace(/-/g, "").slice(0, 12)}@${config.payments.customerEmailDomain}`, // never the user's real details
+      firstName: parts[0], lastName: parts.length > 1 ? parts[parts.length - 1] : parts[0], phone: u.phone,
+    });
+    if (!a.accountNo) return null;
+    await q.query(
+      `UPDATE users SET payin_provider=$2, payin_bank=$3, payin_account_no=$4, payin_account_name=$5, payin_customer_ref=$6 WHERE id=$1 AND payin_account_no IS NULL`,
+      [userId, p.name, a.bankName, a.accountNo, a.accountName, a.customerRef]);
+    return { bankName: a.bankName, accountNo: a.accountNo, accountName: a.accountName, sandbox: p.name === "sandbox" };
+  } catch (e) {
+    console.error(`[payin] couldn't issue an account for ${userId}: ${(e as Error).message}`);
+    return null;
+  }
 }
 
 /** What the hirer puts into the app for one worker's whole booking. */
@@ -190,7 +211,7 @@ export function cashRoutes(app: FastifyInstance, db: Db) {
     );
     const u = await db.one(`SELECT name FROM users WHERE id=$1`, [id]);
     return {
-      ...(await debtOf(db, id)), availableKobo: await balance(db, "user", id, "available"), payIn: payInAccount(id, u.name),
+      ...(await debtOf(db, id)), availableKobo: await balance(db, "user", id, "available"), payIn: await payInAccount(db, id),
       entries: entries.map((e) => ({ id: e.id, ref: receiptRef(e.id), kind: e.kind, memo: e.memo, at: e.created_at, amountKobo: -Number(e.amount_kobo) })),
     };
   });

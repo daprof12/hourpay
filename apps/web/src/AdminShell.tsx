@@ -24,6 +24,7 @@ const I = {
   questions: "M9 9a3 3 0 1 1 4 2.8c-.6.3-1 .9-1 1.6V14M12 18h.01M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z",
   training: "M2 9l10-5 10 5-10 5zM6 11v5c3 2 9 2 12 0v-5",
   money: "M3 6h18v13H3zM16 12h2M3 10h18",
+  pin: "M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21zM12 12a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z",
   crm: "M3 5h18M3 12h18M3 19h18M7 5v14",
   social: "M18 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 22a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM8.6 13.5l6.8 4M15.4 6.5l-6.8 4",
   audit: "M9 4h6M9 2h6v4H9zM6 4H5a1 1 0 0 0-1 1v15a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1h-1M8 11h8M8 15h5",
@@ -32,7 +33,7 @@ const I = {
 
 type Item = { to: string; label: string; icon: string; badge?: (c: Counts) => number; urgent?: (c: Counts) => boolean };
 export const ADMIN_NAV: { title: string; items: Item[] }[] = [
-  { title: "", items: [{ to: "/admin", label: "Overview", icon: I.overview }] },
+  { title: "", items: [{ to: "/admin", label: "Overview", icon: I.overview }, { to: "/admin/locations", label: "Locations", icon: I.pin }] },
   { title: "People", items: [
     { to: "/admin/users", label: "Users", icon: I.users },
     { to: "/admin/businesses", label: "Businesses", icon: I.business, badge: (c) => c.businesses_pending },

@@ -164,6 +164,71 @@ describe("admin operations", () => {
     expect((await call(hirer, "GET", "/v1/admin/overview")).status).toBe(403);
   });
 
+  it("places users and jobs by state and city, filters by place and reports by location", async () => {
+    expect((await call(hirer, "GET", "/v1/admin/locations")).status).toBe(403);
+    // The worker offers a skill at a Victoria Island point, so they are placed in Lagos.
+    const u = (await call(admin, "GET", `/v1/admin/users/${worker.id}`)).body;
+    expect(u.place).toMatchObject({ state: "Lagos", source: "skill" });
+
+    const inLagos = (await call(admin, "GET", "/v1/admin/users?state=Lagos")).body;
+    expect(inLagos.map((x: any) => x.id)).toContain(worker.id);
+    expect(inLagos.every((x: any) => x.place?.state === "Lagos")).toBe(true);
+    expect((await call(admin, "GET", "/v1/admin/users?state=Kano")).body.map((x: any) => x.id)).not.toContain(worker.id);
+    expect((await call(admin, "GET", "/v1/admin/jobs?state=Lagos")).body.map((j: any) => j.id)).toContain(jobId);
+    expect((await call(admin, "GET", "/v1/admin/jobs?state=Kano")).body.map((j: any) => j.id)).not.toContain(jobId);
+
+    const byState = (await call(admin, "GET", "/v1/admin/locations?period=all")).body;
+    expect(byState.level).toBe("state");
+    const lagos = byState.rows.find((r: any) => r.key === "Lagos");
+    expect(lagos.users).toBeGreaterThanOrEqual(2);
+    expect(lagos.jobs).toBeGreaterThanOrEqual(1);
+    expect(lagos.workers).toBeGreaterThanOrEqual(1);
+    expect(byState.totals.jobs).toBeGreaterThanOrEqual(lagos.jobs);
+    expect(byState.skills.find((x: any) => x.category === "electrician")).toMatchObject({ workers: expect.any(Number), jobs: expect.any(Number) });
+    expect(byState.states.length).toBe(37);
+
+    const cities = (await call(admin, "GET", "/v1/admin/locations?state=Lagos&period=all")).body;
+    expect(cities.level).toBe("city");
+    expect(cities.rows.length).toBeGreaterThan(0);
+    expect(cities.rows.reduce((t: number, r: any) => t + r.jobs, 0) + (cities.unknown?.jobs ?? 0)).toBe(lagos.jobs);
+    expect((await call(admin, "GET", "/v1/admin/locations?state=Atlantis")).status).toBe(400);
+  });
+
+  it("opens the detail of a job, a visit, a payout, a ledger entry and a safety event", async () => {
+    for (const url of [`/v1/admin/jobs/${jobId}`, `/v1/admin/shifts/${shifts[0]}`, `/v1/admin/users/${worker.id}/ledger`]) {
+      expect((await call(hirer, "GET", url)).status).toBe(403);
+    }
+    const job = (await call(admin, "GET", `/v1/admin/jobs/${jobId}`)).body;
+    expect(job).toMatchObject({ title: "Rewire two bedrooms", hirer: { id: hirer.id }, fees: { employerPct: 10, workerPct: 5 } });
+    expect(job.engagements[0].worker.id).toBe(worker.id);
+    expect(job.engagements[0].shifts.map((x: any) => x.id)).toEqual(expect.arrayContaining(shifts));
+    expect(job.ledger.some((e: any) => e.kind === "job_funding")).toBe(true);
+
+    const visit = (await call(admin, "GET", `/v1/admin/shifts/${shifts[0]}`)).body;
+    expect(visit).toMatchObject({ job: { id: jobId }, worker: { id: worker.id }, hirer: { id: hirer.id } });
+    expect(visit.decision).not.toBeNull(); // decided in the dispute tests above
+    expect(visit.history.some((h: any) => h.action.startsWith("dispute."))).toBe(true);
+    expect(visit.otherDays).toHaveLength(2);
+
+    const ev = (await call(admin, "GET", "/v1/admin/safety-events?status=resolved")).body[0];
+    const safety = (await call(admin, "GET", `/v1/admin/safety-events/${ev.id}`)).body;
+    expect(safety.resolution).toMatch(/pocket-dial/);
+    expect(safety.history.map((h: any) => h.action)).toEqual(expect.arrayContaining(["safety.acknowledged", "safety.resolved"]));
+
+    const wd = (await call(admin, "GET", "/v1/admin/withdrawals")).body[0];
+    const payout = (await call(admin, "GET", `/v1/admin/withdrawals/${wd.id}`)).body;
+    expect(payout).toMatchObject({ status: "failed", user: { id: worker.id }, bank: { name: "GTBank" } });
+    expect(payout.ledger.map((e: any) => e.kind)).toEqual(expect.arrayContaining(["withdrawal", "payout_reversed"]));
+
+    const entry = (await call(admin, "GET", `/v1/admin/ledger/${payout.ledger[0].id}`)).body;
+    expect(entry.balanced).toBe(true);
+    expect(entry.postings.some((p: any) => p.ownerType === "user" && p.ownerName === "Musa Bello")).toBe(true);
+
+    const mine = (await call(admin, "GET", `/v1/admin/users/${worker.id}/ledger`)).body;
+    expect(mine.some((e: any) => e.kind === "payout_reversed" && e.amountKobo === 1000_00)).toBe(true);
+    expect((await call(admin, "GET", "/v1/admin/jobs/not-a-uuid")).status).toBe(404);
+  });
+
   it("records everything in the audit log, and shows settings and the support number", async () => {
     const a = await call(admin, "GET", "/v1/admin/audit?q=user.");
     expect(a.body.map((x: any) => x.action)).toEqual(expect.arrayContaining(["user.suspend", "user.reinstate", "user.role:admin", "user.role:user"]));

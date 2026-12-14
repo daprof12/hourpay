@@ -145,14 +145,14 @@ export function reviewRoutes(app: FastifyInstance, db: Db) {
   // ---- Staff moderation ----
   app.get("/v1/admin/users/:id/reviews", { preHandler: requireAdmin }, async (req) => {
     const rows = await db.query(
-      `SELECT r.*, a.name AS reviewer_name, j.title FROM reviews r JOIN users a ON a.id=r.reviewer_id JOIN engagements e ON e.id=r.engagement_id JOIN jobs j ON j.id=e.job_id
+      `SELECT r.*, a.name AS reviewer_name, j.title, j.id AS job_id FROM reviews r JOIN users a ON a.id=r.reviewer_id JOIN engagements e ON e.id=r.engagement_id JOIN jobs j ON j.id=e.job_id
         WHERE r.reviewee_id=$1 OR r.reviewer_id=$1 ORDER BY r.created_at DESC LIMIT 100`,
       [(req.params as any).id],
     );
     const id = (req.params as any).id;
     return rows.map((r) => ({
       id: r.id, received: r.reviewee_id === id, direction: r.direction, rating: r.rating, comment: r.comment, hidden: r.hidden, hiddenReason: r.hidden_reason,
-      reviewer: { id: r.reviewer_id, name: r.reviewer_name }, revieweeId: r.reviewee_id, job: r.title, createdAt: r.created_at,
+      reviewer: { id: r.reviewer_id, name: r.reviewer_name }, revieweeId: r.reviewee_id, job: r.title, jobId: r.job_id, createdAt: r.created_at,
     }));
   });
 

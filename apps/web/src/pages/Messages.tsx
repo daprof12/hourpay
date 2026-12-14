@@ -226,7 +226,7 @@ export function ThreadPage() {
   return (
     <section className="thread-page">
       <div className="thread-head">
-        <BackButton to="/messages" label="" />
+        <BackButton to="/messages" inline />
         {alerts ? <span className="chat-avatar hp" aria-hidden="true">H</span> : <Avatar name={t.other.name} url={t.other.avatarUrl} />}
         <div className="grow">
           <b>{alerts ? "Hourpay job alerts" : t.other.name}</b>

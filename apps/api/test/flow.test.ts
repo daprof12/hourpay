@@ -346,7 +346,10 @@ describe("WhatsApp support", () => {
     expect(r.body.delivery).toBe("logged");
     await db.query(`UPDATE support_tickets SET last_inbound_at = now() - interval '25 hours' WHERE id=$1`, [t.id]);
     const late = await call(admin, "POST", `/v1/admin/support/tickets/${t.id}/reply`, { body: "Any update?" });
-    expect(late.body.code).toBe("template_required");
+    // Window closed: still delivered, as the approved "update" template.
+    expect(late.status).toBe(200);
+    expect(late.body.via).toBe("template");
+    expect(outbox.some((m) => m.to === "2348097654321" && m.body.startsWith("[template hourpay_update]") && m.body.includes("Any update?"))).toBe(true);
     expect((await call(worker0(), "GET", "/v1/admin/support/tickets")).status).toBe(401);
   });
 });

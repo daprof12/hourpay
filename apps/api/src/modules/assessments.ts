@@ -170,7 +170,8 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
     const cats = await db.query(`SELECT slug, name, group_name, assessment_mode, assessment_fee_kobo, pass_mark FROM categories WHERE active ORDER BY group_name, name`);
     const out = [];
     for (const c of cats) {
-      out.push({ category: c.slug, name: c.name, group: c.group_name, mode: await effectiveMode(db, c), feeKobo: Number(c.assessment_fee_kobo), passMark: c.pass_mark, validityMonths: config.vetting.validityMonths });
+      out.push({ category: c.slug, name: c.name, group: c.group_name, mode: await effectiveMode(db, c), feeKobo: Number(c.assessment_fee_kobo), passMark: c.pass_mark, validityMonths: config.vetting.validityMonths,
+      onlineQuestions: config.vetting.onlineQuestions, onlineMinutes: config.vetting.onlineMinutes, aiWritten: canGenerateTests() });
     }
     return out;
   });
@@ -285,8 +286,11 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
   });
 
   /**
-   * A test for this candidate and this attempt: AI writes it from the trade and real jobs posted for it, avoiding
-   * anything they've seen before. If that fails, questions come from the reviewed bank.
+   * A test written by Claude for this candidate and this attempt, from the trade and real jobs posted for it. No two
+   * candidates get the same question: it avoids what this candidate has seen and other candidates' recent questions,
+   * and any exact repeat of a question already asked in this trade is dropped. One retry if a reply comes back short.
+   * With AI on, a test is never filled from the shared bank (that would make it shared): the candidate is asked to try
+   * again shortly. The reviewed bank is used only when AI is off for this server (no ANTHROPIC_API_KEY).
    */
   async function buildTest(a: any): Promise<{ ids: string[]; source: "ai" | "bank" }> {
     const n = config.vetting.onlineQuestions;
@@ -294,13 +298,28 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
       const cat = await db.one(`SELECT name, group_name FROM categories WHERE slug=$1`, [a.category]);
       const jobs = await db.query(
         `SELECT title, description FROM jobs WHERE category=$1 AND status <> 'draft' ORDER BY created_at DESC LIMIT 12`, [a.category]);
-      const seen = await db.query(
+      const mineSeen = await db.query(
         `SELECT q.question FROM assessment_questions q JOIN assessments x ON x.id=q.assessment_id WHERE x.user_id=$1 AND x.category=$2`,
         [a.user_id, a.category]);
-      const avoid = seen.map((r) => r.question as string);
-      const raw = await generateTest({ trade: cat.name, group: cat.group_name, count: n, recentJobs: jobs.map((j) => `${j.title}: ${j.description}`), avoid });
-      const good = raw ? cleanQuestions(raw, avoid).slice(0, n) : [];
-      if (good.length >= Math.min(config.vetting.minBankSize, n)) {
+      const others = await db.query(
+        `SELECT q.question FROM assessment_questions q JOIN assessments x ON x.id=q.assessment_id
+          WHERE x.category=$1 AND x.user_id <> $2 ORDER BY x.online_started_at DESC NULLS LAST LIMIT 40`, [a.category, a.user_id]);
+      const avoid = [...mineSeen, ...others].map((r) => r.question as string);
+      const want = Math.min(config.vetting.minBankSize, n);
+      let good: ReturnType<typeof cleanQuestions> = [];
+      for (let attempt = 0; attempt < 2 && good.length < n; attempt++) {
+        const raw = await generateTest({ trade: cat.name, group: cat.group_name, count: n, recentJobs: jobs.map((j) => `${j.title}: ${j.description}`), avoid: [...avoid, ...good.map((g) => g.question)] });
+        if (!raw) continue;
+        const fresh = cleanQuestions(raw, [...avoid, ...good.map((g) => g.question)]);
+        // Drop any question already asked in this trade, to anyone (the prompt only shows the recent ones).
+        const asked = fresh.length ? await db.query(
+          `SELECT lower(question) AS q FROM assessment_questions WHERE category=$1 AND lower(question) = ANY($2::text[])`,
+          [a.category, fresh.map((g) => g.question.toLowerCase())]) : [];
+        const dup = new Set(asked.map((r) => r.q as string));
+        good = [...good, ...fresh.filter((g) => !dup.has(g.question.toLowerCase()))].slice(0, n);
+      }
+      if (good.length < want) return { ids: [], source: "ai" }; // caller: "couldn't prepare your test, try again"
+      {
         const ids: string[] = [];
         for (const g of good) {
           const r = await db.one(
@@ -312,7 +331,11 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
         return { ids, source: "ai" };
       }
     }
-    const bank = await db.query(`SELECT id FROM assessment_questions WHERE category=$1 AND active ORDER BY random() LIMIT $2`, [a.category, n]);
+    // AI off: the reviewed bank, preferring questions this candidate hasn't had before.
+    const bank = await db.query(
+      `SELECT q.id FROM assessment_questions q WHERE q.category=$1 AND q.active
+        ORDER BY EXISTS (SELECT 1 FROM assessments x WHERE x.user_id=$3 AND x.category=$1 AND q.id = ANY(x.online_question_ids)), random() LIMIT $2`,
+      [a.category, n, a.user_id]);
     return { ids: bank.map((x) => x.id as string), source: "bank" };
   }
 

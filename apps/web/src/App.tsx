@@ -23,6 +23,7 @@ import { Landing } from "./pages/Landing";
 import { AssessmentPage, Grow, TestPage } from "./pages/Grow";
 import { AdminBusinesses, BusinessConsole } from "./pages/Business";
 import { PublicBusiness, PublicProfile } from "./pages/Profile";
+import { PrivacyPage, TermsPage } from "./pages/Legal";
 import { CertificatePage } from "./pages/Certificate";
 import { Logo } from "./Logo";
 import { Messages, ThreadPage } from "./pages/Messages";
@@ -39,6 +40,13 @@ function page<M>(load: () => Promise<M>, name: keyof M) {
 const adminOps = () => import("./pages/AdminOps");
 const adminCore = () => import("./pages/Admin");
 const adminCrm = () => import("./pages/AdminCrm");
+const adminDetail = () => import("./pages/AdminDetail");
+const AdminLocations = page(() => import("./pages/AdminLocations"), "AdminLocations");
+const AdminJobDetail = page(adminDetail, "AdminJobDetail");
+const AdminShiftDetail = page(adminDetail, "AdminShiftDetail");
+const AdminPayoutDetail = page(adminDetail, "AdminPayoutDetail");
+const AdminLedgerEntry = page(adminDetail, "AdminLedgerEntry");
+const AdminSafetyDetail = page(adminDetail, "AdminSafetyDetail");
 const AdminOverview = page(adminCore, "AdminOverview");
 const AdminQuestions = page(adminCore, "AdminQuestions");
 const AdminSkills = page(adminCore, "AdminSkills");
@@ -325,6 +333,11 @@ function Root() {
         <Route path="/admin/users/:id" element={<AdminShell><AdminUserDetail /></AdminShell>} />
         <Route path="/admin/businesses" element={<AdminShell><AdminBusinesses /></AdminShell>} />
         <Route path="/admin/jobs" element={<AdminShell><AdminJobs /></AdminShell>} />
+        <Route path="/admin/jobs/:id" element={<AdminShell><AdminJobDetail /></AdminShell>} />
+        <Route path="/admin/shifts/:id" element={<AdminShell><AdminShiftDetail /></AdminShell>} />
+        <Route path="/admin/safety/:id" element={<AdminShell><AdminSafetyDetail /></AdminShell>} />
+        <Route path="/admin/payouts/:id" element={<AdminShell><AdminPayoutDetail /></AdminShell>} />
+        <Route path="/admin/ledger/:id" element={<AdminShell><AdminLedgerEntry /></AdminShell>} />
         <Route path="/admin/custom-requests" element={<AdminShell><AdminCustomRequests /></AdminShell>} />
         <Route path="/admin/disputes" element={<AdminShell><AdminDisputes /></AdminShell>} />
         <Route path="/admin/safety" element={<AdminShell><AdminSafety /></AdminShell>} />
@@ -338,6 +351,7 @@ function Root() {
         <Route path="/admin/payouts" element={<AdminShell><AdminPayouts /></AdminShell>} />
         <Route path="/admin/social" element={<AdminShell><AdminSocial /></AdminShell>} />
         <Route path="/admin/crm" element={<AdminShell><CrmDashboard /></AdminShell>} />
+        <Route path="/admin/locations" element={<AdminShell><AdminLocations /></AdminShell>} />
         <Route path="/admin/crm/contacts" element={<AdminShell><CrmContacts /></AdminShell>} />
         <Route path="/admin/crm/contacts/:id" element={<AdminShell><CrmContact /></AdminShell>} />
         <Route path="/admin/crm/pipeline" element={<AdminShell><CrmPipeline /></AdminShell>} />
@@ -351,6 +365,8 @@ function Root() {
         <Route path="/admin/settings" element={<AdminShell><AdminSettings /></AdminShell>} />
         <Route path="/admin/*" element={<Navigate to="/admin" replace />} />
         <Route path="/p/:handle" element={<PublicProfile />} />
+        <Route path="/terms" element={<TermsPage />} />
+        <Route path="/privacy" element={<PrivacyPage />} />
         <Route path="/v/:number" element={<CertificatePage />} />
         <Route path="/b/:id" element={<PublicBusiness />} />
         <Route path="/t/:token" element={<TrackPage />} />

@@ -3,6 +3,8 @@ import { naira } from "../lib/util.js";
 import { closeJob } from "./marketplace.js";
 import { notify } from "./notify.js";
 import { CASH, debtOf } from "./cash.js";
+import { refreshUserPlaces } from "../lib/userPlace.js";
+import { pageSafetyOnCall } from "./safety-oncall.js";
 
 /**
  * Housekeeping that keeps money and posts from getting stuck. Runs with the other sweeps (server.ts), every 30 s.
@@ -15,6 +17,8 @@ export const START_GRACE_HOURS = 6; // after this long past the start, nobody ne
 const DEBT_WARN_DAYS = 2;
 
 export async function runUpkeep(db: Db) {
+  await pageSafetyOnCall(db); // urgent safety alerts nobody has acknowledged yet
+  await refreshUserPlaces(db, { limit: 500 }); // state/city for staff reports, for new users and anyone who moved
   await db.query(`DELETE FROM otp_sends WHERE sent_at < now() - interval '2 days'`); // OTP rate-limit log
   // 1. Started long ago and still open.
   const stale = await db.query(

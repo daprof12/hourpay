@@ -22,6 +22,8 @@ export interface TransferInit { reference: string; amountKobo: number; bankCode:
 /** What a provider's webhook told us, after its signature checked out. */
 export type WebhookEvent =
   | { type: "deposit"; reference: string; status: PayStatus }
+  /** Money transferred into a user's own pay-in account (no checkout, so the reference is the provider's). */
+  | { type: "payin"; reference: string; customerRef: string }
   | { type: "transfer"; reference: string; status: PayStatus; reason?: string }
   | { type: "ignored" };
 
@@ -34,7 +36,10 @@ export interface PaymentProvider {
   transfer(t: TransferInit): Promise<{ status: PayStatus; providerRef?: string; reason?: string }>;
   verifyTransfer(reference: string): Promise<{ status: PayStatus; reason?: string }>;
   parseWebhook(headers: Record<string, unknown>, rawBody: string): WebhookEvent;
+  /** A bank account in the user's name that credits their wallet (dedicated virtual account). Optional per provider. */
+  createPayInAccount?(u: { email: string; firstName: string; lastName: string; phone: string }): Promise<PayInAccount>;
 }
+export interface PayInAccount { bankName: string; accountNo: string; accountName: string; customerRef: string }
 
 // Swappable for tests, so no test ever calls a real provider.
 let doFetch: typeof fetch = (...a) => fetch(...a);
@@ -112,6 +117,19 @@ export class PaystackProvider implements PaymentProvider {
     const r = await this.req(`/transfer/verify/${encodeURIComponent(reference)}`);
     return { status: mapPaystackTransfer(r.data?.status), reason: r.data?.reason };
   }
+  /**
+   * Dedicated virtual account (Paystack DVA): create the customer, then the account. Needs DVA enabled on the Paystack
+   * business. PAYSTACK_DVA_BANK picks the bank ("wema-bank", "titan-paystack"; test keys: "test-bank").
+   * NOTE: written from Paystack's API as we know it; confirm the fields in test mode before going live.
+   */
+  async createPayInAccount(u: { email: string; firstName: string; lastName: string; phone: string }): Promise<PayInAccount> {
+    const c = await this.req("/customer", { method: "POST", body: JSON.stringify({ email: u.email, first_name: u.firstName, last_name: u.lastName, phone: u.phone }) });
+    const customer = String(c.data?.customer_code ?? "");
+    if (!customer) throw pspError("Paystack", "Paystack didn't create the customer");
+    const bank = process.env.PAYSTACK_DVA_BANK ?? (this.secret.startsWith("sk_test_") ? "test-bank" : "wema-bank");
+    const r = await this.req("/dedicated_account", { method: "POST", body: JSON.stringify({ customer, preferred_bank: bank }) });
+    return { bankName: String(r.data?.bank?.name ?? "Bank"), accountNo: String(r.data?.account_number ?? ""), accountName: String(r.data?.account_name ?? ""), customerRef: customer };
+  }
   parseWebhook(headers: Record<string, unknown>, raw: string): WebhookEvent {
     const sig = String(headers["x-paystack-signature"] ?? "");
     const want = createHmac("sha512", this.secret).update(raw).digest("hex");
@@ -119,7 +137,12 @@ export class PaystackProvider implements PaymentProvider {
     const b = JSON.parse(raw);
     const ref = String(b.data?.reference ?? "");
     switch (b.event) {
-      case "charge.success": return { type: "deposit", reference: ref, status: "success" };
+      case "charge.success":
+        // A transfer into a dedicated virtual account: there was no checkout, so find the user by customer.
+        if (b.data?.channel === "dedicated_nuban" && b.data?.customer?.customer_code) {
+          return { type: "payin", reference: ref, customerRef: String(b.data.customer.customer_code) };
+        }
+        return { type: "deposit", reference: ref, status: "success" };
       case "transfer.success": return { type: "transfer", reference: ref, status: "success" };
       case "transfer.failed":
       case "transfer.reversed": return { type: "transfer", reference: ref, status: "failed", reason: b.data?.reason ?? b.event };
@@ -203,6 +226,10 @@ function mapFlwTransfer(s: string | undefined): PayStatus {
 /** No keys: money "arrives" and "leaves" at once. Dev and tests only; refused in production. */
 export class SandboxProvider implements PaymentProvider {
   name = "sandbox" as const;
+  async createPayInAccount(u: { phone: string; firstName: string; lastName: string }): Promise<PayInAccount> {
+    const n = createHmac("sha256", "payin").update(u.phone).digest().readUInt32BE(0) % 1_000_000_000;
+    return { bankName: config.payInBank, accountNo: `9${String(n).padStart(9, "0")}`, accountName: `Hourpay / ${u.firstName} ${u.lastName}`.trim(), customerRef: `sbx_${u.phone}` };
+  }
   static banks: Bank[] = [
     { code: "058", name: "Guaranty Trust Bank" }, { code: "044", name: "Access Bank" }, { code: "011", name: "First Bank of Nigeria" },
     { code: "033", name: "United Bank For Africa" }, { code: "057", name: "Zenith Bank" }, { code: "035", name: "Wema Bank" },

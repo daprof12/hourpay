@@ -6,7 +6,7 @@ import { useApp } from "../App";
 import { SkillPicker } from "../Skills";
 import { WalletCheck } from "../PayIn";
 
-interface CatalogItem { category: string; name: string; group: string; mode: "online" | "physical" | "both"; feeKobo: number; passMark: number; validityMonths: number }
+interface CatalogItem { category: string; name: string; group: string; mode: "online" | "physical" | "both"; feeKobo: number; passMark: number; validityMonths: number; onlineQuestions?: number; onlineMinutes?: number; aiWritten?: boolean }
 export interface Assessment {
   id: string; category: string; categoryName: string; mode: "online" | "physical" | "both"; feeKobo: number; status: string;
   onlineScore: number | null; practicalScore: number | null; assessorNotes: string | null; passMark: number;
@@ -144,7 +144,7 @@ function Vetting() {
             <h2>{pay.name}</h2>
             <ol className="how">
               <li><b>Face check</b> so we know it's really you taking it.</li>
-              {pay.mode !== "physical" && <li><b>Online test</b>: {15} minutes, multiple choice, pass mark {pay.passMark}%.</li>}
+              {pay.mode !== "physical" && <li><b>{pay.mode === "both" ? "Theory test online" : "Online test"}</b>: {pay.onlineQuestions ?? 10} multiple-choice questions in {pay.onlineMinutes ?? 15} minutes, pass mark {pay.passMark}%.{pay.aiWritten ? " Your questions are written just for you, so no one else gets the same test." : ""}{pay.mode === "both" ? " Pass it to book your practical." : ""}</li>}
               {pay.mode !== "online" && <li><b>Practical</b> at an approved centre near you. Show a check-in code, then do the task in front of an assessor.</li>}
               <li><b>Vetted badge</b> and certificate on {pay.name} for {pay.validityMonths} months.</li>
             </ol>

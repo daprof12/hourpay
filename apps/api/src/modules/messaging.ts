@@ -6,14 +6,80 @@ import { config } from "../config.js";
  */
 export const outbox: { channel: string; to: string; body: string; at: string }[] = []; // dev/test inspection
 
-export async function sendSms(to: string, body: string): Promise<"sent" | "logged"> {
+// ---------------------------------------------------------------------------------------------------------- SMS
+// Sign-in codes, job alerts, bookings and safety texts. Termii first, Africa's Talking as the failover (or only one
+// of them). Each is tried in turn until one accepts the message.
+//   Termii             TERMII_API_KEY, TERMII_BASE_URL (shown on your Termii dashboard), TERMII_SENDER_ID (approved
+//                      sender name, e.g. "Hourpay"), TERMII_CHANNEL (default "dnd": reaches DND numbers; must be
+//                      activated on the account; Termii says not to send codes on "generic")
+//   Africa's Talking  AT_SMS_API_KEY + AT_USERNAME (default: the voice ones), AT_SMS_SENDER_ID (optional short code
+//                      or sender name). Username "sandbox" uses their sandbox.
+type SmsResult = { ok: true; id?: string } | { ok: false; error: string };
+let smsFetch: typeof fetch = (...a) => fetch(...a);
+/** Tests only: replace the network call. */
+export function setSmsFetch(f: typeof fetch | null) { smsFetch = f ?? ((...a) => fetch(...a)); }
+
+const termiiReady = () => !!(process.env.TERMII_API_KEY && process.env.TERMII_BASE_URL);
+const atKey = () => process.env.AT_SMS_API_KEY ?? process.env.VOICE_PROVIDER_KEY ?? "";
+const atUser = () => process.env.AT_USERNAME ?? process.env.VOICE_USERNAME ?? "";
+const atReady = () => !!(atKey() && atUser());
+/** The SMS providers set up, in the order they are tried. */
+export function smsProviders(): ("termii" | "africastalking")[] {
+  const order = (process.env.SMS_PROVIDER_ORDER ?? "termii,africastalking").split(",").map((s) => s.trim());
+  return order.filter((p): p is "termii" | "africastalking" => (p === "termii" && termiiReady()) || (p === "africastalking" && atReady()));
+}
+
+async function sendTermii(to: string, body: string): Promise<SmsResult> {
+  const base = process.env.TERMII_BASE_URL!.replace(/\/+$/, "");
+  const res = await smsFetch(`${base}/api/sms/send`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({
+      api_key: process.env.TERMII_API_KEY, to: to.replace(/\D/g, ""), from: process.env.TERMII_SENDER_ID ?? "Hourpay",
+      sms: body, type: "plain", channel: process.env.TERMII_CHANNEL ?? "dnd",
+    }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  const data = (await res.json().catch(() => null)) as { code?: string; message?: string; message_id?: string } | null;
+  if (res.ok && data?.code === "ok") return { ok: true, id: data.message_id };
+  return { ok: false, error: `termii ${res.status}: ${data?.message ?? "no response"}` };
+}
+
+async function sendAfricasTalking(to: string, body: string): Promise<SmsResult> {
+  const username = atUser();
+  const url = username === "sandbox" ? "https://api.sandbox.africastalking.com/version1/messaging" : "https://api.africastalking.com/version1/messaging";
+  const form = new URLSearchParams({ username, to: to.startsWith("+") ? to : `+${to.replace(/\D/g, "")}`, message: body });
+  if (process.env.AT_SMS_SENDER_ID) form.set("from", process.env.AT_SMS_SENDER_ID);
+  const res = await smsFetch(url, {
+    method: "POST",
+    headers: { apiKey: atKey(), Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
+    body: form,
+    signal: AbortSignal.timeout(15_000),
+  });
+  const data = (await res.json().catch(() => null)) as { SMSMessageData?: { Message?: string; Recipients?: { status?: string; messageId?: string }[] } } | null;
+  const r = data?.SMSMessageData?.Recipients?.[0];
+  if (res.ok && r && /success/i.test(r.status ?? "")) return { ok: true, id: r.messageId };
+  return { ok: false, error: `africastalking ${res.status}: ${r?.status ?? data?.SMSMessageData?.Message ?? "no response"}` };
+}
+
+export async function sendSms(to: string, body: string): Promise<"sent" | "logged" | "failed"> {
   outbox.push({ channel: "sms", to, body, at: new Date().toISOString() });
-  if (!process.env.SMS_PROVIDER_KEY) {
-    if (!config.isProd) console.log(`[sms:dev] to=${to} ${body}`);
-    return "logged";
+  const list = smsProviders();
+  if (list.length === 0) {
+    if (!config.isProd) { console.log(`[sms:dev] to=${to} ${body}`); return "logged"; }
+    console.error("[sms] no SMS provider set up: set TERMII_API_KEY + TERMII_BASE_URL and/or AT_SMS_API_KEY + AT_USERNAME");
+    return "failed";
   }
-  // TODO(prod): call the SMS aggregator here, with a second vendor as failover.
-  return "sent";
+  for (const p of list) {
+    try {
+      const r = p === "termii" ? await sendTermii(to, body) : await sendAfricasTalking(to, body);
+      if (r.ok) return "sent";
+      console.error(`[sms] ${r.error}`);
+    } catch (e) {
+      console.error(`[sms] ${p} unreachable: ${(e as Error).message}`);
+    }
+  }
+  return "failed";
 }
 
 /** WhatsApp Cloud API text message. Free-form text is only allowed within 24 h of the user's last message. */

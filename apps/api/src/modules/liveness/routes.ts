@@ -97,18 +97,25 @@ export function livenessRoutes(app: FastifyInstance, db: Db, provider: LivenessP
     return { ok: true, result: c.result };
   });
 
-  // Dev-only stand-in for a vendor SDK: receives a real camera frame and emits a signed callback.
-  if (provider instanceof MockProvider) {
-    app.post("/v1/liveness/mock/capture", { preHandler: requireUser, bodyLimit: 2_000_000 }, async (req) => {
+  // Providers that judge one camera frame (dojah; mock in dev): the app posts the frame here, the provider decides,
+  // and the result goes through applyResult like any vendor decision. The client never reports "pass" itself.
+  if (provider.decideFrame) {
+    const capture = async (req: any) => {
       const b = z.object({ checkId: z.string().uuid(), image: z.string().min(10), forceFail: z.boolean().optional() }).parse(req.body);
       const c = await db.one(`SELECT * FROM liveness_checks WHERE id=$1`, [b.checkId]);
       if (!c) throw notFound("Liveness session");
       if (c.user_id !== req.user!.id || c.device_id !== req.user!.deviceId) throw forbidden();
-      const decision = provider.decide(c.nonce, b.image, { forceFail: b.forceFail });
-      const raw = JSON.stringify(decision);
-      const parsed = provider.parseCallback(signCallback(raw), raw); // same verification path as a real vendor
-      const updated = await db.tx((q) => applyResult(q, parsed));
+      if (c.result !== "pending") return view(c);
+      const u = await db.one(`SELECT nin_enc FROM users WHERE id=$1`, [c.user_id]);
+      let decision: ProviderResult = await provider.decideFrame!(c.nonce, b.image, { ninSealed: u?.nin_enc ?? null, forceFail: config.isProd ? undefined : b.forceFail });
+      if (provider instanceof MockProvider) {
+        const raw = JSON.stringify(decision);
+        decision = provider.parseCallback(signCallback(raw), raw); // the same signed path a callback vendor uses
+      }
+      const updated = await db.tx((q) => applyResult(q, decision));
       return view(updated);
-    });
+    };
+    app.post("/v1/liveness/capture", { preHandler: requireUser, bodyLimit: 2_000_000 }, capture);
+    app.post("/v1/liveness/mock/capture", { preHandler: requireUser, bodyLimit: 2_000_000 }, capture); // older app versions
   }
 }

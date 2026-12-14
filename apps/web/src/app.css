@@ -80,6 +80,21 @@ a { color: var(--brand-text); }
 .btn.whatsapp { background: #1fa855; color: #fff; }
 .btn.back { align-self: flex-start; display: inline-flex; align-items: center; gap: 2px; padding: 0 var(--space-2) 0 var(--space-1); margin-bottom: var(--space-2); }
 .public-main > .btn.back { margin-bottom: var(--space-3); }
+
+/* Back button pinned to the page's top-left corner, icon only. A title right after it moves over to sit beside it;
+   anything else starts below it. */
+:where(section, div, main):has(> .btn.back.pinned) { position: relative; }
+.btn.back.pinned {
+  position: absolute; top: 0; left: 0; z-index: 2; margin: 0;
+  width: 40px; height: 40px; min-height: 40px; padding: 0; justify-content: center; gap: 0;
+  border-radius: 50%; background: var(--bg-surface); border: 1px solid var(--line-subtle); color: inherit;
+}
+.btn.back.pinned:hover, .btn.back.pinned:focus-visible { background: var(--bg-sunken); }
+.btn.back.pinned + :is(.page-head, h1) { padding-left: 52px; min-height: 40px; margin-top: 0; }
+.btn.back.pinned + .page-head h1, .btn.back.pinned + h1 { line-height: 40px; }
+.btn.back.pinned + .page-head:has(.overline) h1, .btn.back.pinned + .page-head:has(p) h1 { line-height: inherit; }
+.btn.back.pinned + :not(.page-head, h1) { margin-top: 52px; }
+@media print { .btn.back { display: none; } }
 .field { display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--text-secondary); }
 .field-label { font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--text-secondary); }
 .input { width: 100%; min-height: var(--input-height); padding: 0 var(--space-3); border-radius: var(--input-radius); border: 1px solid var(--line-strong); background: var(--bg-surface); color: var(--text-primary); font: inherit; font-size: var(--text-md); }
@@ -867,3 +882,28 @@ img.avatar.photo { object-fit: cover; background: var(--bg-sunken); padding: 0; 
 .link-btn { background: none; border: 0; padding: 0; font: inherit; color: var(--brand-text); text-decoration: underline; cursor: pointer; }
 .link-btn:disabled { opacity: .5; cursor: default; }
 .settings-head { align-items: center; }
+
+/* Admin support inbox: the conversation keeps its card padding (".thread" is the chat page's, with none) */
+.support-thread { display: flex; flex-direction: column; gap: var(--space-3); min-height: 400px; min-width: 0; scroll-margin-top: 72px; }
+.support-head { align-items: center; flex-wrap: wrap; }
+.support-head h3 { margin: 0; }
+.support-head p { margin: 2px 0 0; overflow-wrap: break-word; }
+.support-thread .msgs li { overflow-wrap: anywhere; }
+.support-thread .msgs li p { margin: 0; }
+.support-composer { display: flex; flex-direction: column; gap: var(--space-2); border-top: 1px solid var(--line-subtle); padding-top: var(--space-3); }
+.support-composer textarea { width: 100%; resize: vertical; }
+@media (max-width: 600px) { .support-thread .msgs li { max-width: 92%; } }
+
+/* Admin lists: a row that opens a record (the whole row is the link) */
+.ledger li.row-link-li { padding: 0; }
+.ledger .row-link { display: flex; justify-content: space-between; align-items: center; gap: var(--space-3); width: 100%; padding: var(--space-3) var(--space-1); color: inherit; text-decoration: none; border-radius: var(--radius-sm, 6px); min-width: 0; }
+.ledger .row-link > div { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.ledger .row-link > .mono { white-space: nowrap; }
+.ledger .row-link:hover, .ledger .row-link:focus-visible { background: var(--bg-sunken); }
+.ledger .row-link .chev { color: var(--text-tertiary, var(--text-secondary)); font-size: 1.25em; line-height: 1; flex: none; }
+
+/* Terms and Privacy */
+.legal { max-width: 720px; }
+.legal h2 { font-size: var(--text-lg); margin-top: var(--space-4); }
+.legal p, .legal li { line-height: 1.6; }
+.legal ul { padding-left: 1.2em; display: flex; flex-direction: column; gap: var(--space-2); }

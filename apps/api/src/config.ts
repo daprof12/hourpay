@@ -32,6 +32,9 @@ export const config = {
   // Staff phones (E.164). Required in production: no default admin there. Removing a phone revokes admin at once.
   adminPhones: required("ADMIN_PHONES", "+2348000000000").split(",").map((s) => s.trim()).filter(Boolean),
   webOrigin: env.WEB_ORIGIN ?? "http://localhost:5173",
+  // 24/7 Safety on-call (E.164, comma-separated): paged by SMS + WhatsApp for SOS and other urgent alerts until someone
+  // acknowledges. Empty: the staff phones (ADMIN_PHONES) are paged instead.
+  safety: { oncallPhones: (env.SAFETY_ONCALL_PHONES ?? "").split(",").map((s) => s.trim()).filter(Boolean) },
 
   fees: { employerBps: 1000, workerBps: 500 }, // 10% / 5% (basis points)
   // Money in and out. Test keys (sk_test_…, FLWSECK_TEST-…) use each provider's sandbox; no keys at all = local
@@ -104,8 +107,18 @@ export const config = {
     xClientId: env.X_CLIENT_ID ?? "", xClientSecret: env.X_CLIENT_SECRET ?? "",
     tiktokClientKey: env.TIKTOK_CLIENT_KEY ?? "", tiktokClientSecret: env.TIKTOK_CLIENT_SECRET ?? "",
   },
+  // Identity: NIN lookup and selfie-vs-NIN-photo match (modules/identity.ts). Dojah keys switch it on.
+  kyc: {
+    provider: (env.KYC_PROVIDER ?? (env.DOJAH_SECRET_KEY ? "dojah" : "mock")) as "dojah" | "mock",
+    dojahAppId: env.DOJAH_APP_ID ?? "",
+    dojahSecret: env.DOJAH_SECRET_KEY ?? "",
+    dojahBaseUrl: env.DOJAH_BASE_URL ?? (env.DOJAH_SANDBOX === "true" ? "https://sandbox.dojah.io" : "https://api.dojah.io"),
+    // Encrypts each user's NIN at rest (32+ random characters). Changing it makes stored NINs unreadable.
+    encryptionKey: required("KYC_ENCRYPTION_KEY", "dev-kyc-encryption-key"),
+  },
   liveness: {
-    provider: env.LIVENESS_PROVIDER ?? "mock", // mock | vendor (see modules/liveness/providers.ts)
+    // mock (dev) | dojah (selfie matched to the NIN photo) | vendor (a callback-based vendor, docs/13)
+    provider: env.LIVENESS_PROVIDER ?? (env.DOJAH_SECRET_KEY ? "dojah" : "mock"),
     callbackSecret: required("LIVENESS_CALLBACK_SECRET", "dev-liveness-callback-secret"),
     resultTtlMs: 5 * 60_000,
     matchThreshold: Number(env.LIVENESS_MATCH_THRESHOLD ?? 0.85),

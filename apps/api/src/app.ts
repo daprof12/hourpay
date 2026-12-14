@@ -27,6 +27,10 @@ import { profileShareRoutes } from "./modules/profiles.js";
 import { adminRoutes } from "./modules/admin.js";
 import { adminOpsRoutes } from "./modules/admin-ops.js";
 import { settingsRoutes } from "./modules/settings.js";
+import { adminDetailRoutes } from "./modules/admin-detail.js";
+import { adminLocationRoutes } from "./modules/admin-locations.js";
+import { registerSafetyPager } from "./modules/safety-oncall.js";
+import { readinessRoutes } from "./modules/readiness.js";
 import { reviewRoutes } from "./modules/reviews.js";
 import { trainingOpsRoutes } from "./modules/training-ops.js";
 import { receiptRoutes } from "./modules/receipts.js";
@@ -47,6 +51,7 @@ declare module "fastify" {
 }
 
 export async function buildApp(db: Db, opts: { logger?: boolean; livenessProvider?: LivenessProvider } = {}): Promise<FastifyInstance> {
+  registerSafetyPager(db);
   const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 2_000_000, trustProxy: config.trustProxy === true ? true : (_addr: string, hop: number) => hop < Number(config.trustProxy) });
 
   // Keep the raw body: webhook signatures (WhatsApp, liveness vendor, PSP) are computed over the exact bytes.
@@ -133,6 +138,9 @@ export async function buildApp(db: Db, opts: { logger?: boolean; livenessProvide
   adminRoutes(app, db);
   adminOpsRoutes(app, db);
   settingsRoutes(app, db);
+  adminDetailRoutes(app, db);
+  adminLocationRoutes(app, db);
+  readinessRoutes(app);
   reviewRoutes(app, db);
   trainingOpsRoutes(app, db);
   receiptRoutes(app, db);

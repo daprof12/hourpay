@@ -2,13 +2,15 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { Db } from "../db.js";
 import { config } from "../config.js";
-import { ApiError, bad } from "../lib/util.js";
+import { ApiError, bad, conflict } from "../lib/util.js";
 import { requireUser } from "./auth.js";
 import { assure } from "./liveness/policy.js";
 import { loadPrefs } from "./locations.js";
 import { ensureHandle } from "./profiles.js";
 import { NG_LOCATIONS, findCity } from "../lib/ngLocations.js";
 import { avatarUrl } from "./avatars.js";
+import { identityProvider, lookupNin, ninFingerprint, sealNin } from "./identity.js";
+import { namesMatch } from "./wallet.js";
 
 export function profileRoutes(app: FastifyInstance, db: Db) {
   app.get("/v1/categories", async () =>
@@ -57,16 +59,25 @@ export function profileRoutes(app: FastifyInstance, db: Db) {
   });
 
   /**
-   * NIN verification. Production: call the NIMC-licensed verifier and compare name/DOB; store only the
-   * last 4 digits + provider token (never the raw NIN). Dev: accepts any 11-digit NIN except 00000000000.
+   * NIN verification through the identity provider (modules/identity.ts): the NIN must exist and the name typed must
+   * match the name on it. The NIN is stored encrypted (for later face matches) plus its last 4 digits; the official
+   * name replaces what was typed. Dev/tests: any 11-digit NIN except 00000000000.
    */
   app.post("/v1/kyc/nin", { preHandler: requireUser }, async (req) => {
     const b = z.object({ nin: z.string().regex(/^\d{11}$/, "NIN must be 11 digits"), fullName: z.string().trim().min(3) }).parse(req.body);
-    if (config.isProd) throw new ApiError(503, "kyc_unconfigured", "NIN verification provider not configured");
-    if (b.nin === "00000000000") throw bad("We couldn't find that NIN. Check the number on your slip or card");
-    await db.query(`UPDATE users SET nin_verified = true, nin_last4 = $2, name = COALESCE(name, $3) WHERE id=$1`, [
-      req.user!.id, b.nin.slice(-4), b.fullName,
-    ]);
+    const rec = await lookupNin(b.nin, b.fullName);
+    if (!namesMatch(rec.fullName, b.fullName)) {
+      throw bad("That name doesn't match the name on this NIN. Type your name exactly as it is on your NIN slip");
+    }
+    // One NIN, one account (not checked with the dev stand-in, where every test account uses a dummy NIN).
+    const fp = ninFingerprint(b.nin);
+    if (identityProvider() !== "mock" && await db.one(`SELECT 1 FROM users WHERE nin_fingerprint=$2 AND id<>$1 LIMIT 1`, [req.user!.id, fp])) {
+      throw conflict("nin_in_use", "This NIN is already on another Hourpay account. Contact support if that's wrong");
+    }
+    await db.query(
+      `UPDATE users SET nin_verified = true, nin_last4 = $2, name = $3, nin_enc = $4, nin_provider = $5, nin_checked_at = now(), nin_fingerprint = $6 WHERE id=$1`,
+      [req.user!.id, b.nin.slice(-4), rec.fullName, sealNin(b.nin), identityProvider(), fp],
+    );
     return { ninVerified: true, next: "Complete a face check to reach Level 1" };
   });
 
@@ -92,6 +103,7 @@ export function profileRoutes(app: FastifyInstance, db: Db) {
        ON CONFLICT (user_id, category) DO UPDATE SET rate_kobo=$3, radius_km=$4, lat=$5, lng=$6`,
       [req.user!.id, category, b.rateKobo, b.radiusKm, lat, lng],
     );
+    await db.query(`UPDATE users SET place_at=NULL WHERE id=$1 AND place_source IS DISTINCT FROM 'gps'`, [req.user!.id]);
     // Removing a skill and adding it back doesn't lose a Vetted badge that's still on a valid certificate.
     await db.query(
       `UPDATE worker_skills s SET vetted_at=c.issued_at, vetted_until=c.valid_until, vetted_assessment_id=c.assessment_id

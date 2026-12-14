@@ -9,6 +9,7 @@ import { reconcilePayments } from "./modules/payments/routes.js";
 import { providers } from "./modules/payments/providers.js";
 import { publishDue, runAutopilot } from "./modules/social/routes.js";
 import { runGrowth } from "./modules/social/insights.js";
+import { logReadiness } from "./modules/readiness.js";
 
 const db = await openDb();
 await loadSettings(db); // staff changes from Admin → Settings
@@ -23,6 +24,7 @@ const payments = setInterval(() => reconcilePayments(db).catch((e) => app.log.er
 const social = setInterval(() => runAutopilot(db).then(() => publishDue(db)).then(() => runGrowth(db)).catch((e) => app.log.error(e)), 60_000);
 
 await app.listen({ port: config.port, host: "0.0.0.0" });
+if (config.isProd) logReadiness(); // which outside services are still missing
 app.log.info(`Hourpay API on :${config.port} (db=${config.databaseUrl ? "postgres" : "pglite"}, liveness=${config.liveness.provider}, ai=${config.ai.enabled ? config.ai.model : "template"}, payments=${providers().map((p) => p.name).join("+") || "none"})`);
 
 for (const sig of ["SIGINT", "SIGTERM"] as const) {
