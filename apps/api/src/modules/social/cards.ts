@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -40,29 +41,33 @@ function logo(onDark: boolean) {
   }
   return onDark ? logos.dark ?? logos.light : logos.light;
 }
-function brand(x: number, y: number, onDark: boolean, h = 64) {
+/** Marks an element so the editor can hide it (style.hide) and list what a design has. */
+const el = (name: string, svg: string) => (svg ? `<!--el:${name}-->${svg}<!--/el:${name}-->` : "");
+const brand = (x: number, y: number, onDark: boolean, h = 64) => el("logo", brandRaw(x, y, onDark, h));
+function brandRaw(x: number, y: number, onDark: boolean, h = 64) {
   const src = logo(onDark);
   return src
     ? `<image href="${src}" x="${x}" y="${y}" height="${h}" width="${h * 3.6}" preserveAspectRatio="xMinYMid meet"/>`
     : `<text x="${x}" y="${y + h * 0.75}" font-size="${h * 0.8}" font-family="${SANS}" font-weight="800" fill="${onDark ? C.white : C.kola8}">Hour<tspan fill="${C.ochre}">Pay</tspan></text>`;
 }
-const footerTag = (y: number, onDark: boolean, w: number) =>
-  `<text x="${w - 72}" y="${y}" text-anchor="end" font-size="30" font-family="${SANS}" font-weight="700" fill="${onDark ? C.ochre3 : C.kola7}">#EverySkillPays</text>`;
+const footerTag = (y: number, onDark: boolean, w: number) => el("tag",
+  `<text x="${w - 72}" y="${y}" text-anchor="end" font-size="30" font-family="${SANS}" font-weight="700" fill="${onDark ? C.ochre3 : C.kola7}">#EverySkillPays</text>`);
 /** The "time card" punch holes along the top edge. */
-const punches = (w: number, fill: string) => Array.from({ length: 9 }, (_, i) => `<circle cx="${(w / 10) * (i + 1)}" cy="0" r="12" fill="${fill}"/>`).join("");
+const punches = (w: number, fill: string) => el("punches", Array.from({ length: 9 }, (_, i) => `<circle cx="${(w / 10) * (i + 1)}" cy="0" r="12" fill="${fill}"/>`).join(""));
 
 type Card = Record<string, any> & { template: string };
 
-export function cardSvg(card: Card, format: Format = "square", slide = 0): string {
+function baseSvg(card: Card, format: Format = "square", slide = 0): string {
   if (card.template === "carousel") { // Carousel / GettingStarted: one board per slide, a pager on each, "Swipe →" on all but the last
     const slides = (card.slides ?? []) as Card[];
     const i = Math.max(0, Math.min(slide, slides.length - 1));
     const fmt: Format = card.format ?? "portrait";
     const [w, h] = FORMATS[fmt];
     const s = slides[i] ?? { template: "statement", headline: "" };
-    return kitSvg(s, w, h, { pager: `${i + 1}/${slides.length}`, foot: i < slides.length - 1 ? "Swipe →" : s.foot }) ?? cardSvg({ ...s, format: fmt }, fmt);
+    return kitSvg(s, w, h, { pager: `${i + 1}/${slides.length}`, foot: i < slides.length - 1 ? "Swipe →" : s.foot }) ?? baseSvg({ ...s, format: fmt }, fmt);
   }
   const fmt: Format = card.format && card.format in FORMATS ? card.format : format;
+  format = fmt; // the layouts below follow the design's own format
   const [W, H] = FORMATS[fmt] ?? FORMATS.square;
   const kit = kitSvg(card, W, H, {});
   if (kit) return kit;
@@ -90,8 +95,8 @@ export function cardSvg(card: Card, format: Format = "square", slide = 0): strin
       ${body}
       ${card.sample ? stampSvg(W - 440, H - 210, "Sample content", "new", false, 4, 26) : ""}
       ${more > 0 ? `<text x="72" y="${bottom}" font-size="32" font-family="${SANS}" font-weight="700" fill="${C.kola7}">+${more} more in the app</text>` : ""}
-      <rect x="0" y="${H - 110}" width="${W}" height="110" fill="${C.kola8}"/>
-      <text x="72" y="${H - 42}" font-size="34" font-family="${SANS}" font-weight="700" fill="${C.white}">Apply on the Hourpay app</text>
+      <!--el:button--><rect x="0" y="${H - 110}" width="${W}" height="110" fill="${C.kola8}"/>
+      <text x="72" y="${H - 42}" font-size="34" font-family="${SANS}" font-weight="700" fill="${C.white}">Apply on the Hourpay app</text><!--/el:button-->
       ${footerTag(H - 42, true, W)}`);
   }
 
@@ -103,8 +108,8 @@ export function cardSvg(card: Card, format: Format = "square", slide = 0): strin
       ${lines(wrap(card.title, 22, 3), 72, format === "story" ? 520 : 380, 76, 90, `font-family="${SANS}" font-weight="800" fill="${C.white}"`)}
       <text x="72" y="${H - 360}" font-size="110" font-family="${MONO}" font-weight="700" fill="${C.ochre}">${esc(card.pay)}</text>
       <text x="72" y="${H - 270}" font-size="38" font-family="${SANS}" fill="${C.kola1}">${esc(`${card.area}  ·  ${card.when}  ·  ${card.hours}`)}</text>
-      <rect x="72" y="${H - 200}" width="420" height="88" rx="44" fill="${C.ochre}"/>
-      <text x="282" y="${H - 143}" text-anchor="middle" font-size="36" font-family="${SANS}" font-weight="800" fill="${C.ink}">Apply on Hourpay</text>
+      <!--el:button--><rect x="72" y="${H - 200}" width="420" height="88" rx="44" fill="${C.ochre}"/>
+      <text x="282" y="${H - 143}" text-anchor="middle" font-size="36" font-family="${SANS}" font-weight="800" fill="${C.ink}">Apply on Hourpay</text><!--/el:button-->
       ${footerTag(H - 143, true, W)}`);
   }
 
@@ -116,8 +121,8 @@ export function cardSvg(card: Card, format: Format = "square", slide = 0): strin
       <text x="72" y="${H - 420}" font-size="44" font-family="${SANS}" fill="${C.ink}">Your skill is your CV.</text>
       ${card.range ? `<text x="72" y="${H - 330}" font-size="64" font-family="${MONO}" font-weight="700" fill="${C.kola7}">${esc(card.range)}</text>` : ""}
       <text x="72" y="${H - 250}" font-size="34" font-family="${SANS}" fill="${C.ink6}">${esc([card.jobs ? `${card.jobs} open job${card.jobs === 1 ? "" : "s"} now` : "Jobs posted daily", card.vetted ? `${card.vetted} vetted` : "Get vetted, get trusted"].join(" · "))}</text>
-      <rect x="0" y="${H - 150}" width="${W}" height="150" fill="${C.kola8}"/>
-      <text x="72" y="${H - 60}" font-size="38" font-family="${SANS}" font-weight="700" fill="${C.white}">Add this skill on Hourpay</text>
+      <!--el:button--><rect x="0" y="${H - 150}" width="${W}" height="150" fill="${C.kola8}"/>
+      <text x="72" y="${H - 60}" font-size="38" font-family="${SANS}" font-weight="700" fill="${C.white}">Add this skill on Hourpay</text><!--/el:button-->
       ${footerTag(H - 60, true, W)}`);
   }
 
@@ -163,6 +168,71 @@ export function cardSvg(card: Card, format: Format = "square", slide = 0): strin
     ${footerTag(H - 80, true, W)}`);
 }
 
+// ============================================================================================ Guided editor styling
+// card.style = { ground?, hide?: element names, photo?: { id, strength } } and card.format, applied on top of any template:
+// kit templates take the ground directly; the older templates swap their background; a photo goes behind everything
+// under a tint of the ground; hidden elements are cut out by their markers (el()).
+
+/** Templates drawn by the older renderer above (everything else is a kit template). */
+const OLDER = ["jobs", "job", "skill", "countdown", "stat", "frame", "statement"];
+const OLDER_DARK = ["job", "statement", "countdown", "frame"];
+export const ELEMENTS = ["logo", "tag", "stamps", "button", "punches"] as const;
+export type Element = (typeof ELEMENTS)[number];
+export const PHOTO_TINT = { light: 0.45, medium: 0.62, strong: 0.8 } as const;
+export type CardStyle = { ground?: keyof typeof GROUND; hide?: Element[]; photo?: { id: string; strength?: keyof typeof PHOTO_TINT } };
+
+/** Backgrounds a template can take while keeping its text readable. */
+export function groundsFor(template: string): (keyof typeof GROUND)[] {
+  if (template === "carousel" || !OLDER.includes(template)) return ["paper", "kola", "ink", "ochre"];
+  return OLDER_DARK.includes(template) ? ["kola", "ink"] : ["paper", "ochre"];
+}
+/** Which removable elements a rendered design actually has. */
+export const elementsIn = (svg: string): Element[] => ELEMENTS.filter((e) => svg.includes(`<!--el:${e}-->`));
+/** Uploaded photos and audio for the editor (social_uploads). */
+export const uploadPath = (id: string, ext: string) => join(resolve(config.social.mediaDir), "uploads", `${id}.${ext}`);
+const photoCache = new Map<string, string>();
+function photoData(id: string): string | null {
+  if (!/^[0-9a-f-]{36}$/.test(id)) return null;
+  if (photoCache.has(id)) return photoCache.get(id)!;
+  const p = uploadPath(id, "jpg");
+  if (!existsSync(p)) return null;
+  const d = `data:image/jpeg;base64,${readFileSync(p).toString("base64")}`;
+  if (photoCache.size > 50) photoCache.delete(photoCache.keys().next().value!);
+  photoCache.set(id, d);
+  return d;
+}
+
+export function cardSvg(card: Card, format: Format = "square", slide = 0): string {
+  const st = (card.style ?? {}) as CardStyle;
+  const ground = st.ground && groundsFor(card.template).includes(st.ground) ? st.ground : undefined;
+  let c = card;
+  if (ground && !OLDER.includes(card.template)) {
+    c = card.template === "carousel" ? { ...card, slides: (card.slides ?? []).map((x: Card) => ({ ...x, ground })) } : { ...card, ground };
+  }
+  let svg = baseSvg(c, format, slide);
+  const bgRe = /^(<svg[^>]*>\s*<rect width="\d+" height="\d+" fill=")(#[0-9a-fA-F]{3,6})("\/>)/;
+  if (ground && OLDER.includes(card.template)) {
+    const g = GROUND[ground];
+    svg = svg.replace(bgRe, (_m, a, _old, b) => a + g.bg + b)
+      .replace(/<!--el:punches-->[\s\S]*?<!--\/el:punches-->/, (m) => m.replace(/fill="[^"]+"/g, `fill="${g.punch}"`));
+    // Ochre accents would vanish on an ochre background: they turn green (the background itself is kept).
+    if (ground === "ochre") {
+      const sep = `fill="${g.bg}"/>`, at = svg.indexOf(sep);
+      if (at >= 0) svg = svg.slice(0, at + sep.length) + svg.slice(at + sep.length).replace(new RegExp(`(fill|stroke)="(${C.ochre}|${C.ochre3})"`, "gi"), `$1="${C.kola8}"`);
+    }
+  }
+  const photo = st.photo?.id ? photoData(st.photo.id) : null;
+  if (photo) {
+    const m = bgRe.exec(svg), dims = /width="(\d+)" height="(\d+)"/.exec(svg);
+    if (m && dims) {
+      const [, w, h] = dims, tint = PHOTO_TINT[st.photo!.strength ?? "medium"];
+      svg = svg.replace(bgRe, (all) => `${all}<image href="${photo}" x="0" y="0" width="${w}" height="${h}" preserveAspectRatio="xMidYMid slice"/><rect width="${w}" height="${h}" fill="${m[2]}" opacity="${tint}"/>`);
+    }
+  }
+  for (const e of st.hide ?? []) if ((ELEMENTS as readonly string[]).includes(e)) svg = svg.replace(new RegExp(`<!--el:${e}-->[\\s\\S]*?<!--\\/el:${e}-->`, "g"), "");
+  return svg;
+}
+
 const dayLabel = (d?: string) => {
   const dt = d ? new Date(`${d}T12:00:00Z`) : new Date();
   return dt.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }).toUpperCase();
@@ -182,40 +252,75 @@ export async function hasFfmpeg() {
   return ffmpegOk;
 }
 
-export type VideoFrame = { text?: string; card?: Card; slide?: number; seconds: number };
+/**
+ * One storyboard frame: big text, a kit card, or { use: "design" } for the post's own design (a carousel slide by
+ * number), so a design edited in the editor shows up in its video too.
+ */
+export type VideoFrame = { text?: string; card?: Card; slide?: number; use?: "design"; seconds: number };
+export type VideoOpts = { transition?: "cut" | "fade"; audio?: string | null; design?: Card | null };
 /** One 1080×1920 video frame: a text frame, or any kit card fitted onto its own ground. */
-export async function frameJpg(f: VideoFrame, i: number): Promise<Buffer> {
-  if (!f.card) return sharp(Buffer.from(cardSvg({ template: "frame", text: f.text ?? "", dark: i === 0 }, "story"))).jpeg({ quality: 90 }).toBuffer();
-  const fmt: Format = f.card.format ?? (f.card.template === "carousel" ? "portrait" : "story");
-  const svg = cardSvg(f.card, fmt, f.slide ?? 0);
+export async function frameJpg(f: VideoFrame, i: number, design?: Card | null): Promise<Buffer> {
+  const card = f.use === "design" ? design ?? undefined : f.card;
+  if (!card) return sharp(Buffer.from(cardSvg({ template: "frame", text: f.text ?? "", dark: i === 0 }, "story"))).jpeg({ quality: 90 }).toBuffer();
+  const fmt: Format = card.format ?? (card.template === "carousel" ? "portrait" : "story");
+  const svg = cardSvg(card, fmt, f.slide ?? 0);
   const bg = /<rect width="\d+" height="\d+" fill="(#[0-9a-fA-F]{6})"/.exec(svg)?.[1] ?? C.ink;
   return sharp(Buffer.from(svg)).resize(1080, 1920, { fit: "contain", background: bg }).jpeg({ quality: 90 }).toBuffer();
 }
 
-/** 9:16 MP4 from the storyboard frames (1080×1920, 30fps, silent track). Cached per post (or per library storyboard). */
-export async function renderVideo(postId: string, frames: VideoFrame[]): Promise<string> {
+const FADE = 0.35;
+/**
+ * 9:16 MP4 from the storyboard frames (1080×1920, 30fps). Fades between frames when opts.transition is "fade"; the
+ * uploaded soundtrack (opts.audio, faded out at the end) or a silent track. Cached by content, so any edit makes a new
+ * file and the old one for this post is removed.
+ */
+export async function renderVideo(postId: string, frames: VideoFrame[], opts: VideoOpts = {}): Promise<string> {
   const dir = resolve(config.social.mediaDir);
-  const out = join(dir, `${postId}.mp4`);
+  const usesDesign = frames.some((f) => f.use === "design");
+  const hash = createHash("sha1").update(JSON.stringify({ frames, t: opts.transition ?? "cut", a: opts.audio ?? null, d: usesDesign ? opts.design ?? null : null })).digest("hex").slice(0, 10);
+  const out = join(dir, `${postId}-${hash}.mp4`);
   if (existsSync(out)) return out;
   if (!(await hasFfmpeg())) throw Object.assign(new Error("ffmpeg isn't installed on the server, so videos can't be made. Install it or set FFMPEG_PATH."), { statusCode: 503 });
-  const work = join(dir, `tmp-${postId}`);
+  const audio = opts.audio && /^[0-9a-f-]{36}$/.test(opts.audio) ? ["mp3", "m4a", "wav"].map((e) => uploadPath(opts.audio!, e)).find((p) => existsSync(p)) : undefined;
+  const work = join(dir, `tmp-${postId}-${hash}`);
   await mkdir(work, { recursive: true });
+  const ff = (args: string[]) => exec(process.env.FFMPEG_PATH || "ffmpeg", ["-y", "-hide_banner", "-loglevel", "error", ...args], { timeout: 180_000 });
   try {
-    const list: string[] = [];
-    for (const [i, f] of frames.entries()) {
-      const file = join(work, `f${i}.jpg`);
-      await writeFile(file, await frameJpg(f, i));
-      list.push(`file '${file.replace(/\\/g, "/")}'`, `duration ${f.seconds}`);
-    }
-    list.push(list[list.length - 2]); // concat demuxer needs the last file repeated
-    await writeFile(join(work, "list.txt"), list.join("\n"));
     const total = frames.reduce((t, f) => t + f.seconds, 0);
-    await exec(process.env.FFMPEG_PATH || "ffmpeg", [
-      "-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", join(work, "list.txt"),
-      "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
-      "-vf", "scale=1080:1920,format=yuv420p,fps=30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-      "-c:a", "aac", "-shortest", "-t", String(total), "-movflags", "+faststart", out,
-    ], { timeout: 120_000 });
+    const silent = join(work, "video.mp4");
+    if (opts.transition === "fade") {
+      // Each frame its own clip, fading in and out, then joined without re-encoding.
+      const list: string[] = [];
+      for (const [i, f] of frames.entries()) {
+        const img = join(work, `f${i}.jpg`), clip = join(work, `c${i}.mp4`);
+        await writeFile(img, await frameJpg(f, i, opts.design));
+        const fade = Math.min(FADE, f.seconds / 3);
+        await ff(["-loop", "1", "-t", String(f.seconds), "-i", img, "-vf",
+          `scale=1080:1920,format=yuv420p,fps=30,fade=t=in:st=0:d=${fade},fade=t=out:st=${Math.max(0, f.seconds - fade)}:d=${fade}`,
+          "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", clip]);
+        list.push(`file '${clip.replace(/\\/g, "/")}'`);
+      }
+      await writeFile(join(work, "list.txt"), list.join("\n"));
+      await ff(["-f", "concat", "-safe", "0", "-i", join(work, "list.txt"), "-c", "copy", silent]);
+    } else {
+      const list: string[] = [];
+      for (const [i, f] of frames.entries()) {
+        const file = join(work, `f${i}.jpg`);
+        await writeFile(file, await frameJpg(f, i, opts.design));
+        list.push(`file '${file.replace(/\\/g, "/")}'`, `duration ${f.seconds}`);
+      }
+      list.push(list[list.length - 2]); // concat demuxer needs the last file repeated
+      await writeFile(join(work, "list.txt"), list.join("\n"));
+      await ff(["-f", "concat", "-safe", "0", "-i", join(work, "list.txt"), "-vf", "scale=1080:1920,format=yuv420p,fps=30",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-t", String(total), silent]);
+    }
+    await ff(["-i", silent, ...(audio ? ["-i", audio] : ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]),
+      "-map", "0:v", "-map", "1:a", "-c:v", "copy", ...(audio ? ["-af", `afade=t=out:st=${Math.max(0, total - 1)}:d=1`] : []),
+      "-c:a", "aac", "-shortest", "-t", String(total), "-movflags", "+faststart", out]);
+    // Older renders of this post are out of date now.
+    if (/^[0-9a-f-]{36}$/.test(postId)) for (const f of await readdir(dir)) {
+      if ((f === `${postId}.mp4` || (f.startsWith(`${postId}-`) && f.endsWith(".mp4"))) && f !== `${postId}-${hash}.mp4`) await rm(join(dir, f), { force: true });
+    }
     return out;
   } finally {
     await rm(work, { recursive: true, force: true });
@@ -255,7 +360,8 @@ function rich(text: string, x: number, y: number, size: number, maxW: number, g:
   }).join("");
   return { svg, h: ls.length * lh, n: ls.length };
 }
-function stampSvg(x: number, y: number, text: string, kind: keyof typeof STAMP_C = "ok", onDark = false, rot = -4, size = 28) {
+const stampSvg = (...a: Parameters<typeof stampRaw>) => el("stamps", stampRaw(...a));
+function stampRaw(x: number, y: number, text: string, kind: keyof typeof STAMP_C = "ok", onDark = false, rot = -4, size = 28) {
   const color = STAMP_C[kind]?.[onDark ? 1 : 0] ?? STAMP_C.ok[0];
   const w = Math.round(text.length * size * 0.66 + size * 1.6), h = Math.round(size * 2);
   return `<g transform="rotate(${rot} ${x + w / 2} ${y + h / 2})"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8" fill="none" stroke="${color}" stroke-width="4"/><rect x="${x + 6}" y="${y + 6}" width="${w - 12}" height="${h - 12}" rx="5" fill="none" stroke="${color}" stroke-width="1.5" opacity=".6"/><text x="${x + w / 2}" y="${y + h / 2 + size * 0.36}" text-anchor="middle" font-size="${size}" font-family="${MONO}" font-weight="700" fill="${color}" letter-spacing="2">${esc(text.toUpperCase())}</text></g>`;
@@ -266,7 +372,8 @@ function stampsAt(list: any[] | undefined, right: number, y: number, g: Ground, 
   let x = right;
   return (list ?? []).slice(0, 2).reverse().map((s, i) => { x -= stampW(s.text, size) + (i ? 24 : 0); return stampSvg(x, y, s.text, s.kind, g.dark, i % 2 ? -4 : 3, size); }).join("");
 }
-function button(x: number, y: number, text: string, g: Ground, size = 34) {
+const button = (...a: Parameters<typeof buttonRaw>) => el("button", buttonRaw(...a));
+function buttonRaw(x: number, y: number, text: string, g: Ground, size = 34) {
   const w = Math.round(text.length * size * 0.56 + 96), h = Math.round(size * 2.4);
   const bg = g.bg === C.ochre ? C.ink : g.dark ? C.ochre : C.kola8, fg = g.bg === C.ochre ? C.paper : g.dark ? C.ink : C.white;
   return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${h / 2}" fill="${bg}"/><text x="${x + w / 2}" y="${y + h / 2 + size * 0.36}" text-anchor="middle" font-size="${size}" font-family="${SANS}" font-weight="800" fill="${fg}">${esc(text)} →</text>`;
@@ -284,7 +391,7 @@ function ticket(x: number, y: number, w: number, t: { code?: string; title: stri
 function board(W: number, H: number, g: Ground, body: string, o: { foot?: string; pager?: string; noPunch?: boolean; logoH?: number; footY?: number; tag?: boolean } = {}) {
   const lh = o.logoH ?? (H < 700 ? 44 : 64), pad = H < 700 ? 48 : 72;
   const logoSvg = g.bg === C.ochre
-    ? `<rect x="${pad - 16}" y="${pad - 12}" width="${lh * 3.6 + 32}" height="${lh + 24}" rx="12" fill="${C.paper}"/>${brand(pad, pad, false, lh)}`
+    ? `<!--el:logo--><rect x="${pad - 16}" y="${pad - 12}" width="${lh * 3.6 + 32}" height="${lh + 24}" rx="12" fill="${C.paper}"/><!--/el:logo-->${brand(pad, pad, false, lh)}`
     : brand(pad, pad, g.dark, lh);
   const footY = o.footY ?? H - (H < 700 ? 40 : 70);
   const pager = o.pager ? (() => {
@@ -296,15 +403,75 @@ function board(W: number, H: number, g: Ground, body: string, o: { foot?: string
     ${o.noPunch ? "" : punches(W, g.punch)}${logoSvg}${pager}${body}
     <line x1="${pad}" y1="${footY - (H < 700 ? 34 : 50)}" x2="${W - pad}" y2="${footY - (H < 700 ? 34 : 50)}" stroke="${g.rule}" stroke-width="2" stroke-dasharray="12 10"/>
     ${o.foot ? `<text x="${pad}" y="${footY}" font-size="${H < 700 ? 22 : 30}" font-family="${SANS}" font-weight="700" fill="${g.sub}">${esc(o.foot)}</text>` : ""}
-    ${o.tag === false ? "" : `<text x="${W - pad}" y="${footY}" text-anchor="end" font-size="${H < 700 ? 22 : 30}" font-family="${SANS}" font-weight="700" fill="${g.dark ? C.ochre3 : g.bg === C.ochre ? C.ink : C.kola7}">#EverySkillPays</text>`}</svg>`;
+    ${o.tag === false ? "" : `<!--el:tag--><text x="${W - pad}" y="${footY}" text-anchor="end" font-size="${H < 700 ? 22 : 30}" font-family="${SANS}" font-weight="700" fill="${g.dark ? C.ochre3 : g.bg === C.ochre ? C.ink : C.kola7}">#EverySkillPays</text><!--/el:tag-->`}</svg>`;
 }
 
 /** The kit templates. Returns null for templates handled by the older renderer above. */
 function kitSvg(card: Card, W: number, H: number, opts: { pager?: string; foot?: string }): string | null {
-  const g = GROUND[card.ground ?? ""] ?? GROUND[{ ad: "kola", manifesto: "ink", certificate: "ochre", banner: "kola", emailhead: "kola", diaries: "ink" }[card.template as string] ?? "paper"];
+  const g = GROUND[card.ground ?? ""] ?? GROUND[{ ad: "kola", manifesto: "ink", certificate: "ochre", banner: "kola", emailhead: "kola", diaries: "ink", myth: "kola", quote: "ink" }[card.template as string] ?? "paper"];
   const pad = 72, inner = W - pad * 2;
   const foot = opts.foot ?? card.foot;
   const t = card.template;
+
+  const eyebrowAt = (y: number, text?: string) => text ? `<text x="${pad}" y="${y}" font-size="30" font-family="${MONO}" font-weight="700" fill="${g.hi}" letter-spacing="4">${esc(String(text).toUpperCase())}</text>` : "";
+  const label = (x: number, y: number, text: string, color: string) => {
+    const w = Math.round(text.length * 19 + 56);
+    return `<rect x="${x}" y="${y - 38}" width="${w}" height="52" rx="26" fill="none" stroke="${color}" stroke-width="3"/><text x="${x + w / 2}" y="${y - 3}" text-anchor="middle" font-size="26" font-family="${MONO}" font-weight="800" fill="${color}" letter-spacing="3">${esc(text.toUpperCase())}</text>`;
+  };
+  const tall = H > 1500;
+
+  if (t === "myth") { // MythFact: the myth struck out, the fact underneath
+    const bad = g.dark ? "#e07a5f" : CLAY, good = g.dark ? C.kola3 : C.kola7;
+    let y = tall ? H * 0.3 : H * 0.27;
+    const mythSize = tall ? 72 : 60, per = Math.max(6, Math.floor(inner / (mythSize * 0.54)));
+    const mythLines = wrap(String(card.myth ?? ""), per, 3);
+    const myth = mythLines.map((l, i) => {
+      const ly = y + 30 + mythSize + i * Math.round(mythSize * 1.18), w = Math.min(inner, l.replace(/\*/g, "").length * mythSize * 0.52);
+      return `<text xml:space="preserve" x="${pad}" y="${ly}" font-size="${mythSize}" font-family="${SANS}" font-weight="800" fill="${g.sub}">${esc(l.replace(/\*/g, ""))}</text><line x1="${pad - 6}" y1="${ly - mythSize * 0.32}" x2="${pad + w + 6}" y2="${ly - mythSize * 0.32}" stroke="${bad}" stroke-width="7" stroke-linecap="round"/>`;
+    }).join("");
+    y += 30 + mythSize + mythLines.length * Math.round(mythSize * 1.18) + 40;
+    const factSize = tall ? 104 : String(card.fact ?? "").length > 40 ? 76 : 92;
+    const fact = rich(String(card.fact ?? ""), pad, y + 40 + factSize, factSize, inner, g, { max: 4 });
+    const body = card.body ? rich(card.body, pad, y + 40 + factSize + fact.h + 10, 38, inner, g, { weight: 400, color: g.sub, max: 4, lh: 52 }) : { svg: "" };
+    return board(W, H, g, `${eyebrowAt(tall ? 260 : 210, card.eyebrow ?? "Myth vs fact")}${label(pad, (tall ? H * 0.3 : H * 0.27), "Myth", bad)}${myth}${label(pad, y, "Fact", good)}${fact.svg}${body.svg}`, { pager: opts.pager, foot });
+  }
+
+  if (t === "quote") { // QuoteCard: the emotional truth, in someone's own words
+    const qy = tall ? Math.round(H * 0.3) : 400; // under the eyebrow
+    const size = tall ? 96 : String(card.quote ?? "").length > 50 ? 72 : 86;
+    const mark = `<text x="${pad - 10}" y="${qy}" font-size="${tall ? 300 : 240}" font-family="Georgia, serif" font-weight="700" fill="${g.hi}">&#8220;</text>`;
+    const quote = rich(String(card.quote ?? ""), pad, qy + 20 + size, size, inner, g, { max: 6 });
+    const sub = card.sub ? rich(card.sub, pad, qy + 20 + size + quote.h + 30, 40, inner, g, { weight: 500, color: g.sub, max: 3, lh: 54 }) : { svg: "" };
+    return board(W, H, g, `${eyebrowAt(tall ? 260 : 210, card.eyebrow)}${mark}${quote.svg}${sub.svg}`, { pager: opts.pager, foot });
+  }
+
+  if (t === "problem") { // ProblemSolution: what people live, then what the product does
+    const top = tall ? 330 : 270, gap = 30, bottom = H - 210;
+    const ph = Math.round((bottom - top - gap) * 0.42), ah = bottom - top - gap - ph;
+    const panelBg = g.dark ? C.kola9 : C.white, edge = g.dark ? C.kola7 : C.paper2;
+    const p = rich(String(card.problem ?? ""), pad + 44, top + 140, tall ? 64 : 54, inner - 88, g, { max: 3, color: g.fg });
+    const ay = top + ph + gap;
+    const ans = rich(String(card.answer ?? ""), pad + 44, ay + 140, tall ? 60 : 50, inner - 88, { ...g, fg: C.white, hi: C.ochre3 }, { max: 3, color: C.white });
+    const body = card.body ? rich(card.body, pad + 44, ay + 140 + ans.h + 14, tall ? 36 : 30, inner - 88, g, { weight: 400, color: C.kola1, max: 3, lh: tall ? 48 : 40 }) : { svg: "" };
+    return board(W, H, g, `${eyebrowAt(top - 50, card.eyebrow ?? "Problem → Solution")}
+      <rect x="${pad}" y="${top}" width="${inner}" height="${ph}" rx="22" fill="${panelBg}" stroke="${edge}" stroke-width="3" stroke-dasharray="12 8"/>${label(pad + 44, top + 70, "The problem", g.dark ? "#e07a5f" : CLAY)}${p.svg}
+      <rect x="${pad}" y="${ay}" width="${inner}" height="${ah}" rx="22" fill="${C.kola7}"/>${label(pad + 44, ay + 70, card.answerLabel ?? "Hourpay's answer", C.ochre3)}${ans.svg}${body.svg}`, { pager: opts.pager, foot });
+  }
+
+  if (t === "points") { // BestPerson: a headline, then the few reasons, each a bold word and a line
+    const ey = tall ? 300 : 250;
+    const size = tall ? 88 : 72;
+    const title = rich(String(card.title ?? ""), pad, ey + 40 + size, size, inner, g, { max: 3 });
+    const pts = (card.points ?? []) as { label: string; text: string }[];
+    const fs2 = tall ? 44 : 36;
+    const y0 = ey + 40 + size + title.h + 50, step = Math.max(fs2 * 1.6, Math.min(tall ? 130 : 84, (H - y0 - 250) / Math.max(1, pts.length)));
+    const rows = pts.map((pt, i) => {
+      const y = y0 + i * step;
+      return `<circle cx="${pad + 14}" cy="${y - fs2 * 0.34}" r="12" fill="${C.ochre}"/><text xml:space="preserve" x="${pad + 50}" y="${y}" font-size="${fs2}" font-family="${SANS}"><tspan font-weight="800" fill="${g.fg}">${esc(pt.label)}</tspan><tspan font-weight="400" fill="${g.sub}"> · ${esc(pt.text ?? "")}</tspan></text>`;
+    }).join("");
+    const stamp = card.stamp ? stampSvg(W - pad - stampW(card.stamp.text, 28), 120, card.stamp.text, card.stamp.kind, g.dark, 3, 28) : "";
+    return board(W, H, g, `${eyebrowAt(ey, card.eyebrow)}${title.svg}${rows}${stamp}${card.button ? button(pad, H - 300, card.button, g) : ""}`, { pager: opts.pager, foot });
+  }
 
   if (t === "ad") { // AdPost / PitchCard hook / carousel hook and call-to-action slides
     const eyebrow = card.eyebrow ? `<text x="${pad}" y="${H * 0.24}" font-size="30" font-family="${MONO}" font-weight="700" fill="${g.hi}" letter-spacing="4">${esc(String(card.eyebrow).toUpperCase())}</text>` : "";

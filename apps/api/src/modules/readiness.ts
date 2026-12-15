@@ -31,6 +31,7 @@ export function readiness(): Check[] {
     { key: "legal", label: "Terms and Privacy reviewed", required: true, ok: e.LEGAL_REVIEWED === "true", help: "Have a lawyer review /terms and /privacy, then set LEGAL_REVIEWED=true (removes the draft notice)." },
     { key: "email", label: "Email", required: false, ok: !!(e.RESEND_API_KEY && e.EMAIL_FROM), help: "RESEND_API_KEY + EMAIL_FROM, for partner and CRM emails." },
     { key: "voice", label: "Masked calls", required: false, ok: !!(e.VOICE_PROVIDER_KEY && e.VOICE_USERNAME && e.VOICE_FROM_NUMBER), help: "Africa's Talking Voice: VOICE_PROVIDER_KEY, VOICE_USERNAME, VOICE_FROM_NUMBER, VOICE_CALLBACK_SECRET." },
+    { key: "canva", label: "Canva (edit designs)", required: false, ok: !!(config.social.canvaClientId && config.social.canvaClientSecret), help: "CANVA_CLIENT_ID + CANVA_CLIENT_SECRET from a Canva integration (canva.dev), with return navigation on. Setup steps: Admin → Social → Channels." },
   ];
 }
 

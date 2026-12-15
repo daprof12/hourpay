@@ -1,0 +1,326 @@
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { generateKeyPairSync, sign } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import sharp from "sharp";
+import type { FastifyInstance } from "fastify";
+import { openDb, type Db } from "../src/db.js";
+import { buildApp } from "../src/app.js";
+import { config } from "../src/config.js";
+import { cardSvg, elementsIn, groundsFor, hasFfmpeg } from "../src/modules/social/cards.js";
+import { setCanvaFetch } from "../src/modules/social/canva.js";
+
+let db: Db;
+let app: FastifyInstance;
+const FRAME = "data:image/jpeg;base64," + Buffer.alloc(6000, 7).toString("base64");
+type S = { token: string; device: string; id: string };
+const media = mkdtempSync(join(tmpdir(), "hp-editor-"));
+const saved = { ...config.social };
+const ffmpeg = await hasFfmpeg();
+
+async function call(s: S | null, method: string, url: string, payload?: unknown) {
+  const res = await app.inject({ method: method as any, url, payload: payload as any, headers: s ? { authorization: `Bearer ${s.token}`, "x-device-id": s.device } : {} });
+  if (res.statusCode >= 500) console.error("500", url, res.body);
+  const json = res.headers["content-type"]?.toString().includes("json");
+  return { status: res.statusCode, body: json && res.body ? JSON.parse(res.body) : null, raw: res.rawPayload, type: String(res.headers["content-type"]), headers: res.headers };
+}
+async function onboard(phone: string, device: string, name: string): Promise<S> {
+  const r1 = await call(null, "POST", "/v1/auth/otp/request", { phone });
+  const b = JSON.parse((await app.inject({ method: "POST", url: "/v1/auth/otp/verify", payload: { phone, code: r1.body.devCode }, headers: { "x-device-id": device } })).body);
+  const s = { token: b.accessToken, device, id: b.userId };
+  await call(s, "POST", "/v1/kyc/nin", { nin: "12345678901", fullName: name });
+  await call(s, "PUT", "/v1/me", { name });
+  const sess = await call(s, "POST", "/v1/liveness/sessions", { action: "onboarding" });
+  await call(s, "POST", "/v1/liveness/mock/capture", { checkId: sess.body.checkId, image: FRAME });
+  return s;
+}
+const png = (w: number, h: number, color = "#3366ff") => sharp({ create: { width: w, height: h, channels: 3, background: color } }).png().toBuffer();
+const dataUrl = (b: Buffer, type: string) => `data:${type};base64,${b.toString("base64")}`;
+
+let admin: S, other: S;
+beforeAll(async () => {
+  config.social.mediaDir = media;
+  config.social.launchDate = "";
+  db = await openDb({ memory: true });
+  app = await buildApp(db);
+  admin = await onboard("08000000000", "device-editor-admin", "Hourpay Admin");
+  other = await onboard("08051110009", "device-editor-user", "Ada Obi");
+});
+afterEach(() => setCanvaFetch(null));
+afterAll(async () => {
+  Object.assign(config.social, saved);
+  await app.close();
+  await db.close();
+  rmSync(media, { recursive: true, force: true });
+});
+
+describe("design styling", () => {
+  const base = { template: "statement", headline: "Every skill *pays*", sub: "Find work near you" };
+  it("hides elements, swaps the background and follows the format", () => {
+    const plain = cardSvg(base);
+    expect(elementsIn(plain)).toEqual(expect.arrayContaining(["logo", "tag"]));
+    const styled = cardSvg({ ...base, style: { ground: "ink", hide: ["logo", "tag"] } });
+    expect(elementsIn(styled)).not.toContain("logo");
+    expect(elementsIn(styled)).not.toContain("tag");
+    expect(styled).toMatch(/^<svg[^>]*>\s*<rect width="1080" height="1080" fill="#111412"/);
+    expect(cardSvg({ ...base, format: "portrait" })).toMatch(/width="1080" height="1350"/);
+    // A light background on a dark-only template is ignored.
+    expect(cardSvg({ ...base, style: { ground: "paper" } })).toBe(plain);
+    expect(groundsFor("statement")).toEqual(["kola", "ink"]);
+    expect(groundsFor("carousel")).toHaveLength(4);
+  });
+});
+
+describe("social kit layouts", () => {
+  it("draws each kit post in its own layout, not as a plain statement", async () => {
+    const { KIT_POSTS } = await import("../src/modules/social/kit.js");
+    const by = (k: string) => KIT_POSTS.find((p) => p.key === k)!.card as any;
+    expect(by("kit_myth_degree").template).toBe("myth");
+    expect(by("kit_quote_chance").template).toBe("quote");
+    expect(by("kit_ps_paid_late").template).toBe("problem");
+    expect(by("kit_best_person").template).toBe("points");
+    expect(by("kit_vetted_or_not").template).toBe("compare");
+    expect(by("kit_pcm_workers")).toMatchObject({ template: "ad", eyebrow: "For everybody wey get skill", button: "Find work" });
+    // Only AI-written variants are still plain statements.
+    expect(KIT_POSTS.filter((p) => (p.card as any).template === "statement")).toHaveLength(0);
+    const myth = cardSvg(by("kit_myth_degree"));
+    expect(myth).toContain("MYTH");
+    expect(myth).toMatch(/<line[^>]*stroke-width="7"/); // struck out
+    expect(cardSvg(by("kit_ps_paid_late"))).toContain("THE PROBLEM");
+    for (const k of ["kit_myth_degree", "kit_quote_chance", "kit_ps_paid_late", "kit_best_person"]) {
+      for (const f of ["square", "portrait", "story"] as const) expect(() => cardSvg({ ...by(k), format: f }, f)).not.toThrow();
+      expect(elementsIn(cardSvg(by(k)))).toEqual(expect.arrayContaining(["logo", "tag"]));
+      expect(groundsFor(by(k).template)).toHaveLength(4);
+    }
+    expect(elementsIn(cardSvg(by("kit_best_person")))).toContain("stamps");
+  });
+});
+
+describe("guided editor", () => {
+  let photoId = "", postId = "", libId = "";
+
+  it("is for admins only", async () => {
+    expect((await call(other, "POST", "/v1/admin/social/render", { card: { template: "statement", headline: "x" } })).status).toBe(403);
+    expect((await call(other, "POST", "/v1/admin/social/uploads", { kind: "photo", dataUrl: dataUrl(await png(10, 10), "image/png") })).status).toBe(403);
+  });
+
+  it("uploads photos and soundtracks, refusing other files", async () => {
+    const up = await call(admin, "POST", "/v1/admin/social/uploads", { kind: "photo", dataUrl: dataUrl(await png(3000, 2000), "image/png"), name: "team.png" });
+    expect(up.status).toBe(200);
+    photoId = up.body.id;
+    const got = await call(null, "GET", `/v1/social/uploads/${photoId}.jpg`);
+    expect(got.type).toContain("image/jpeg");
+    const meta = await sharp(got.raw).metadata();
+    expect(Math.max(meta.width!, meta.height!)).toBe(2160); // made smaller
+    expect((await call(null, "GET", `/v1/social/uploads/${photoId}`)).status).toBe(200);
+    expect((await call(admin, "POST", "/v1/admin/social/uploads", { kind: "photo", dataUrl: dataUrl(Buffer.from("not an image"), "image/png") })).status).toBe(400);
+    expect((await call(admin, "POST", "/v1/admin/social/uploads", { kind: "audio", dataUrl: dataUrl(Buffer.from("plain text, not audio"), "audio/mpeg") })).status).toBe(400);
+    const mp3 = Buffer.concat([Buffer.from("ID3"), Buffer.alloc(2000, 1)]);
+    const audio = await call(admin, "POST", "/v1/admin/social/uploads", { kind: "audio", dataUrl: dataUrl(mp3, "audio/mpeg") });
+    expect(audio.status).toBe(200);
+    expect((await call(null, "GET", `/v1/social/uploads/${audio.body.id}`)).type).toContain("audio/mpeg");
+  });
+
+  it("previews an unsaved design, with a photo behind it", async () => {
+    const r = await call(admin, "POST", "/v1/admin/social/render", { card: { template: "statement", headline: "Hello", style: { photo: { id: photoId, strength: "strong" }, hide: ["logo"] } } });
+    expect(r.status).toBe(200);
+    expect(r.type).toContain("image/png");
+    expect((await call(admin, "POST", "/v1/admin/social/render", { card: { template: "statement", headline: "Hello", style: { ground: "paper" } } })).status).toBe(400);
+    expect((await call(admin, "POST", "/v1/admin/social/render", { card: { template: "statement", headline: "Hello", style: { photo: { id: "00000000-0000-0000-0000-000000000000" } } } })).status).toBe(400);
+    const frame = await call(admin, "POST", "/v1/admin/social/render", { card: { template: "statement", headline: "Hi" }, frame: { use: "design", seconds: 2 }, i: 1 });
+    expect(frame.type).toContain("image/jpeg");
+    expect((await sharp(frame.raw).metadata()).height).toBe(1920);
+  });
+
+  it("saves edits to a queued post and keeps the template", async () => {
+    const q = await call(admin, "POST", "/v1/admin/social/posts", { kind: "library", key: "stat_informal", platforms: ["x"] });
+    expect(q.status).toBe(200);
+    const post = q.body.posts?.[0] ?? q.body[0] ?? q.body.items?.[0];
+    postId = post.id;
+    expect(post.editor.grounds.length).toBeGreaterThan(0);
+    const before = (await call(null, "GET", `/v1/social/cards/${postId}.svg`)).raw.toString();
+    const ground = post.editor.grounds.find((g: string) => !before.includes(`fill="${{ paper: "#f6f1e7", kola: "#0f4a3b", ink: "#111412", ochre: "#d99a1e" }[g]}"`)) ?? post.editor.grounds[0];
+    const p = await call(admin, "PATCH", `/v1/admin/social/posts/${postId}`, { card: { ...post.card, template: "job", format: "story", style: { ground, hide: post.editor.elements.slice(0, 1) } } });
+    expect(p.status).toBe(200);
+    const row = await db.one(`SELECT card FROM social_posts WHERE id=$1`, [postId]);
+    expect(row.card.template).toBe(post.card.template);
+    expect(row.card.format).toBe("story");
+    expect((await call(null, "GET", `/v1/social/cards/${postId}.svg`)).raw.toString()).toMatch(/height="1920"/);
+    expect((await call(admin, "PATCH", `/v1/admin/social/posts/${postId}`, { card: { ...post.card, format: "banner" } })).status).toBe(400);
+    expect((await call(admin, "PATCH", `/v1/admin/social/posts/${postId}`, { video: { frames: [{ text: "Hi", seconds: 2 }] } })).status).toBe(400); // X takes no video
+  });
+
+  it("saves library edits, refusing a template change", async () => {
+    const lib = await db.one(`SELECT id, card FROM social_library WHERE key='kit_carousel_hours'`);
+    libId = lib.id;
+    expect((await call(admin, "PATCH", `/v1/admin/social/library/${libId}`, { card: { template: "statement" } })).status).toBe(200); // template is kept
+    expect((await db.one(`SELECT card FROM social_library WHERE id=$1`, [libId])).card.template).toBe("carousel");
+    const slides = [...lib.card.slides].reverse();
+    const r = await call(admin, "PATCH", `/v1/admin/social/library/${libId}`, { card: { slides, style: { ground: "ochre" }, video: { frames: [{ use: "design", slide: 0, seconds: 2 }, { text: "Join", seconds: 2 }], transition: "fade" } } });
+    expect(r.status).toBe(200);
+    const saved = (await db.one(`SELECT card FROM social_library WHERE id=$1`, [libId])).card;
+    expect(saved.slides[0]).toEqual(lib.card.slides[lib.card.slides.length - 1]);
+    expect(saved.video.seconds).toBe(4);
+    expect((await call(admin, "PATCH", `/v1/admin/social/library/${libId}`, { card: { video: { frames: [{ seconds: 2 }] } } })).status).toBe(400);
+    expect((await call(admin, "PATCH", `/v1/admin/social/library/${libId}`, { card: { video: { frames: Array.from({ length: 10 }, () => ({ text: "x", seconds: 10 })) } } })).status).toBe(400); // over 90s
+  });
+
+  it.runIf(ffmpeg)("renders a video with fades from the post's own design, and a new file after each edit", async () => {
+    const q = await call(admin, "POST", "/v1/admin/social/posts", { kind: "library", key: "stat_informal", platforms: ["tiktok"] });
+    const id = (q.body.posts?.[0] ?? q.body[0] ?? q.body.items?.[0]).id;
+    expect((await call(admin, "PATCH", `/v1/admin/social/posts/${id}`, { video: { frames: [{ use: "design", seconds: 1 }, { text: "Join Hourpay", seconds: 1 }], transition: "fade" } })).status).toBe(200);
+    const v1 = await call(null, "GET", `/v1/social/media/${id}.mp4`);
+    expect(v1.status).toBe(200);
+    expect(v1.raw.subarray(4, 8).toString("latin1")).toBe("ftyp");
+    const files1 = readdirSync(media).filter((f) => f.startsWith(id));
+    expect(files1).toHaveLength(1);
+    await call(admin, "PATCH", `/v1/admin/social/posts/${id}`, { video: { frames: [{ text: "Join Hourpay today", seconds: 1 }], transition: "cut" } });
+    expect((await call(null, "GET", `/v1/social/media/${id}.mp4`)).status).toBe(200);
+    const files2 = readdirSync(media).filter((f) => f.startsWith(id));
+    expect(files2).toHaveLength(1);
+    expect(files2[0]).not.toBe(files1[0]);
+  }, 120_000);
+
+  it.runIf(ffmpeg)("mixes an uploaded soundtrack into the video", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const tone = join(media, "tone.m4a");
+    execFileSync(process.env.FFMPEG_PATH || "ffmpeg", ["-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=5", "-c:a", "aac", tone]);
+    const { readFileSync } = await import("node:fs");
+    const up = await call(admin, "POST", "/v1/admin/social/uploads", { kind: "audio", dataUrl: dataUrl(readFileSync(tone), "audio/mp4") });
+    expect(up.status).toBe(200);
+    const q = await call(admin, "POST", "/v1/admin/social/posts", { kind: "library", key: "stat_informal", platforms: ["youtube"] });
+    const id = (q.body.posts?.[0] ?? q.body[0] ?? q.body.items?.[0]).id;
+    expect((await call(admin, "PATCH", `/v1/admin/social/posts/${id}`, { video: { frames: [{ text: "Music", seconds: 2 }], audio: up.body.id } })).status).toBe(200);
+    const v = await call(null, "GET", `/v1/social/media/${id}.mp4`);
+    expect(v.status).toBe(200);
+    const out = join(media, readdirSync(media).find((f) => f.startsWith(id))!);
+    const r = (await import("node:child_process")).spawnSync(process.env.FFMPEG_PATH || "ffmpeg", ["-hide_banner", "-i", out, "-af", "volumedetect", "-f", "null", "-"], { encoding: "utf8" });
+    const mean = Number(/mean_volume: (-?[\d.]+) dB/.exec(r.stderr)?.[1] ?? -999);
+    expect(mean).toBeGreaterThan(-60); // not the silent track
+    expect(Number(/Duration: 00:00:(\d+\.\d+)/.exec(r.stderr)?.[1])).toBeLessThan(2.6); // cut to the video
+  }, 120_000);
+
+  describe("Canva", () => {
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const jwk = { ...publicKey.export({ format: "jwk" }), kid: "k1" };
+    const calls: { url: string; method: string; body?: any; headers?: any }[] = [];
+    let exportPng: Buffer;
+    function canva(url: string, init: any = {}) {
+      calls.push({ url, method: init.method ?? "GET", body: init.body, headers: init.headers });
+      const ok = (j: unknown) => new Response(JSON.stringify(j), { status: 200, headers: { "content-type": "application/json" } });
+      if (url.endsWith("/oauth/token")) {
+        const p = new URLSearchParams(String(init.body));
+        if (p.get("code") === "bad") return new Response("{}", { status: 400 });
+        return ok({ access_token: "acc-" + (p.get("grant_type") ?? ""), refresh_token: "ref-1", expires_in: 14400, scope: "asset:read" });
+      }
+      if (url.endsWith("/oauth/revoke")) return ok({});
+      if (url.endsWith("/asset-uploads")) return ok({ job: { id: "up1", status: "success", asset: { id: "asset1" } } });
+      if (url.endsWith("/designs")) return ok({ design: { id: "DAF1", urls: { edit_url: "https://www.canva.com/design/DAF1/edit?token=t", view_url: "https://www.canva.com/design/DAF1/view" } } });
+      if (url.endsWith("/exports")) return ok({ job: { id: "ex1", status: "success", urls: ["https://export-download.canva.com/page1.png"] } });
+      if (url.startsWith("https://export-download.canva.com/")) return new Response(new Uint8Array(exportPng), { status: 200 });
+      if (url.endsWith("/connect/keys")) return ok({ keys: [jwk] });
+      return new Response("{}", { status: 404 });
+    }
+    const jwt = (claims: Record<string, unknown>, key = privateKey) => {
+      const h = Buffer.from(JSON.stringify({ alg: "EdDSA", kid: "k1", typ: "JWT" })).toString("base64url");
+      const c = Buffer.from(JSON.stringify(claims)).toString("base64url");
+      return `${h}.${c}.${sign(null, Buffer.from(`${h}.${c}`), key).toString("base64url")}`;
+    };
+
+    beforeAll(async () => {
+      exportPng = await png(321, 321, "#ff0000");
+    });
+    it("says what to set up when Canva isn't configured", async () => {
+      config.social.canvaClientId = ""; config.social.canvaClientSecret = "";
+      const s = await call(admin, "GET", "/v1/admin/social/canva");
+      expect(s.body).toMatchObject({ configured: false, connected: false });
+      expect(s.body.returnUrl).toMatch(/\/admin\/social\/canva-return$/);
+      expect((await call(admin, "POST", "/v1/admin/social/canva/connect")).status).toBe(409);
+    });
+
+    it("connects with PKCE, edits a post in Canva and brings it back", async () => {
+      config.social.canvaClientId = "OC-test"; config.social.canvaClientSecret = "secret";
+      setCanvaFetch(canva as any);
+      const c = await call(admin, "POST", "/v1/admin/social/canva/connect");
+      const u = new URL(c.body.url);
+      expect(u.origin + u.pathname).toBe("https://www.canva.com/api/oauth/authorize");
+      expect(u.searchParams.get("code_challenge_method")).toBe("S256");
+      expect(u.searchParams.get("scope")).toContain("design:content:write");
+      const state = u.searchParams.get("state")!;
+      // A wrong state is refused; the right one connects and is used up.
+      expect((await call(null, "GET", `/v1/social/canva/callback?state=nope&code=abc`)).headers.location).toContain("canva=error");
+      const cb = await call(null, "GET", `/v1/social/canva/callback?state=${state}&code=abc`);
+      expect(cb.headers.location).toContain("canva=connected");
+      const tok = calls.find((x) => x.url.endsWith("/oauth/token"))!;
+      expect(new URLSearchParams(tok.body).get("code_verifier")).toBeTruthy();
+      expect(tok.headers.authorization).toBe(`Basic ${Buffer.from("OC-test:secret").toString("base64")}`);
+      expect((await call(null, "GET", `/v1/social/canva/callback?state=${state}&code=abc`)).headers.location).toContain("canva=error");
+      expect((await call(admin, "GET", "/v1/admin/social/canva")).body.connected).toBe(true);
+      expect((await db.one(`SELECT tokens FROM canva_connections`)).tokens).not.toContain("acc-");
+
+      const e = await call(admin, "POST", "/v1/admin/social/canva/edit", { kind: "post", id: postId });
+      expect(e.status).toBe(200);
+      const edit = new URL(e.body.editUrl);
+      const corr = edit.searchParams.get("correlation_state")!;
+      expect(corr).toMatch(/^[0-9a-f]{32}$/);
+      const up = calls.find((x) => x.url.endsWith("/asset-uploads"))!;
+      expect(up.headers["content-type"]).toBe("application/octet-stream");
+      expect(JSON.parse(up.headers["asset-upload-metadata"]).name_base64).toBeTruthy();
+      const design = JSON.parse(calls.find((x) => x.url.endsWith("/designs"))!.body);
+      expect(design).toMatchObject({ type: "type_and_asset", asset_id: "asset1", design_type: { type: "custom", width: 1080, height: 1920 } });
+
+      const claims = { aud: "OC-test", exp: Math.floor(Date.now() / 1000) + 300, sub: "u1", type: "rti", design_id: "DAF1", correlation_state: corr };
+      expect((await call(admin, "POST", "/v1/admin/social/canva/return", { correlationJwt: jwt({ ...claims, aud: "someone-else" }) })).status).toBe(403);
+      expect((await call(admin, "POST", "/v1/admin/social/canva/return", { correlationJwt: jwt(claims, generateKeyPairSync("ed25519").privateKey) })).status).toBe(403);
+      expect((await call(admin, "POST", "/v1/admin/social/canva/return", { correlationJwt: jwt({ ...claims, exp: 1 }) })).status).toBe(403);
+      expect((await call(admin, "POST", "/v1/admin/social/canva/return", { correlationJwt: jwt({ ...claims, design_id: "OTHER" }) })).status).toBe(404);
+      const back = await call(admin, "POST", "/v1/admin/social/canva/return", { correlationJwt: jwt(claims) });
+      expect(back.status).toBe(200);
+      expect(back.body).toMatchObject({ kind: "post", id: postId, pages: 1 });
+
+      // The Canva version is posted now.
+      const img = await call(null, "GET", `/v1/social/cards/${postId}.jpg`);
+      expect((await sharp(img.raw).metadata()).width).toBe(321);
+      const list = await call(admin, "GET", "/v1/admin/social/posts");
+      const view = (list.body.posts ?? list.body.items ?? list.body).find((p: any) => p.id === postId);
+      expect(view.customMedia).toMatchObject({ source: "canva", kind: "image", pages: 1 });
+
+      // Bring back again later, then switch back to the Hourpay design.
+      expect((await call(admin, "POST", "/v1/admin/social/canva/sync", { kind: "post", id: postId })).status).toBe(200);
+      expect((await call(admin, "PATCH", `/v1/admin/social/posts/${postId}`, { design: "hourpay" })).status).toBe(200);
+      expect((await sharp((await call(null, "GET", `/v1/social/cards/${postId}.jpg`)).raw).metadata()).height).toBe(1920);
+    });
+
+    it("keeps another staff member out of your Canva design", async () => {
+      setCanvaFetch(canva as any);
+      const row = await db.one(`SELECT id FROM canva_designs ORDER BY created_at DESC LIMIT 1`);
+      await db.query(`UPDATE users SET role='admin' WHERE id=$1`, [other.id]);
+      const claims = { aud: "OC-test", exp: Math.floor(Date.now() / 1000) + 300, type: "rti", design_id: "DAF1", correlation_state: row.id.replace(/-/g, "") };
+      expect((await call(other, "POST", "/v1/admin/social/canva/return", { correlationJwt: jwt(claims) })).status).toBe(403);
+      expect((await call(other, "POST", "/v1/admin/social/canva/edit", { kind: "post", id: postId })).status).toBe(409); // not connected
+      await db.query(`UPDATE users SET role='user' WHERE id=$1`, [other.id]);
+    });
+
+    it("refreshes an expired token, keeping the new refresh token", async () => {
+      setCanvaFetch(canva as any);
+      const { seal } = await import("../src/modules/social/accounts.js");
+      await db.query(`UPDATE canva_connections SET tokens=$1`, [seal({ access: "old", refresh: "ref-0", expiresAt: Date.now() - 1000 })]);
+      calls.length = 0;
+      expect((await call(admin, "POST", "/v1/admin/social/canva/edit", { kind: "library", id: libId })).status).toBe(200);
+      const t = calls.find((x) => x.url.endsWith("/oauth/token"))!;
+      expect(new URLSearchParams(t.body).get("refresh_token")).toBe("ref-0");
+      const design = JSON.parse(calls.find((x) => x.url.endsWith("/designs"))!.body);
+      expect(design.design_type).toMatchObject({ width: 1080, height: 1350 }); // the carousel's portrait size
+    });
+
+    it("disconnects and tells Canva", async () => {
+      setCanvaFetch(canva as any);
+      calls.length = 0;
+      expect((await call(admin, "DELETE", "/v1/admin/social/canva")).body.connected).toBe(false);
+      expect(calls.some((x) => x.url.endsWith("/oauth/revoke"))).toBe(true);
+      expect(await db.one(`SELECT 1 FROM canva_connections`)).toBeFalsy();
+      expect(existsSync(join(media, "canva"))).toBe(true);
+    });
+  });
+});

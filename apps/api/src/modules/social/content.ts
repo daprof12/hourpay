@@ -159,47 +159,47 @@ export function countdownPost(p: Platform, daysLeft: number) {
 /** Ready-to-queue posts from the plan (docs/19 §9, §13). Short is for X and Threads. */
 export const LIBRARY: Record<string, { title: string; long: string; short: string; card: Record<string, unknown> }> = {
   manifesto: {
-    title: "Manifesto", card: { template: "statement", headline: "Every skill pays.", sub: "A CV is not a person. A rating is earned. A skill can be proven." },
+    title: "Manifesto", card: {template: "ad",ground: "ink",eyebrow: "#EverySkillPays",headline: "Every skill *pays.*",body: "A CV is not a person. A rating is earned. A skill can be proven."},
     short: "We believe every skill pays. A CV is not a person. A rating is earned. A skill can be proven. #EverySkillPays",
     long: "We believe every skill pays.\n\nThe hands that lay the bricks. The voice that calms a crying child. The friend who keeps an old man company. The student who fixes your laptop between lectures.\n\nWe believe a CV is not a person. A rating is earned. A skill can be proven.\n\nWe believe nobody should wait at a junction for work that never comes, or wait a month for pay they've already earned.\n\nWe are not a job board. We are a movement to make every skill valuable, every hour count, and every young person productive.",
   },
   problem: {
-    title: "The problem", card: { template: "statement", headline: "They asked for a CV.\nI asked for a chance.", sub: "Millions have skills. Few have enough hours." },
+    title: "The problem", card: {template: "quote",ground: "ink",eyebrow: "The emotional truth",quote: "They asked for a CV. I asked for a *chance.*",sub: "Millions have skills. Few have enough hours."},
     short: "They asked for a CV. I asked for a chance. Millions of us have skills. Few of us have enough hours. That's what we're fixing.",
     long: "They asked for a CV. I asked for a chance.\n\nMillions of Nigerians can do real work: lay blocks, cook, care, wire a house, design, teach, drive. But jobs still travel through who you know, WhatsApp groups and roadside waiting. And when the work is done, pay comes late, short, or not at all.\n\nHaving a job isn't the whole problem. Not having enough paid hours is.",
   },
   solution: {
-    title: "The solution", card: { template: "statement", headline: "Paid by the hour.\nNear you. Safely.", sub: "No CV. Vetted skills, portfolio and ratings speak for you." },
+    title: "The solution", card: {template: "ad",ground: "kola",eyebrow: "How Hourpay works",headline: "Paid by the hour. *Near you. Safely.*",body: "No CV. Vetted skills, portfolio and ratings speak for you.",button: "Find work",stamps: [{text: "Paid hourly",kind: "paid"}]},
     short: "Hourpay: pick a shift near you, get paid by the hour. Pay is held safely before you start. No CV. Your ratings speak for you.",
     long: "How Hourpay works:\n\n1️⃣ Add your skills and set your hourly rate\n2️⃣ See paid jobs on a map near you and pick the shifts that fit your day\n3️⃣ The hirer funds the job before it starts, so your pay is safe\n4️⃣ Clock in, do great work, get approved, get paid to your wallet, then your bank\n\nNo CV needed. Your vetted skills, portfolio and ratings speak for you.",
   },
   different: {
-    title: "Why we're different", card: { template: "statement", headline: "Not a job board.", sub: "Vetted skills · Pay per hour · Near you · Held safely" },
+    title: "Why we're different", card: {template: "points",ground: "paper",eyebrow: "Why we're different",title: "Not a *job board.*",points: [{label: "Vetted skills",text: "Online test plus a practical"},{label: "Pay per hour",text: "The rate is agreed up front"},{label: "Near you",text: "Paid shifts on a map"},{label: "Held safely",text: "Funded before work starts"}]},
     short: "Job boards ask for a CV and make you wait weeks. Hourpay: tap \"I can do this\", agree the rate, start today, get paid per hour.",
     long: "Job boards ask for a CV, a cover letter and weeks of waiting.\n\nOn Hourpay:\n• You tap \"I can do this\", agree the rate and start today\n• Your skills are vetted (online test + practical at a partner centre)\n• You're paid per hour, and the money is held safely before the work starts\n• Jobs are near you, on a map\n• You can learn a new skill and get hired for it in the same app\n\nEvery skill. Every industry. #EverySkillPays",
   },
   cv_optional: {
-    title: "Myth: no CV, no job", card: { template: "statement", headline: "Your skill is your CV.", sub: "Portfolio + ratings + Vetted badge > a piece of paper" },
+    title: "Myth: no CV, no job", card: {template: "myth",ground: "kola",eyebrow: "Myth vs fact",myth: "No CV, no job.",fact: "Your skill is your *CV.*",body: "Your portfolio, ratings and Vetted badge get you hired."},
     short: "Myth: no CV, no job. Fact: on Hourpay your portfolio, ratings and Vetted badge get you hired.",
     long: "Myth: no CV, no job.\nFact: on Hourpay, a CV and cover letter are optional.\n\nWhat gets you hired:\n✅ Your portfolio: photos and proof of your work\n✅ Your ratings from real hirers\n✅ Your Vetted badge: an online test plus a practical at a partner centre\n\nYour skill is your CV.",
   },
   students: {
-    title: "Students", card: { template: "statement", headline: "Earn between lectures.", sub: "Shifts by the hour that fit your timetable." },
+    title: "Students", card: {template: "ad",ground: "paper",eyebrow: "Students",headline: "Earn between *lectures.*",body: "Shifts by the hour that fit your timetable."},
     short: "Students: earn between lectures. Hourly shifts that fit your timetable, and work that matches your course.",
     long: "Students, this one's for you. 🎓\n\nHourpay shifts are paid by the hour, so you can work around lectures. Find gigs that match what you study, build a real work record before you graduate, and get industrial training with partner companies.\n\nGraduate with experience, not just a certificate.",
   },
   safety: {
-    title: "Safety and trust", card: { template: "statement", headline: "Safe for both sides.", sub: "NIN-verified · Pay held safely · Check-in · Ratings · Disputes" },
+    title: "Safety and trust", card: {template: "points",ground: "ink",eyebrow: "Trust is the whole point",title: "Safe for *both sides.*",stamp: {text: "NIN verified",kind: "id"},points: [{label: "NIN-verified",text: "Every worker"},{label: "Pay held safely",text: "Until the work is approved"},{label: "Check-in",text: "On every job"},{label: "Ratings",text: "From real hirers"},{label: "Disputes",text: "When something goes wrong"}]},
     short: "Safe for both sides: NIN-verified people, pay held safely until work is approved, check-in on every job, ratings and disputes.",
     long: "Trust is the whole point.\n\nFor hirers and families: every worker is NIN-verified, many are Vetted, and every job has check-in and ratings.\nFor workers: the hirer funds the job before it starts, so your pay is safe, and you're paid for approved hours.\nIf something looks unusual, we ask for a quick face check. If something goes wrong, our team steps in.",
   },
   parents: {
-    title: "Parents", card: { template: "statement", headline: "Someone you can trust\nat home.", sub: "Verified, rated caregivers, nannies and cleaners near you" },
+    title: "Parents", card: {template: "ad",ground: "ink",eyebrow: "Parents and households",headline: "Someone you can trust *at home.*",body: "Verified, rated caregivers, nannies and cleaners near you."},
     short: "Parents: verified, rated caregivers, nannies and cleaners near you. Pay only for the hours worked.",
     long: "Who do you trust in your home with your children or your parents?\n\nOn Hourpay every caregiver, nanny and cleaner is NIN-verified, home jobs only go to workers with extra checks, and you see real ratings from other families. You pay only for the hours worked, and the money is held safely until you approve.",
   },
   hirers: {
-    title: "For business owners", card: { template: "statement", headline: "Staff in hours,\nnot weeks.", sub: "Vetted people · No agency fees · Pay by the hour" },
+    title: "For business owners", card: {template: "ad",ground: "kola",eyebrow: "Business owners",headline: "Staff in hours, *not weeks.*",body: "Vetted people. No agency fees. Pay by the hour.",button: "Post a job"},
     short: "Business owners: vetted staff in hours, not weeks. No agency fees. Pay by the hour.",
     long: "Running a business? Stop chasing staff.\n\nPost a job in 2 minutes (our AI helps you write it), see vetted, rated people near you, and pay only for the hours they work. No agency fees, no long contracts. Need the same great person again? Rehire in one tap.",
   },
@@ -214,7 +214,7 @@ export const LIBRARY: Record<string, { title: string; long: string; short: strin
     long: "Under the NBS Labour Force Survey method, one hour of work a week counts as employed.\n\nSo the question isn't only \"do you have a job?\" It's \"do you have enough paid hours to live?\"\n\nThat's what Hourpay is for: more shifts, more paid hours, close to home.",
   },
   build_log: {
-    title: "Build log (template)", card: { template: "statement", headline: "Build log", sub: "What we shipped this week" },
+    title: "Build log (template)", card: {template: "buildlog",ground: "paper",title: "Build log",rows: [{kind: "shipped",text: "[What we shipped]"},{kind: "learnt",text: "[What we learnt]"},{kind: "next",text: "[What's next]"}]},
     short: "Build log: this week we shipped [X]. Next: [Y]. Building Hourpay in public. #BuildInPublic",
     long: "Build log 🛠\n\nThis week we shipped:\n• [feature 1]\n• [feature 2]\n\nWhat we learnt:\n• [lesson]\n\nNext week:\n• [plan]\n\nWe're building Hourpay in public. Tell us what you'd want next. #BuildInPublic",
   },

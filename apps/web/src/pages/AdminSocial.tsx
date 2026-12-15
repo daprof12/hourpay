@@ -3,6 +3,7 @@ import { api, ApiError, naira, when } from "../api";
 import { useApp } from "../App";
 import { AdminPage } from "./AdminOps";
 import { Insights } from "./AdminInsights";
+import { CanvaConnection, DesignEditor, type Card, type CustomMedia, type EditorInfo, type Video } from "./DesignEditor";
 
 interface Channel {
   platform: string; label: string; media: string; limit: number; connected: boolean; manualOnly: boolean; enabled: boolean; autoPublish: boolean; dailyJobs: boolean; countdown: boolean; postTime: string;
@@ -15,7 +16,8 @@ interface Overview {
 }
 interface Post {
   id: string; kind: string; platform: string; platformLabel: string; status: string; caption: string; link: string | null; media: string; hasVideo: boolean;
-  video: { frames: { text?: string; seconds: number }[]; voiceover: string; seconds: number } | null; contentType: string; format: string; frames: number;
+  video: (Video & { voiceover: string; seconds: number }) | null; contentType: string; format: string; frames: number;
+  card: Card | null; editor: EditorInfo; customMedia: CustomMedia;
   imageUrl: string | null; videoUrl: string | null; slides?: number; scheduledAt: string; publishedAt: string | null; externalUrl: string | null; error: string | null; attempts: number; manual: boolean;
 }
 interface Campaign {
@@ -34,11 +36,14 @@ const xLen = (platform: string, t: string) => (platform === "x" ? t.replace(/htt
 export function AdminSocial() {
   const { toast } = useApp();
   const [o, setO] = useState<Overview | null>(null);
-  const [tab, setTab] = useState<"queue" | "library" | "create" | "channels" | "ads" | "insights">(() => { const t = new URLSearchParams(window.location.search).get("tab"); return t === "channels" || t === "insights" ? t : "queue"; });
+  const [tab, setTab] = useState<"queue" | "library" | "create" | "channels" | "ads" | "insights">(() => { const t = new URLSearchParams(window.location.search).get("tab"); return t === "channels" || t === "insights" || t === "library" ? t : "queue"; });
   const [useKey, setUseKey] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const load = () => api<Overview>("GET", "/v1/admin/social").then(setO);
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    load();
+    if (new URLSearchParams(window.location.search).get("canva") === "back") toast("Your Canva design is back and will be posted");
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   async function runNow() {
     setBusy(true);
     try {
@@ -166,6 +171,8 @@ function PostCard({ post, types, limit, ffmpeg, onChange }: { post: Post; types:
   const { toast } = useApp();
   const [caption, setCaption] = useState(post.caption);
   const [busy, setBusy] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [bust, setBust] = useState(0);
   const editable = ["draft", "scheduled", "failed"].includes(post.status);
   const len = xLen(post.platform, caption);
   const changed = caption !== post.caption;
@@ -189,8 +196,19 @@ function PostCard({ post, types, limit, ffmpeg, onChange }: { post: Post; types:
         </span>
         <span className="small muted">{post.publishedAt ? `Posted ${when(post.publishedAt)}` : when(post.scheduledAt)}</span>
       </div>
+      {editing && post.card && (
+        <DesignEditor kind="post" id={post.id} card={post.card} video={post.video} info={post.editor} customMedia={post.customMedia}
+          withVideo={post.media === "video" || !!post.video}
+          onClose={() => setEditing(false)} onChanged={() => { setBust(Date.now()); onChange(); }}
+          onSave={async (card, video) => {
+            const { template: _t, ...rest } = card;
+            await api("PATCH", `/v1/admin/social/posts/${post.id}`, { card: rest, video });
+            toast("Design saved"); setEditing(false); setBust(Date.now()); onChange();
+          }} />
+      )}
+      {post.customMedia && !editing && <p className="small muted" style={{ margin: 0 }}>Made in Canva ({when(post.customMedia.at)}).</p>}
       {post.imageUrl ? (
-        <ContentPreview image={(sl) => `${post.imageUrl}?slide=${sl}`} download={(sl) => `/v1/social/cards/${post.id}.png?download=1&slide=${sl}`} frame={(i) => `/v1/social/frames/${post.id}/${i}`}
+        <ContentPreview image={(sl) => `${post.imageUrl}?slide=${sl}${bust ? `&v=${bust}` : ""}`} download={(sl) => `/v1/social/cards/${post.id}.png?download=1&slide=${sl}`} frame={(i) => `/v1/social/frames/${post.id}/${i}${bust ? `?v=${bust}` : ""}`}
           slides={post.slides ?? 1} frames={post.frames} voiceover={post.video?.voiceover ?? null} seconds={post.video?.seconds ?? 0} videoUrl={post.videoUrl} ffmpeg={ffmpeg} alt={`${KIND[post.kind] ?? "Post"} card for ${post.platformLabel}`} />
       ) : null}
       {(post.slides ?? 1) > 1 && <p className="small muted" style={{ margin: 0 }}>Carousel: automatic posting sends slide 1. Download each slide to post all {post.slides} by hand.</p>}
@@ -203,6 +221,7 @@ function PostCard({ post, types, limit, ffmpeg, onChange }: { post: Post; types:
       {post.externalUrl && <a className="small" href={post.externalUrl} target="_blank" rel="noreferrer">View the post ↗</a>}
       <div className="row wrap">
         <button className="btn ghost sm" onClick={() => navigator.clipboard.writeText(caption).then(() => toast("Caption copied"))}>Copy caption</button>
+        {editable && post.card && !editing && <button className="btn secondary sm" onClick={() => setEditing(true)}>Edit design</button>}
         {changed && editable && <button className="btn secondary sm" disabled={!!busy || len > limit} onClick={() => act("save", save, "Caption saved")}>Save caption</button>}
         {post.status === "draft" && <button className="btn primary sm" disabled={!!busy || len > limit} onClick={() => act("approve", async () => { if (changed) await save(); return api("PATCH", `/v1/admin/social/posts/${post.id}`, { action: "approve" }); }, post.manual ? "Approved. Post it by hand, then mark it as posted" : "Approved. It goes out when it's due")}>Approve</button>}
         {post.status === "failed" && <button className="btn secondary sm" disabled={!!busy} onClick={() => act("retry", () => api("PATCH", `/v1/admin/social/posts/${post.id}`, { action: "retry" }), "Queued to try again")}>Try again</button>}
@@ -355,6 +374,7 @@ function Channels({ overview, onChange }: { overview: Overview; onChange: () => 
         {connected} of {overview.channels.length} channels connected. Connect an account to post to it automatically; a channel that isn't connected is <b>manual</b> (copy the caption, download the card, mark it as posted).
         The autopilot runs every morning after each channel's post time (Lagos). <b>Auto-publish</b> skips approval, so turn it on only once you trust a channel's posts.
       </p>
+      <CanvaConnection />
       <div className="channel-list">
         {overview.channels.map((c) => <ChannelCard key={c.platform} c={c} onChange={onChange} set={(patch) => set(c.platform, patch)} />)}
       </div>
@@ -626,7 +646,7 @@ interface LibItem {
   id: string; key: string; title: string; audience: string; language: "en" | "pcm"; pillar: string | null; captionShort: string; captionLong: string;
   card: Record<string, any> & { template: string; headline?: string; sub?: string }; source: string; status: string; flags: string[]; uses: number; createdAt: string; edited: boolean;
   contentType: string; format: string; slides: number; frames: number; seconds: number; voiceover: string | null; use: "post" | "profile" | "email" | "sample"; placeholders: boolean;
-  previewUrl: string; videoUrl: string | null;
+  previewUrl: string; videoUrl: string | null; video: Video | null; editor: EditorInfo; customMedia: CustomMedia;
 }
 const LIB_AUDIENCE: Record<string, string> = { everyone: "Everyone", workers: "Workers", hirers: "Hirers", students: "Students", parents: "Parents", business: "Businesses", government: "Government", partners: "Partners" };
 const LIB_SOURCE: Record<string, string> = { kit: "Social kit", ai: "Claude", template: "Variant", admin: "Staff" };
@@ -673,7 +693,8 @@ function Library({ onUse, ffmpeg, types, aiEnabled }: { onUse: (key: string) => 
   const [language, setLanguage] = useState("");
   const [type, setType] = useState("");
   const [data, setData] = useState<{ items: LibItem[]; counts: Record<string, number>; typeCounts: Record<string, number> } | null>(null);
-  const [edit, setEdit] = useState<(LibItem & { cardText?: string }) | null>(null);
+  const [edit, setEdit] = useState<LibItem | null>(null);
+  const [editBase, setEditBase] = useState<LibItem | null>(null);
   const [bust, setBust] = useState(0);
   const load = () => api("GET", `/v1/admin/social/library?status=${status}${audience ? `&audience=${audience}` : ""}${language ? `&language=${language}` : ""}`).then(setData);
   useEffect(() => { load(); }, [status, audience, language]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -681,17 +702,11 @@ function Library({ onUse, ffmpeg, types, aiEnabled }: { onUse: (key: string) => 
     try { await api("PATCH", `/v1/admin/social/library/${id}`, body); toast(ok); setEdit(null); setBust(Date.now()); load(); }
     catch (e) { toast((e as ApiError).problem?.title ?? "Couldn't save"); }
   }
-  function saveEdit() {
+  async function saveEdit(card: Card, video: Video | null) {
     if (!edit) return;
-    let card: object | undefined;
-    if (edit.cardText !== undefined) {
-      try { const { template: _t, video: _v, ...rest } = JSON.parse(edit.cardText); card = rest; }
-      catch { toast("The card text isn't valid JSON"); return; }
-    }
-    const statement = edit.card.template === "statement";
-    patch(edit.id, {
-      title: edit.title, captionShort: edit.captionShort, captionLong: edit.captionLong,
-      ...(statement ? { headline: edit.card.headline, sub: edit.card.sub ?? "" } : {}), ...(card ? { card } : {}),
+    const { template: _t, ...rest } = card;
+    await patch(edit.id, {
+      title: edit.title, captionShort: edit.captionShort, captionLong: edit.captionLong, card: { ...rest, video },
       ...(edit.status === "pending" ? { status: "active" } : {}),
     }, edit.status === "pending" ? "Approved: it's ready to post" : "Saved");
   }
@@ -707,35 +722,24 @@ function Library({ onUse, ffmpeg, types, aiEnabled }: { onUse: (key: string) => 
         <select className="input auto" value={audience} onChange={(e) => setAudience(e.target.value)}><option value="">All audiences</option>{Object.entries(LIB_AUDIENCE).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
         <select className="input auto" value={language} onChange={(e) => setLanguage(e.target.value)}><option value="">English & Pidgin</option><option value="en">English</option><option value="pcm">Pidgin</option></select>
       </div>
-      {edit && (
-        <div className="card stack">
-          <b>Edit “{edit.title}”</b>
-          {edit.card.template === "statement" ? <>
-            <label className="field"><span>Card headline</span><input className="input" maxLength={90} value={edit.card.headline ?? ""} onChange={(e) => setEdit({ ...edit, card: { ...edit.card, headline: e.target.value } })} /></label>
-            <label className="field"><span>Card line</span><input className="input" maxLength={160} value={edit.card.sub ?? ""} onChange={(e) => setEdit({ ...edit, card: { ...edit.card, sub: e.target.value } })} /></label>
-          </> : (
-            <label className="field"><span>Card text ({edit.card.template}; *stars* mark the highlighted phrase)</span>
-              <textarea className="input mono" rows={10} value={edit.cardText ?? ""} onChange={(e) => setEdit({ ...edit, cardText: e.target.value })} /></label>
-          )}
-          {edit.use === "post" && <>
-            <label className="field"><span>Short caption (X, Threads)</span><textarea className="input" rows={3} value={edit.captionShort} onChange={(e) => setEdit({ ...edit, captionShort: e.target.value })} /></label>
-            <label className="field"><span>Long caption (Facebook, LinkedIn, Instagram)</span><textarea className="input" rows={6} value={edit.captionLong} onChange={(e) => setEdit({ ...edit, captionLong: e.target.value })} /></label>
-          </>}
-          <div className="row">
-            <button className="btn primary" onClick={saveEdit}>{edit.status === "pending" ? "Save & approve" : "Save"}</button>
-            <button className="btn ghost" onClick={() => setEdit(null)}>Cancel</button>
-          </div>
-        </div>
+      {edit && editBase && (
+        <DesignEditor key={edit.id} kind="library" id={edit.id} card={(({ video: _v, ...c }) => c as Card)(edit.card)} video={edit.card.video ?? null} info={edit.editor} customMedia={edit.customMedia}
+          withVideo={edit.use === "post"} saveLabel={edit.status === "pending" ? "Save & approve" : undefined}
+          extraDirty={edit.title !== editBase.title || edit.captionShort !== editBase.captionShort || edit.captionLong !== editBase.captionLong}
+          onClose={() => setEdit(null)} onChanged={() => { setBust(Date.now()); load(); setEdit(null); }} onSave={saveEdit}
+          extra={<>
+            <label className="field"><span>Title (staff only)</span><input className="input" maxLength={120} value={edit.title} onChange={(e) => setEdit({ ...edit, title: e.target.value })} /></label>
+            {edit.use === "post" && <>
+              <label className="field"><span>Short caption (X, Threads)</span><textarea className="input" rows={3} value={edit.captionShort} onChange={(e) => setEdit({ ...edit, captionShort: e.target.value })} /></label>
+              <label className="field"><span>Long caption (Facebook, LinkedIn, Instagram)</span><textarea className="input" rows={6} value={edit.captionLong} onChange={(e) => setEdit({ ...edit, captionLong: e.target.value })} /></label>
+            </>}
+          </>} />
       )}
       {!data ? <p className="muted">Loading…</p> : items.length === 0 ? <p className="muted">{status === "pending" ? "Nothing waiting. Generate more above." : "No designs here."}</p> : (
         <div className="kit-grid">
           {items.map((p) => (
             <LibCard key={p.id} p={p} bust={bust} ffmpeg={ffmpeg} types={types} onUse={() => onUse(p.key)} onPatch={(b, ok) => patch(p.id, b, ok)}
-              onEdit={() => {
-                const { template: _t, video: _v, ...rest } = p.card;
-                setEdit({ ...p, cardText: p.card.template === "statement" ? undefined : JSON.stringify(rest, null, 2) });
-                window.scrollTo({ top: 0, behavior: "smooth" });
-              }} />
+              onEdit={() => { setEdit(p); setEditBase(p); window.scrollTo({ top: 0, behavior: "smooth" }); }} />
           ))}
         </div>
       )}

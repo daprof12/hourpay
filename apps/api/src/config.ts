@@ -107,6 +107,10 @@ export const config = {
     weeklyInsights: env.SOCIAL_WEEKLY_INSIGHTS !== "false",            // a weekly report from Claude (when ANTHROPIC_API_KEY is set)
     // "Sign in with…" needs each platform's app keys; without them, admins paste a token instead.
     oauthRedirectUrl: env.SOCIAL_OAUTH_REDIRECT_URL ?? `${env.API_PUBLIC_URL ?? `http://localhost:${env.PORT ?? 4000}`}/v1/social/oauth/callback`,
+    // Canva (Edit in Canva, social/canva.ts): an integration from canva.dev. Its redirect URL is canvaRedirectUrl; its
+    // return-navigation URL is WEB_ORIGIN + /admin/social/canva-return.
+    canvaClientId: env.CANVA_CLIENT_ID ?? "", canvaClientSecret: env.CANVA_CLIENT_SECRET ?? "",
+    canvaRedirectUrl: env.CANVA_REDIRECT_URL ?? `${env.API_PUBLIC_URL ?? `http://localhost:${env.PORT ?? 4000}`}/v1/social/canva/callback`,
     metaAppId: env.META_APP_ID ?? "", metaAppSecret: env.META_APP_SECRET ?? "",
     threadsAppId: env.THREADS_APP_ID ?? "", threadsAppSecret: env.THREADS_APP_SECRET ?? "",
     linkedinClientId: env.LINKEDIN_CLIENT_ID ?? "", linkedinClientSecret: env.LINKEDIN_CLIENT_SECRET ?? "",

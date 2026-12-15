@@ -10,7 +10,9 @@ import {
   COUNTDOWN, LIBRARY, PLATFORMS, PLATFORM_KEYS, countdownPost, customPost, dailyJobsPost, jobPost, lagosDay, libraryPost, openJobs, payLabel, skillPost,
   type Platform,
 } from "./content.js";
-import { FORMATS, frameJpg, hasFfmpeg, renderCard, renderVideo, type Format } from "./cards.js";
+import { FORMATS, frameJpg, hasFfmpeg, renderCard, type Format } from "./cards.js";
+import { checkCard, checkVideo, designImage, designVideo, editorInfo, editorRoutes, imageCount, isCanvaVideo } from "./editor.js";
+import { canvaRoutes } from "./canva.js";
 import { publisher } from "./publishers.js";
 import { growthRoutes } from "./insights.js";
 import { trackPost } from "./tracking.js";
@@ -29,9 +31,13 @@ const libView = (r: any) => {
     format: c.format ?? (c.template === "carousel" ? "portrait" : "square"), slides: c.template === "carousel" ? (c.slides?.length ?? 1) : 1,
     frames: frames.length, seconds: frames.reduce((t: number, f: any) => t + Number(f.seconds ?? 0), 0), voiceover: c.video?.voiceover ?? null,
     use: c.use ?? "post", placeholders: hasPlaceholder(c, r.caption_short, r.caption_long),
-    previewUrl: `/v1/social/preview/library/${r.key}`, videoUrl: frames.length ? `/v1/social/preview/video/${r.key}.mp4` : null,
+    previewUrl: `/v1/social/preview/library/${r.key}`, videoUrl: frames.length || isCanvaVideo(r.custom_media) ? `/v1/social/preview/video/${r.key}.mp4` : null,
+    video: c.video ?? null, editor: editorInfo(c), customMedia: customView(r.custom_media),
+    ...(r.custom_media?.images?.length ? { slides: r.custom_media.images.length } : {}),
   };
 };
+/** Where a design came back from Canva: shown on the card, with "Use the Hourpay design" to switch back. */
+const customView = (cm: any) => (cm ? { source: cm.source, kind: cm.kind, designId: cm.designId, at: cm.at, pages: cm.images?.length ?? 0 } : null);
 const libRow = (r: any) => ({ key: r.key, short: r.caption_short, long: r.caption_long, card: { ...r.card, contentType: contentTypeOf(r.card, r.pillar) } });
 
 const audit = (q: Q, actor: string, action: string, target: string, detail?: object) =>
@@ -110,12 +116,12 @@ async function publishOne(db: Db, post: any): Promise<{ ok: boolean; error?: str
   try {
     let videoPath: string | undefined;
     if (pub.needs === "video" || (post.media === "video" && post.platform === "instagram")) {
-      if (!post.video?.frames?.length) throw new Error(`${PLATFORMS[post.platform as Platform].label} needs a video, and this post has no storyboard`);
-      videoPath = await renderVideo(post.id, post.video.frames);
+      videoPath = (await designVideo(post.id, post.video, post.card, post.custom_media)) ?? undefined;
+      if (!videoPath) throw new Error(`${PLATFORMS[post.platform as Platform].label} needs a video, and this post has no storyboard`);
     }
     const out = await pub.publish({
       id: post.id, caption: post.caption, link: post.link, title: titleOf(post),
-      imageUrl: mediaUrl(post.id, "jpg"), imageBytes: () => renderCard(post.card ?? { template: "statement", headline: titleOf(post) }, "jpg"),
+      imageUrl: mediaUrl(post.id, "jpg"), imageBytes: () => designImage({ card: post.card ?? { template: "statement", headline: titleOf(post) }, custom_media: post.custom_media }, "jpg"),
       videoPath, videoUrl: videoPath ? mediaUrl(post.id, "mp4") : undefined,
     });
     await db.query(`UPDATE social_posts SET status='published', published_at=now(), external_id=$2, external_url=$3, error=NULL, attempts=attempts+1, updated_at=now() WHERE id=$1`,
@@ -139,7 +145,8 @@ const titleOf = (p: any) => {
 const view = (p: any) => ({
   id: p.id, kind: p.kind, platform: p.platform, platformLabel: PLATFORMS[p.platform as Platform]?.label ?? p.platform, status: p.status, contentType: contentTypeOf(p.card),
   caption: p.caption, link: p.link, media: p.media, hasVideo: !!p.video, video: p.video, batch: p.batch,
-  imageUrl: p.card ? `/v1/social/cards/${p.id}.jpg` : null, slides: p.card?.template === "carousel" ? (p.card.slides?.length ?? 1) : 1, videoUrl: p.video ? `/v1/social/media/${p.id}.mp4` : null,
+  imageUrl: p.card || p.custom_media?.images?.length ? `/v1/social/cards/${p.id}.jpg` : null, slides: imageCount(p), videoUrl: p.video || isCanvaVideo(p.custom_media) ? `/v1/social/media/${p.id}.mp4` : null,
+  card: p.card, editor: editorInfo(p.card), customMedia: customView(p.custom_media),
   format: p.card?.format && p.card.format in FORMATS ? p.card.format : p.card?.template === "carousel" ? "portrait" : "square", frames: p.video?.frames?.length ?? 0,
   scheduledAt: p.scheduled_at, publishedAt: p.published_at, externalUrl: p.external_url, error: p.error, attempts: p.attempts,
   manual: !publisher(p.platform).configured(), createdAt: p.created_at,
@@ -185,6 +192,8 @@ export async function generateLibrary(db: Db, b: z.infer<typeof GenerateLibraryZ
 
 export function socialRoutes(app: FastifyInstance, db: Db) {
   growthRoutes(app, db);
+  editorRoutes(app, db);
+  canvaRoutes(app, db);
   // The social kit's sample posts are always in the library (new kit posts appear on the next start).
   app.addHook("onReady", async () => { await initAccounts(db); await seedKit(db); });
 
@@ -209,13 +218,15 @@ export function socialRoutes(app: FastifyInstance, db: Db) {
     const b = z.object({
       title: z.string().min(2).max(120).optional(), captionShort: z.string().min(3).max(500).optional(), captionLong: z.string().min(3).max(3000).optional(),
       headline: z.string().min(1).max(90).optional(), sub: z.string().max(160).optional(), status: z.enum(["active", "archived"]).optional(),
-      card: z.record(z.string(), z.any()).optional(), // any template's fields (the template itself can't change)
+      card: z.record(z.string(), z.any()).optional(), // any template's fields and style (the template itself can't change)
+      design: z.literal("hourpay").optional(), // drop the Canva version and post the template again
     }).parse(req.body);
     if (b.card && JSON.stringify(b.card).length > 40_000) throw bad("That card is too big");
     const r = await db.one(`SELECT * FROM social_library WHERE id=$1`, [id]);
     if (!r) throw notFound("Library post");
-    const card = { ...r.card, ...(b.card ?? {}), ...(b.headline !== undefined ? { headline: b.headline } : {}), ...(b.sub !== undefined ? { sub: b.sub } : {}), template: r.card.template };
+    const card = await checkCard(db, { ...r.card, ...(b.card ?? {}), ...(b.headline !== undefined ? { headline: b.headline } : {}), ...(b.sub !== undefined ? { sub: b.sub } : {}), template: r.card.template }, r.card);
     const edited = [b.title, b.captionShort, b.captionLong, b.headline, b.sub, b.card].some((x) => x !== undefined);
+    if (b.design === "hourpay") await db.query(`UPDATE social_library SET custom_media=NULL WHERE id=$1`, [id]);
     const short = b.captionShort ?? r.caption_short, long = b.captionLong ?? r.caption_long;
     const flags = r.source === "kit" ? [] : [...new Set([...brandGuard(short, { social: true }), ...brandGuard(long, { social: true })])];
     const row = await db.one(
@@ -261,30 +272,30 @@ export function socialRoutes(app: FastifyInstance, db: Db) {
   app.get("/v1/social/cards/:file", async (req, reply) => {
     const m = /^([0-9a-f-]{36})\.(jpg|png|svg)$/.exec((req.params as any).file);
     if (!m) throw notFound("Card");
-    const p = await db.one(`SELECT card FROM social_posts WHERE id=$1`, [m[1]]);
-    if (!p?.card) throw notFound("Card");
+    const p = await db.one(`SELECT card, custom_media FROM social_posts WHERE id=$1`, [m[1]]);
+    if (!p?.card && !p?.custom_media?.images?.length) throw notFound("Card");
     const format = (req.query as any)?.format === "story" ? "story" : "square";
     const slide = Math.max(0, Number((req.query as any)?.slide ?? 0) || 0);
     const type = m[2] as "jpg" | "png" | "svg";
     if ((req.query as any)?.download) reply.header("content-disposition", `attachment; filename="hourpay-post-${m[1].slice(0, 8)}${slide ? `-${slide + 1}` : ""}.${type}"`);
     reply.header("cache-control", "public, max-age=300").type(type === "svg" ? "image/svg+xml" : type === "png" ? "image/png" : "image/jpeg");
-    return reply.send(await renderCard(p.card, type, format, slide));
+    if (p.custom_media?.images?.length && type === "svg") reply.type("image/png");
+    return reply.send(await designImage(p, type, format, slide));
   });
   app.get("/v1/social/frames/:id/:i", async (req, reply) => {
     const { id, i } = z.object({ id: z.string().uuid(), i: z.coerce.number().int().min(0).max(20) }).parse(req.params);
-    const p = await db.one(`SELECT video FROM social_posts WHERE id=$1`, [id]);
+    const p = await db.one(`SELECT video, card FROM social_posts WHERE id=$1`, [id]);
     const f = p?.video?.frames?.[i];
     if (!f) throw notFound("Frame");
     reply.header("cache-control", "public, max-age=300");
-    return reply.type("image/jpeg").send(await frameJpg(f, i));
+    return reply.type("image/jpeg").send(await frameJpg(f, i, p.card));
   });
   app.get("/v1/social/media/:file", async (req, reply) => {
     const m = /^([0-9a-f-]{36})\.mp4$/.exec((req.params as any).file);
     if (!m) throw notFound("Video");
-    const p = await db.one(`SELECT id, video FROM social_posts WHERE id=$1`, [m[1]]);
-    if (!p?.video?.frames?.length) throw notFound("Video");
-    const path = await renderVideo(p.id, p.video.frames);
-    if (!existsSync(path)) throw notFound("Video");
+    const p = await db.one(`SELECT id, video, card, custom_media FROM social_posts WHERE id=$1`, [m[1]]);
+    const path = p ? await designVideo(p.id, p.video, p.card, p.custom_media) : null;
+    if (!path || !existsSync(path)) throw notFound("Video");
     reply.header("cache-control", "public, max-age=3600").type("video/mp4");
     return reply.send(createReadStream(path));
   });
@@ -295,28 +306,29 @@ export function socialRoutes(app: FastifyInstance, db: Db) {
     const qy = (req.query ?? {}) as Record<string, string>;
     if (kind === "video") {
       const k = key.replace(/\.mp4$/, "");
-      const lib = await db.one(`SELECT card FROM social_library WHERE key=$1`, [k]);
-      if (!lib?.card?.video?.frames?.length) throw notFound("Video");
-      const hash = createHash("sha1").update(JSON.stringify(lib.card.video)).digest("hex").slice(0, 12);
-      const path = await renderVideo(`lib-${k.replace(/[^\w-]/g, "")}-${hash}`, lib.card.video.frames);
+      const lib = await db.one(`SELECT card, custom_media FROM social_library WHERE key=$1`, [k]);
+      const hash = createHash("sha1").update(JSON.stringify(lib?.card?.video ?? null)).digest("hex").slice(0, 12);
+      const path = lib ? await designVideo(`lib-${k.replace(/[^\w-]/g, "")}-${hash}`, lib.card?.video, lib.card, lib.custom_media) : null;
+      if (!path) throw notFound("Video");
       reply.header("cache-control", "public, max-age=3600").type("video/mp4");
       if (qy.download) reply.header("content-disposition", `attachment; filename="hourpay-${k}.mp4"`);
       return reply.send(createReadStream(path));
     }
-    const lib = kind === "library" ? await db.one(`SELECT card FROM social_library WHERE key=$1`, [key]) : null;
+    const lib = kind === "library" ? await db.one(`SELECT card, custom_media FROM social_library WHERE key=$1`, [key]) : null;
     const card = kind === "library" ? lib?.card ?? LIBRARY[key]?.card : kind === "countdown" ? countdownPost("facebook", Number(key))?.card : null;
     if (!card) throw notFound("Preview");
     if (qy.frame !== undefined) {
       const i = Number(qy.frame), f = (card as any).video?.frames?.[i];
       if (!f) throw notFound("Frame");
-      return reply.type("image/jpeg").send(await frameJpg(f, i));
+      return reply.type("image/jpeg").send(await frameJpg(f, i, card as any));
     }
     const slide = Math.max(0, Number(qy.slide ?? 0) || 0);
     const type = qy.type === "png" ? "png" : qy.type === "jpg" ? "jpg" : "svg";
     const fmt = (qy.format && qy.format in FORMATS ? qy.format : "square") as Format;
     reply.type(type === "svg" ? "image/svg+xml" : type === "png" ? "image/png" : "image/jpeg");
-    if (qy.download) reply.header("content-disposition", `attachment; filename="hourpay-${key}${(card as any).template === "carousel" ? `-${slide + 1}` : ""}.${type}"`);
-    return reply.send(await renderCard(card as any, type, fmt, slide));
+    if (qy.download) reply.header("content-disposition", `attachment; filename="hourpay-${key}${imageCount({ card, custom_media: lib?.custom_media }) > 1 ? `-${slide + 1}` : ""}.${type === "svg" && lib?.custom_media?.images?.length ? "png" : type}"`);
+    if (lib?.custom_media?.images?.length && type === "svg") reply.type("image/png");
+    return reply.send(await designImage({ card, custom_media: lib?.custom_media }, type, fmt, slide));
   });
 
   app.get("/v1/admin/social", { preHandler: requireAdmin }, async () => {
@@ -453,6 +465,8 @@ export function socialRoutes(app: FastifyInstance, db: Db) {
         kind: b.kind, platform: p, ...d, status: b.approve ? "scheduled" : "draft",
         scheduledAt: b.scheduledAt ? new Date(b.scheduledAt) : undefined, createdBy: req.user!.id,
       });
+      // A library design edited in Canva is posted as the Canva version.
+      if (row && lib?.custom_media) { await db.query(`UPDATE social_posts SET custom_media=$2 WHERE id=$1`, [row.id, JSON.stringify(lib.custom_media)]); row.custom_media = lib.custom_media; }
       out.push(view(row));
     }
     if (lib) await db.query(`UPDATE social_library SET uses=uses+1 WHERE id=$1`, [lib.id]);
@@ -462,7 +476,11 @@ export function socialRoutes(app: FastifyInstance, db: Db) {
 
   app.patch("/v1/admin/social/posts/:id", { preHandler: requireAdmin }, async (req) => {
     const id = z.string().uuid().parse((req.params as any).id);
-    const b = z.object({ caption: z.string().min(3).max(5000).optional(), scheduledAt: z.string().datetime({ offset: true }).optional(), action: z.enum(["approve", "unapprove", "skip", "retry"]).optional() }).parse(req.body);
+    const b = z.object({
+      caption: z.string().min(3).max(5000).optional(), scheduledAt: z.string().datetime({ offset: true }).optional(), action: z.enum(["approve", "unapprove", "skip", "retry"]).optional(),
+      card: z.record(z.string(), z.any()).optional(), video: z.record(z.string(), z.any()).nullable().optional(), // the guided editor
+      design: z.literal("hourpay").optional(), // drop the Canva version and post the template again
+    }).parse(req.body);
     const p = await db.one(`SELECT * FROM social_posts WHERE id=$1`, [id]);
     if (!p) throw notFound("Post");
     if (["published", "publishing"].includes(p.status)) throw conflict("already_published", "This post has already gone out");
@@ -470,6 +488,16 @@ export function socialRoutes(app: FastifyInstance, db: Db) {
       const plat = p.platform as Platform;
       const len = plat === "x" ? b.caption.replace(/https?:\/\/\S+/g, "x".repeat(23)).length : [...b.caption].length;
       if (len > PLATFORMS[plat].limit) throw bad(`${PLATFORMS[plat].label} allows ${PLATFORMS[plat].limit} characters; this is ${len}`);
+    }
+    if (b.card !== undefined || b.video !== undefined || b.design) {
+      if (!p.card && b.card) throw bad("This post has no design to edit");
+      const card = b.card ? await checkCard(db, { ...b.card, template: p.card.template }, p.card) : p.card;
+      const video = b.video === undefined ? p.video : b.video === null ? null : await checkVideo(db, b.video);
+      if (b.video && !p.video && !["video"].includes(PLATFORMS[p.platform as Platform].media) && p.platform !== "instagram") throw bad(`${PLATFORMS[p.platform as Platform].label} posts don't take a video`);
+      await db.query(`UPDATE social_posts SET card=$2, video=$3, custom_media = CASE WHEN $4 THEN NULL ELSE custom_media END, updated_at=now() WHERE id=$1`,
+        [id, card ? JSON.stringify(card) : null, video ? JSON.stringify(video) : null, b.design === "hourpay"]);
+      await audit(db, req.user!.id, b.design ? "social.design_reset" : "social.design_edit", id);
+      Object.assign(p, { card, video, custom_media: b.design === "hourpay" ? null : p.custom_media });
     }
     const status = b.action === "approve" || b.action === "retry" ? "scheduled" : b.action === "unapprove" ? "draft" : b.action === "skip" ? "skipped" : p.status;
     const row = await db.one(

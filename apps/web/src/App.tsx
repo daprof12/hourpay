@@ -64,6 +64,7 @@ const AdminUsers = page(adminOps, "AdminUsers");
 const AdminCentres = page(adminOps, "AdminCentres");
 const AdminSupport = page(() => import("./pages/AdminSupport"), "AdminSupport");
 const AdminSocial = page(() => import("./pages/AdminSocial"), "AdminSocial");
+const CanvaReturn = page(() => import("./pages/DesignEditor"), "CanvaReturn");
 const AdminChatReports = page(() => import("./pages/AdminChatReports"), "AdminChatReports");
 const CrmAutomations = page(adminCrm, "CrmAutomations");
 const CrmCampaigns = page(adminCrm, "CrmCampaigns");
@@ -350,6 +351,7 @@ function Root() {
         <Route path="/admin/training" element={<AdminShell><AdminTraining /></AdminShell>} />
         <Route path="/admin/payouts" element={<AdminShell><AdminPayouts /></AdminShell>} />
         <Route path="/admin/social" element={<AdminShell><AdminSocial /></AdminShell>} />
+        <Route path="/admin/social/canva-return" element={<AdminShell><CanvaReturn /></AdminShell>} />
         <Route path="/admin/crm" element={<AdminShell><CrmDashboard /></AdminShell>} />
         <Route path="/admin/locations" element={<AdminShell><AdminLocations /></AdminShell>} />
         <Route path="/admin/crm/contacts" element={<AdminShell><CrmContacts /></AdminShell>} />

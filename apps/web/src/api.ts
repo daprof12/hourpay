@@ -81,6 +81,14 @@ async function doRefresh(): Promise<boolean> {
   return true;
 }
 
+/** A binary answer (an image preview): same sign-in as api(), errors as ApiError. */
+export async function apiBlob(method: string, path: string, body?: unknown): Promise<Blob> {
+  let res = await raw(method, path, body);
+  if (res.status === 401 && (await refresh())) res = await raw(method, path, body);
+  if (!res.ok) throw new ApiError(await res.json().catch(() => ({ title: "That didn't work", status: res.status })));
+  return res.blob();
+}
+
 export async function api<T = any>(method: string, path: string, body?: unknown, opts: { idempotent?: boolean } = {}): Promise<T> {
   // One key per logical action, reused across the face-check retry so money never moves twice.
   const headers: Record<string, string> = opts.idempotent ? { "Idempotency-Key": crypto.randomUUID() } : {};
