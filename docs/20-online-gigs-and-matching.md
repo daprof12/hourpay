@@ -296,3 +296,24 @@ Finishing a course never makes anyone vetted: vetting is a separate assessment.
 - When a provider (or staff) marks a learner complete, the learner is told the next step: get vetted, or first add the skill.
 - **Independence rule:** a business can't assess anyone who trained with it, whether as owner or as one of its assessors (`linked()` in assessments.ts).
 - **Pledge tracking:** the business console shows, per programme, how many graduates the partner then paid for work and for how many hours. The pledge is shown, not enforced; staff can act on partners that don't deliver.
+
+## Busy time, availability and fair share
+
+Code: `apps/api/src/modules/availability.ts`, `ranking.ts` (`pickForAlerts`, `offerFit`), `notify.ts` (`matchJob`).
+
+- **No double booking (a hard rule).** A job takes its hours on each day from its start time. Two on-site bookings
+  also need a travel gap (60 min, Admin → Settings). Remote fixed-price work is done whenever suits, so it never clashes.
+  Applying by hand, auto-apply, a hirer accepting, a worker taking a direct hire or gig, and moving a day all refuse a
+  clash. The worker hears what they're booked for; a hirer only hears that the worker is busy then. Once someone is
+  booked, their other pending offers for the same time are withdrawn and those hirers are told. The feed marks jobs at a
+  booked time ("Clashes with your booking on …") and sinks them; the job page says so before they apply.
+- **Availability (the worker's choice).** Me → Notifications → Availability: pause today, for some days, or until
+  turned back on; optional weekly working hours; most hours a day. Job alerts and auto-apply follow it. Applying by
+  hand is always allowed.
+- **Who hears about a new job.** Only workers free to take it. Ranked by `matchScore`; workers within 5 points of each
+  other count as equal, and among them whoever heard about the fewest jobs in the last 7 days goes first. Of the 50
+  alert places, up to 10 go to the best-fitting workers with fewer than 3 paid jobs (Admin → Settings).
+- **First job.** In the offers a hirer sees, a worker with no paid job yet gets +6 points (Admin → Settings) and the
+  reason "New on Hourpay: give them a first job".
+- **Measured.** Admin → Overview: "New workers paid within 14 days", for workers whose first face check passed
+  14–104 days ago.

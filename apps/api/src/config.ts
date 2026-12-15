@@ -77,6 +77,12 @@ export const config = {
   clockInEarlyMin: 60, // a worker can clock in from this long before the shift's start time, not earlier
   offerTtlMin: 24 * 60,
   maxCounterRounds: 2,
+  // Job alerts and bookings (availability.ts, notify.ts matchJob, ranking.ts). Editable in Admin → Settings.
+  matching: {
+    newcomerAlertSlots: 10,   // of the 50 alert places for each new job, kept for workers with fewer than 3 paid jobs
+    travelBufferMin: 60,      // gap needed between two on-site bookings
+    firstJobBoost: 6,         // points added for a worker with no paid job yet, in the offers a hirer sees
+  },
 
   // Social media engine (docs/19 §17). A platform with no token stays "manual": copy, download, mark as posted.
   social: {

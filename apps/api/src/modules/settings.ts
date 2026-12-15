@@ -40,6 +40,9 @@ export const FIELDS: Record<string, Field> = {
   "vetting.minBankSize": { schema: num(1, 100, "Smallest question bank"), get: () => config.vetting.minBankSize, set: (v) => { config.vetting.minBankSize = v; } },
   "marketplace.offerTtlHours": { schema: num(1, 168, "Offers expire after"), get: () => config.offerTtlMin / 60, set: (v) => { config.offerTtlMin = v * 60; } },
   "marketplace.maxCounterRounds": { schema: num(0, 10, "Counter-offer rounds"), get: () => config.maxCounterRounds, set: (v) => { config.maxCounterRounds = v; } },
+  "marketplace.newcomerAlertSlots": { schema: num(0, 50, "Alert places for new workers"), get: () => config.matching.newcomerAlertSlots, set: (v) => { config.matching.newcomerAlertSlots = v; } },
+  "marketplace.travelBufferMin": { schema: num(0, 240, "Travel time between jobs"), get: () => config.matching.travelBufferMin, set: (v) => { config.matching.travelBufferMin = v; } },
+  "marketplace.firstJobBoost": { schema: num(0, 20, "First-job lift"), get: () => config.matching.firstJobBoost, set: (v) => { config.matching.firstJobBoost = v; } },
 };
 // Captured before any override is applied: what "Reset to default" goes back to.
 export const DEFAULTS: Record<string, unknown> = Object.fromEntries(Object.entries(FIELDS).map(([k, f]) => [k, f.get()]));

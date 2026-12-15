@@ -907,3 +907,9 @@ img.avatar.photo { object-fit: cover; background: var(--bg-sunken); padding: 0; 
 .legal h2 { font-size: var(--text-lg); margin-top: var(--space-4); }
 .legal p, .legal li { line-height: 1.6; }
 .legal ul { padding-left: 1.2em; display: flex; flex-direction: column; gap: var(--space-2); }
+
+/* Availability: weekly working hours */
+.week-grid { display: flex; flex-direction: column; gap: var(--space-2); }
+.week-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); flex-wrap: wrap; }
+.week-row .row { gap: var(--space-2); align-items: center; }
+.week-row select.input.sm { width: auto; padding-block: 6px; }

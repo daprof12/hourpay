@@ -31,6 +31,7 @@ import { adminDetailRoutes } from "./modules/admin-detail.js";
 import { adminLocationRoutes } from "./modules/admin-locations.js";
 import { registerSafetyPager } from "./modules/safety-oncall.js";
 import { readinessRoutes } from "./modules/readiness.js";
+import { availabilityRoutes } from "./modules/availability.js";
 import { reviewRoutes } from "./modules/reviews.js";
 import { trainingOpsRoutes } from "./modules/training-ops.js";
 import { receiptRoutes } from "./modules/receipts.js";
@@ -141,6 +142,7 @@ export async function buildApp(db: Db, opts: { logger?: boolean; livenessProvide
   adminDetailRoutes(app, db);
   adminLocationRoutes(app, db);
   readinessRoutes(app);
+  availabilityRoutes(app, db);
   reviewRoutes(app, db);
   trainingOpsRoutes(app, db);
   receiptRoutes(app, db);

@@ -22,6 +22,7 @@ import { avatarUrl } from "./avatars.js";
 import { balance } from "./ledger.js";
 import { creatorLevels, feedScore, graduatesOf, offerFit, trainersOf } from "./ranking.js";
 import { matchJob, notify, type Notice } from "./notify.js";
+import { assertNoClash, blockText, bookedBlocks, clashMessage, findClash, jobBlocks, withdrawClashingOffers } from "./availability.js";
 
 /** Gross worker pay in kobo for rate × hours × days (hours may be fractional). */
 /** What one worker is paid for the whole job, before fees. Fixed price: the price, as the sum of equal daily shares. */
@@ -133,6 +134,8 @@ export async function makeOffer(db: Db, u: { id: string; deviceId: string }, job
   if (j.invited_worker_id && j.invited_worker_id !== u.id) throw notFound("Job");
   const blocked = await db.one(`SELECT 1 FROM user_blocks WHERE (blocker_id=$1 AND blocked_id=$2) OR (blocker_id=$2 AND blocked_id=$1)`, [u.id, j.hirer_id]);
   if (blocked) throw notFound("Job");
+  // Nobody is booked for two things at once (availability.ts): checked before vetting, ID or a face check is asked for.
+  await assertNoClash(db, u.id, jobBlocks(j), "worker");
   if (j.vetted_only) {
     const v = await db.one(`SELECT 1 FROM worker_skills WHERE user_id=$1 AND category=$2 AND vetted_until > now()`, [u.id, j.category]);
     if (!v) throw new ApiError(403, "vetting_required", "This hirer only accepts workers vetted in this trade. Get vetted from the Grow tab", { category: j.category });
@@ -166,12 +169,15 @@ export async function makeOffer(db: Db, u: { id: string; deviceId: string }, job
 }
 
 /** Confirm an engagement from an accepted offer: reserve the slot and move escrow at the agreed rate. */
-async function confirmEngagement(q: Q, offerId: string) {
+async function confirmEngagement(q: Q, offerId: string, actor: "hirer" | "worker") {
   const offer = await q.one(`SELECT * FROM offers WHERE id=$1 FOR UPDATE`, [offerId]);
   const job = await q.one(`SELECT * FROM jobs WHERE id=$1 FOR UPDATE`, [offer.job_id]);
   if (job.status !== "live" || job.filled >= job.headcount) throw conflict("job_filled", "This job has already been filled");
   const gate = await q.one(`SELECT c.high_safety, u.kyc_level FROM categories c, users u WHERE c.slug=$1 AND u.id=$2`, [job.category, offer.worker_id]);
   if (needsVerifiedPlus(gate.high_safety, gate.kyc_level)) throw verifiedPlusError(true);
+  // One booking per worker at a time goes through here, so two hirers accepting at once can't double-book them.
+  const wk = await q.one(`SELECT name FROM users WHERE id=$1 FOR UPDATE`, [offer.worker_id]);
+  await assertNoClash(q, offer.worker_id, jobBlocks(job), actor, { workerName: shortWorkerName(wk?.name ?? "This worker") });
 
   const hours = Number(job.hours_per_day);
   if (isDirect(job.payment_method)) await requireDirectOk(q, offer.worker_id, true);
@@ -513,6 +519,8 @@ function moreMarketplaceRoutes(app: FastifyInstance, db: Db) {
       ...jobView(j, { revealAddress: j.hirer_id === req.user!.id || !!engaged, hirerTrust: trust.get(j.hirer_id) }),
       myOffer: myOffer ? { ...myOffer, rate_kobo: Number(myOffer.rate_kobo), ...negotiation(myOffer, "worker") } : null,
       maxCounterRounds: config.maxCounterRounds,
+      // For a worker deciding whether to apply: are they booked then already?
+      scheduleClash: j.hirer_id !== req.user!.id && !engaged && !myOffer && j.status === "live" ? await clashMessage(db, req.user!.id, jobBlocks(j)) : null,
       rateGuide: j.pay_type === "fixed" ? null : await rateGuide(db, j.category, placeOf(j).state), // guidance is per hour
     };
   });
@@ -559,26 +567,29 @@ function moreMarketplaceRoutes(app: FastifyInstance, db: Db) {
       .sort((a, b) => Number(b.mine) - Number(a.mine) || (a.m.d ?? 0) - (b.m.d ?? 0))
       .slice(0, 200);
     const hirers = found.map(({ j }) => j.hirer_id);
-    const [trust, creators, trainers] = await Promise.all([trustFor(db, hirers, "hirer"), creatorLevels(db, hirers), trainersOf(db, me)]);
+    const [trust, creators, trainers, booked] = await Promise.all([trustFor(db, hirers, "hirer"), creatorLevels(db, hirers), trainersOf(db, me), bookedBlocks(db, [me])]);
+    const myBooked = booked.get(me) ?? [];
     const now = Date.now();
     const picked = found
       .map((x) => {
         const j = x.j;
         const perHour = j.pay_type === "fixed" ? Number(j.rate_kobo) / Math.max(1, Number(j.hours_per_day) * j.days) : Number(j.rate_kobo);
+        const clash = offerBy.has(j.id) ? null : findClash(jobBlocks(j), myBooked);
         const r = feedScore({
+          clash: clash ? `Clashes with your booking on ${blockText(clash.theirs).split(",")[0]}` : undefined,
           mine: x.mine, remote: x.remote, distanceM: x.m.d, radiusKm: s?.radiusKm ?? 10, payPerHourKobo: perHour, myRateKobo: cats.get(j.category) || undefined,
           hirerTrust: trust.get(j.hirer_id)?.score ?? 0, creator: creators.get(j.hirer_id)?.level ?? null,
           ageH: (now - new Date(j.created_at).getTime()) / 3_600_000, vettedOnlyBlocked: !!j.vetted_only && !vetted.has(j.category),
           trainedByHirer: trainers.has(j.hirer_id), remoteSkill: x.mine, // remote jobs outside my skills still show, lower down
         });
-        return { ...x, r };
+        return { ...x, r, clash };
       })
       .sort((a, b) => Number(b.j.invited_worker_id === me) - Number(a.j.invited_worker_id === me) || b.r.score - a.r.score || (a.m.d ?? 1e12) - (b.m.d ?? 1e12))
       .slice(0, 60);
     const cash = await cashRecordFor(db, picked.filter(({ j }) => isDirect(j.payment_method)).map(({ j }) => j.hirer_id));
-    return picked.map(({ j, m, mine, r }) => ({
+    return picked.map(({ j, m, mine, r, clash }) => ({
       ...jobView(j, { revealAddress: false, distanceM: m.d, hirerTrust: trust.get(j.hirer_id), cashRecord: isDirect(j.payment_method) ? cash.get(j.hirer_id) ?? { paid: 0, of: 0 } : undefined }),
-      matchesSkill: mine, myOffer: offerBy.get(j.id) ?? null,
+      matchesSkill: mine, myOffer: offerBy.get(j.id) ?? null, busyThen: !!clash,
       rank: { score: r.score, reasons: j.invited_worker_id === me ? ["Sent to you directly", ...r.reasons].slice(0, 3) : r.reasons },
       hirerCreator: creators.get(j.hirer_id)?.level ?? null,
     }));
@@ -659,6 +670,8 @@ function moreMarketplaceRoutes(app: FastifyInstance, db: Db) {
     if (b.action === "accept") {
       const gate = await db.one(`SELECT c.high_safety, w.kyc_level FROM jobs j JOIN categories c ON c.slug=j.category JOIN users w ON w.id=$2 WHERE j.id=$1`, [o.job_id, o.worker_id]);
       if (needsVerifiedPlus(gate.high_safety, gate.kyc_level)) throw verifiedPlusError(actor === "hirer");
+      const cj = await db.one(`SELECT j.starts_at, j.hours_per_day, j.days, j.work_mode, j.pay_type, w.name FROM jobs j JOIN users w ON w.id=$2 WHERE j.id=$1`, [o.job_id, o.worker_id]);
+      await assertNoClash(db, o.worker_id, jobBlocks(cj), actor, { workerName: shortWorkerName(cj.name ?? "This worker") });
     }
     // A direct hire's first answer from the worker gets the same checks as making an offer on a listed job.
     if (actor === "worker" && b.action !== "decline" && o.round === 0 && o.last_actor === "hirer") {
@@ -706,10 +719,16 @@ function moreMarketplaceRoutes(app: FastifyInstance, db: Db) {
       await tell(`New counter on "${info.title}"`, `${myName} countered at ₦${(b.rateKobo / 100).toLocaleString("en-NG")}${info.pay_type === "fixed" ? "" : "/h"}. Accept, counter or decline before it expires.`);
       return { status: "pending", rateKobo: b.rateKobo, round: o.round + 1 };
     }
-    const eng = await db.tx((q) => confirmEngagement(q, o.id));
+    const eng = await db.tx((q) => confirmEngagement(q, o.id, actor));
+    // Their other offers for the same time can't go ahead now: withdraw them, and tell those hirers.
+    const bj = await db.one(`SELECT starts_at, hours_per_day, days, work_mode, pay_type FROM jobs WHERE id=$1`, [o.job_id]);
+    const withdrawn = await withdrawClashingOffers(db, o.worker_id, jobBlocks(bj), (hirerId, title) => notify(db, hirerId, {
+      kind: "offer", ref: `busy:${eng.id}:${title}`, title: `${shortWorkerName(info.worker_name ?? "A worker")} is no longer available`,
+      body: `They were booked for another job at the same time, so their offer on "${title}" is withdrawn. Other offers are in My jobs.`, link: "/hire",
+    }));
     await notify(db, o.worker_id, {
       kind: "booked", ref: `booked:${eng.id}`, outside: "always",
-      title: `You're booked: "${info.title}"`, body: "The address and schedule are in Work. Chat with the hirer any time from the job.", link: "/work",
+      title: `You're booked: "${info.title}"`, body: `The address and schedule are in Work. Chat with the hirer any time from the job.${withdrawn ? ` We withdrew your ${withdrawn === 1 ? "other offer" : `${withdrawn} other offers`} for the same time.` : ""}`, link: "/work",
     });
     await notify(db, o.hirer_id, {
       kind: "booked", ref: `booked:${eng.id}`,

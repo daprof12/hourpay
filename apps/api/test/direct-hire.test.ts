@@ -42,10 +42,12 @@ describe("direct hire from Nearby workers", () => {
     const sess = await call(s, "POST", "/v1/liveness/sessions", { action });
     await call(s, "POST", "/v1/liveness/mock/capture", { checkId: sess.body.checkId, image: FRAME });
   };
+  // Each job a day after the last: one worker can't be booked for two at the same time (availability.ts).
+  let nextDay = 0;
   const job = (over: object = {}) => ({
     category: "painter", title: "Paint my bedroom", description: "One bedroom, walls only. Paint is already bought and in the room.",
     ...site, area: "Yaba", address: "5 Herbert Macaulay Way", state: "Lagos", city: "Yaba",
-    rateKobo: 2500_00, hoursPerDay: 4, days: 1, startsAt: new Date(Date.now() + 5 * 3_600_000).toISOString(), ...over,
+    rateKobo: 2500_00, hoursPerDay: 4, days: 1, startsAt: new Date(Date.now() + 5 * 3_600_000 + nextDay++ * 86_400_000).toISOString(), ...over,
   });
   const feed = async (s: Session) => (await call(s, "GET", "/v1/feed?mode=nearby&lat=6.4474&lng=3.4723")).body as any[];
   const mine = async (id: string) => (await call(hirer, "GET", "/v1/jobs/mine")).body.find((j: any) => j.id === id);

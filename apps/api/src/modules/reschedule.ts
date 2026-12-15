@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { assertNoClash, jobBlocks } from "./availability.js";
 import { z } from "zod";
 import type { Db, Q } from "../db.js";
 import { bad, conflict, forbidden, notFound } from "../lib/util.js";
@@ -110,6 +111,10 @@ export function rescheduleRoutes(app: FastifyInstance, db: Db) {
       if (s.status !== "scheduled") throw conflict("bad_state", "This day has already started or closed");
       if (b.action === "accept") {
         if (new Date(r.new_start).getTime() < Date.now() + 15 * 60_000) throw conflict("too_late", "The new time is too close now. Ask for another time");
+        // The new time must not collide with the worker's other bookings.
+        const jm = await q.one(`SELECT j.work_mode, e.pay_type FROM engagements e JOIN jobs j ON j.id=e.job_id WHERE e.id=$1`, [s.engagement_id]);
+        const moved = jobBlocks({ starts_at: r.new_start, hours_per_day: s.hours_per_day, days: 1, work_mode: jm.work_mode, pay_type: jm.pay_type });
+        await assertNoClash(q, s.worker_id, moved, role, { workerName: "The worker", excludeEngagementId: s.engagement_id });
         await q.query(`UPDATE shifts SET scheduled_start=$2, reschedules = reschedules + 1 WHERE id=$1`, [s.id, r.new_start]);
         await q.query(`UPDATE shift_reschedules SET status='accepted', decided_at=now() WHERE id=$1`, [r.id]);
       } else {

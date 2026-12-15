@@ -35,7 +35,8 @@ export function AdminOverview() {
   const todo = queue.filter(([n]) => n > 0);
   const tiles: [string, number | string, string][] = [
     ["Users", c.users, "/admin/users"], ["ID verified", c.verified, "/admin/users"], ["Workers", c.workers, "/admin/users"], ["Suspended", c.users_suspended, "/admin/users?status=suspended"],
-    ["Live jobs", c.live_jobs, "/admin/jobs"], ["Jobs this week", c.jobs_week, "/admin/jobs"], ["Shifts awaiting approval", c.shifts_awaiting, "/admin/jobs"],
+    ["Live jobs", c.live_jobs, "/admin/jobs"], ["Jobs this week", c.jobs_week, "/admin/jobs"],
+    ["New workers paid within 14 days", c.new_workers_cohort ? `${Math.round((c.new_workers_paid_14d / c.new_workers_cohort) * 100)}% (${c.new_workers_paid_14d} of ${c.new_workers_cohort})` : "No data yet", "/admin/users"], ["Shifts awaiting approval", c.shifts_awaiting, "/admin/jobs"],
     ["Vetted skills", c.vetted_skills, "/admin/vetting"], ["Passed / failed tests", `${c.assessments_passed} / ${c.assessments_failed}`, "/admin/vetting"],
     ["Learners in training", c.learners_active, "/admin/training"], ["Approved businesses", c.businesses_approved, "/admin/businesses"], ["Active skills", c.skills_active, "/admin/skills"],
   ];

@@ -1,3 +1,4 @@
+import { AvailabilityCard } from "../Availability";
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api, ApiError, naira } from "../api";
@@ -107,6 +108,8 @@ export function AlertSettings({ inline = false }: { inline?: boolean }) {
     <section className="stack">
       {!inline && <><BackButton to="/me" />
       <div className="page-head"><h1>Job alerts & notifications</h1></div></>}
+
+      {me && me.skills.length > 0 && <AvailabilityCard />}
 
       <div className="card stack">
         <h2>How we reach you</h2>

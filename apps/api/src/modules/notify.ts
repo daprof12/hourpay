@@ -1,4 +1,5 @@
-import { graduatesOf } from "./ranking.js";
+import { graduatesOf, pickForAlerts } from "./ranking.js";
+import { whoIsFree } from "./availability.js";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { Db, Q } from "../db.js";
@@ -161,14 +162,25 @@ export async function matchJob(db: Db, jobId: string): Promise<{ alerted: number
       // Remote jobs reach everyone with the skill, wherever they live (distance 0: closeness is equal for all).
       .map((w) => ({ ...w, d: remote ? 0 : haversineM(Number(w.lat), Number(w.lng), Number(j.lat), Number(j.lng)) }))
       .filter((w) => remote || w.d <= Number(w.radius_km) * 1000);
+    // Only people who could take it: not booked then, and not paused or off by their own availability (availability.ts).
+    // Leaving them out also gives their alert places to someone free.
+    const free = await whoIsFree(db, inRange.map((w) => w.user_id), j);
+    const ready = inRange.filter((w) => !free.get(w.user_id));
+    const ids = ready.map((w) => w.user_id);
     // MATCH-02: rank by fit and trust together, never by who is cheapest.
-    const trust = await trustFor(db, inRange.map((w) => w.user_id), "worker");
+    const trust = await trustFor(db, ids, "worker");
     // Partner training: people who finished this hirer's own course hear about its jobs first.
-    const grads = await graduatesOf(db, j.hirer_id, inRange.map((w) => w.user_id));
-    const near = inRange
-      .map((w) => ({ ...w, score: (grads.has(w.user_id) ? 25 : 0) + matchScore({ distanceM: w.d, radiusKm: Number(w.radius_km), trust: trust.get(w.user_id)?.score ?? 0, vetted: !!w.vetted, rateFits: Number(w.rate_kobo) <= hourlyEquivalent(j) }) }))
-      .sort((a, b) => b.score - a.score || a.d - b.d)
-      .slice(0, MATCH_TOP_N);
+    const grads = await graduatesOf(db, j.hirer_id, ids);
+    // Fair share (ranking.ts pickForAlerts): paid jobs so far, and how many alerts each heard this week.
+    const [paid, recent] = ids.length ? await Promise.all([
+      db.query(`SELECT e.worker_id, count(DISTINCT e.id)::int AS n FROM engagements e JOIN shifts s ON s.engagement_id=e.id WHERE s.status='approved' AND e.worker_id = ANY($1::uuid[]) GROUP BY e.worker_id`, [ids]),
+      db.query(`SELECT user_id, count(*)::int AS n FROM notifications WHERE kind IN ('job_alert','auto_applied') AND user_id = ANY($1::uuid[]) AND created_at > now() - interval '7 days' GROUP BY user_id`, [ids]),
+    ]) : [[], []];
+    const paidBy = new Map(paid.map((r) => [r.worker_id as string, Number(r.n)])), recentBy = new Map(recent.map((r) => [r.user_id as string, Number(r.n)]));
+    const near = pickForAlerts(ready.map((w) => ({
+      ...w, paidJobs: paidBy.get(w.user_id) ?? 0, recentAlerts: recentBy.get(w.user_id) ?? 0,
+      score: (grads.has(w.user_id) ? 25 : 0) + matchScore({ distanceM: w.d, radiusKm: Number(w.radius_km), trust: trust.get(w.user_id)?.score ?? 0, vetted: !!w.vetted, rateFits: Number(w.rate_kobo) <= hourlyEquivalent(j) }),
+    })), MATCH_TOP_N, config.matching.newcomerAlertSlots);
     const km = (m: number) => (m < 1000 ? "under 1 km" : `${(m / 1000).toFixed(1)} km`);
     const where = (m: number) => (remote ? "Remote (online)" : `${j.area}, ${km(m)} away`);
     const pay = j.pay_type === "fixed" ? `${naira(Number(j.rate_kobo))} fixed` : `${naira(Number(j.rate_kobo))}/h, ${Number(j.hours_per_day)} h × ${j.days} day${j.days > 1 ? "s" : ""}`;

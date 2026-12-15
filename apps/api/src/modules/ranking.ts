@@ -1,4 +1,5 @@
 import type { Q } from "../db.js";
+import { config } from "../config.js";
 
 /**
  * How Hourpay orders things, in one place (docs/20-online-gigs-and-matching.md explains each choice):
@@ -58,6 +59,8 @@ const km = (m: number) => (m < 1000 ? "Under 1 km away" : `${(m / 1000).toFixed(
 export function feedScore(x: {
   mine: boolean; remote: boolean; distanceM?: number; radiusKm: number; payPerHourKobo: number; myRateKobo?: number;
   hirerTrust: number; creator: CreatorLevel["level"]; ageH: number; vettedOnlyBlocked: boolean; trainedByHirer: boolean; remoteSkill: boolean;
+  /** Set when the worker is already booked at that time: they can't take it, so it sinks, with the reason first. */
+  clash?: string;
 }) {
   const reasons: string[] = [];
   let s = 0;
@@ -74,6 +77,7 @@ export function feedScore(x: {
   if (x.ageH < 24) { s += 5; reasons.push("New today"); }
   if (x.trainedByHirer) { s += 8; reasons.unshift("From your training partner"); }
   if (x.vettedOnlyBlocked) { s -= 25; reasons.unshift("Vetted workers only: get vetted to apply"); }
+  if (x.clash) { s -= 40; reasons.unshift(x.clash); }
   return { score: Math.round(Math.max(0, Math.min(100, s))), reasons: reasons.slice(0, 3) };
 }
 
@@ -101,8 +105,27 @@ export function offerFit(x: {
   if (!x.remote && x.distanceM !== undefined) { s += Math.max(0, 1 - x.distanceM / 20_000) * 10; if (x.distanceM < 5000) reasons.push(km(x.distanceM)); }
   if (x.remote) s += 5;
   if (x.overPostedPct > 0) s -= Math.min(10, x.overPostedPct * 50);
-  if (x.jobsDone === 0 && !x.vetted) reasons.push("New on Hourpay: give them a first job");
+  // A first job is the hardest to land: a small lift (Admin → Settings) and a reason the hirer sees.
+  if (x.jobsDone === 0) { s += config.matching.firstJobBoost; reasons.push("New on Hourpay: give them a first job"); }
   return { score: Math.round(Math.max(0, Math.min(100, s))), reasons: reasons.slice(0, 3) };
+}
+
+/** Fewer paid jobs than this and a worker counts as new, for the alert places kept for newcomers. */
+export const NEWCOMER_JOBS = 3;
+
+/**
+ * Who hears about a new job, from everyone free to take it (notify.ts matchJob):
+ *  - Order by fit. Workers within 5 points of each other count as equally good, and among them whoever heard about
+ *    the fewest jobs in the last 7 days goes first, so the same people don't get every alert.
+ *  - Up to newcomerSlots of the topN places go to the best-fitting workers with fewer than NEWCOMER_JOBS paid jobs,
+ *    so people new to Hourpay hear about work even where many experienced workers are nearby.
+ *  - The rest go to the best fit overall. The result keeps the order above.
+ */
+export function pickForAlerts<T extends { score: number; d: number; paidJobs: number; recentAlerts: number }>(ws: T[], topN: number, newcomerSlots: number): T[] {
+  const ranked = [...ws].sort((a, b) => Math.floor(b.score / 5) - Math.floor(a.score / 5) || a.recentAlerts - b.recentAlerts || b.score - a.score || a.d - b.d);
+  const keep = new Set(ranked.filter((w) => w.paidJobs < NEWCOMER_JOBS).slice(0, Math.max(0, Math.min(newcomerSlots, topN))));
+  for (const w of ranked) { if (keep.size >= topN) break; keep.add(w); }
+  return ranked.filter((w) => keep.has(w));
 }
 
 /** Workers who finished one of this hirer's own training programmes (any business the hirer owns). */

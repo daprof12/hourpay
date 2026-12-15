@@ -51,6 +51,12 @@ export function adminRoutes(app: FastifyInstance, db: Db) {
              (SELECT count(*)::int FROM categories WHERE active) AS skills_active,
              (SELECT count(*)::int FROM users WHERE status='suspended') AS users_suspended,
              (SELECT count(*)::int FROM jobs WHERE created_at > now() - interval '7 days') AS jobs_week,
+             -- First paid work: workers whose first face check passed 14–104 days ago, and how many were paid within 14 days of it.
+             (SELECT count(*)::int FROM (SELECT l.user_id, min(l.decided_at) AS at FROM liveness_checks l WHERE l.result='pass' AND EXISTS (SELECT 1 FROM worker_skills ws WHERE ws.user_id=l.user_id) GROUP BY l.user_id) v
+               WHERE v.at < now() - interval '14 days' AND v.at > now() - interval '104 days') AS new_workers_cohort,
+             (SELECT count(*)::int FROM (SELECT l.user_id, min(l.decided_at) AS at FROM liveness_checks l WHERE l.result='pass' AND EXISTS (SELECT 1 FROM worker_skills ws WHERE ws.user_id=l.user_id) GROUP BY l.user_id) v
+               WHERE v.at < now() - interval '14 days' AND v.at > now() - interval '104 days'
+                 AND EXISTS (SELECT 1 FROM shifts s JOIN engagements e ON e.id=s.engagement_id WHERE e.worker_id=v.user_id AND s.status='approved' AND s.approved_at <= v.at + interval '14 days')) AS new_workers_paid_14d,
              (SELECT count(*)::int FROM shifts WHERE status='disputed') AS disputes_open,
              (SELECT count(*)::int FROM shifts WHERE status='awaiting_approval') AS shifts_awaiting,
              (SELECT count(*)::int FROM safety_events WHERE status <> 'resolved') AS safety_open,

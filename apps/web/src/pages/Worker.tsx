@@ -9,6 +9,7 @@ import { Stars } from "../Stars";
 import { Countdown, TrustChip, type TrustChipData } from "../Trust";
 import { SkillPicker, type SkillOption } from "../Skills";
 import { MessageButton } from "./Messages";
+import { PausedBanner } from "../Availability";
 
 export interface Job {
   id: string;
@@ -56,6 +57,10 @@ export interface Job {
   directHire?: { workerId: string; workerName: string } | null;
   myOffer: { id: string; status: string; rate_kobo: number; last_actor: string; round: number; countersLeft: number; yourTurn: boolean; expiresAt: string } | null;
   rateGuide?: { lowKobo: number; highKobo: number; medianKobo: number; sample: number; scope: string } | null;
+  /** Job page, for a worker who hasn't applied: what they're already booked for at that time. */
+  scheduleClash?: string | null;
+  /** Feed: already booked at that time. */
+  busyThen?: boolean;
   maxCounterRounds?: number;
   /** In one of the worker's own skills (the feed lists these first). */
   matchesSkill?: boolean;
@@ -141,6 +146,7 @@ export function Feed() {
       {me && me.skills.length === 0 && (
         <p className="banner info">Add your skills and hourly rate in <Link to="/me">Me</Link> to get matched to jobs in your trade.</p>
       )}
+      <PausedBanner />
       {needed}
       {needed && <p className="small center"><button className="linklike" onClick={() => setRemoteOnly(true)}>Or see remote jobs: online work needs no location →</button></p>}
       {remoteOnly && <p className="banner info small row-between"><span>Showing <b>remote jobs only</b>, from anywhere in Nigeria.</span><button className="linklike" onClick={() => setRemoteOnly(false)}>Show all jobs</button></p>}
@@ -316,11 +322,12 @@ export function JobDetail() {
         </div>
       ) : (
         <div className="sticky-cta">
+          {job.scheduleClash && <p className="banner warn">{job.scheduleClash}.</p>}
           {invited && <p className="banner info"><b>{job.hirer?.name ?? "The hirer"} wants to hire you</b> at <b className="mono">{price(job.myOffer!.rate_kobo, job.payType)}</b>. This job was sent only to you. <Countdown to={job.myOffer!.expiresAt} label="Reply within" /></p>}
           {hirerCountered && !invited && <p className="banner warn">The hirer countered with <b className="mono">{price(job.myOffer!.rate_kobo, job.payType)}</b>. <Countdown to={job.myOffer!.expiresAt} label="Reply within" />{noCounters && " No more counters: accept or let it lapse."}</p>}
           <div className="row">
-            <button className="btn primary grow lg" onClick={() => send(false)} disabled={busy}>Accept {price(hirerCountered ? job.myOffer!.rate_kobo : job.rateKobo, job.payType)}</button>
-            {!noCounters && <button className="btn secondary lg" onClick={() => setSheet(true)} disabled={busy}>Counter</button>}
+            <button className="btn primary grow lg" onClick={() => send(false)} disabled={busy || !!job.scheduleClash}>Accept {price(hirerCountered ? job.myOffer!.rate_kobo : job.rateKobo, job.payType)}</button>
+            {!noCounters && <button className="btn secondary lg" onClick={() => setSheet(true)} disabled={busy || !!job.scheduleClash}>Counter</button>}
           </div>
           {hirerCountered && <button className="btn ghost block" onClick={decline} disabled={busy}>Decline</button>}
           {job.myOffer && <MessageButton jobId={job.id} label={invited ? "Ask the hirer a question" : "Message the hirer"} className="btn ghost block" />}

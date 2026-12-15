@@ -835,6 +835,9 @@ const VETTING_FIELDS: SettingSpec[] = [
 const MARKET_FIELDS: SettingSpec[] = [
   { key: "marketplace.offerTtlHours", label: "Offers expire after", kind: "number", unit: "h" },
   { key: "marketplace.maxCounterRounds", label: "Counter-offer rounds", kind: "number" },
+  { key: "marketplace.newcomerAlertSlots", label: "Alert places kept for new workers (of 50 per job)", kind: "number" },
+  { key: "marketplace.travelBufferMin", label: "Travel time between on-site bookings", kind: "number", unit: "min" },
+  { key: "marketplace.firstJobBoost", label: "Ranking lift for a worker's first job (points of 100)", kind: "number" },
 ];
 
 /** Which outside services are set up on this server (keys are set by engineering, never shown here). */
