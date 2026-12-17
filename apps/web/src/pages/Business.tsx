@@ -15,6 +15,7 @@ interface Biz {
   id: string; name: string; cacNumber: string; state: string; city: string; address: string; about: string | null;
   offersTraining: boolean; offersAssessment: boolean; assessmentCategories: string[]; status: "pending" | "approved" | "rejected" | "suspended";
   reviewNote: string | null; createdAt: string; website: string | null;
+  suspendedAt?: string | null; probationLeft?: number; conditions?: { id: string; text: string; met: boolean }[];
   programs?: Program[];
   enrollments?: { id: string; status: string; priceKobo: number; programTitle: string; learnerName: string; createdAt: string; issue: string | null; endsAt: string | null; overdue: boolean }[];
   owner?: { id?: string; name: string; phone: string; kycLevel: number };
@@ -31,6 +32,68 @@ const BIZ_STAMP = { pending: "pending", approved: "approved", rejected: "danger"
 const PROGRAM_MODE: Record<string, string> = { in_person: "In person", online: "Online", hybrid: "Hybrid" };
 const groupBy = (cats: Category[]) => cats.reduce<Record<string, Category[]>>((acc, c) => ((acc[c.group] ??= []).push(c), acc), {});
 const errOf = (e: unknown, d: string) => (e as ApiError).problem?.title ?? d;
+
+interface Standing {
+  status: string; suspendedAt: string | null; probationLeft: number; owedKobo: number; heldShareKobo: number; walletKobo: number;
+  conditions: { id: string; text: string; met: boolean; staffNote?: string | null; ownerNote?: string | null; ownerAt?: string | null }[];
+}
+/**
+ * After a suspension or voided results: what Hourpay needs before reinstating (tell them what you did for each),
+ * money owed from shares taken back (repay from the wallet), frozen shares, and probation.
+ */
+function StandingCard({ b, reload }: { b: Biz; reload: () => void }) {
+  const { toast } = useApp();
+  const [s, setS] = useState<Standing | null>(null);
+  const [say, setSay] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const load = () => api<Standing>("GET", `/v1/businesses/${b.id}/standing`).then(setS).catch(() => setS(null));
+  useEffect(() => { load(); }, [b.id, b.status]);
+  if (!s || (s.status !== "suspended" && s.owedKobo <= 0 && s.probationLeft <= 0)) return null;
+  async function respond(cid: string) {
+    setBusy(true);
+    try { await api("POST", `/v1/businesses/${b.id}/conditions/${cid}`, { note: say[cid] }); toast("Sent to Hourpay"); setSay({ ...say, [cid]: "" }); load(); }
+    catch (e) { toast(errOf(e, "Couldn't send")); } finally { setBusy(false); }
+  }
+  async function repay() {
+    setBusy(true);
+    try {
+      const r = await api<{ paidKobo: number; owedKobo: number }>("POST", `/v1/businesses/${b.id}/repay`);
+      toast(r.owedKobo ? `Repaid ${naira(r.paidKobo)}. ${naira(r.owedKobo)} still owed` : "All repaid");
+      load(); reload();
+    } catch (e) { toast(errOf(e, "Couldn't repay")); } finally { setBusy(false); }
+  }
+  return (
+    <div className="card stack">
+      <h3>{s.status === "suspended" ? "Getting reinstated" : "Your standing with Hourpay"}</h3>
+      {s.status === "suspended" && <p className="small">Hourpay suspended {b.name}. Candidates can't book you and your held shares ({naira(s.heldShareKobo)}) are frozen until you're reinstated. Hourpay checks each condition below.</p>}
+      {s.conditions.length > 0 && (
+        <ul className="ledger">
+          {s.conditions.map((c) => (
+            <li key={c.id} className="stack" style={{ alignItems: "stretch" }}>
+              <span><b>{c.text}</b> {c.met ? <span className="stamp approved">Met</span> : <span className="stamp pending">Open</span>}</span>
+              {c.staffNote && <span className="small muted">Hourpay: {c.staffNote}</span>}
+              {c.ownerNote && <span className="small">You said: "{c.ownerNote}"</span>}
+              {!c.met && (
+                <div className="row">
+                  <input className="input grow" placeholder="What you did, e.g. Replaced the assessor" value={say[c.id] ?? ""} onChange={(e) => setSay({ ...say, [c.id]: e.target.value })} />
+                  <button className="btn secondary sm" disabled={busy || (say[c.id] ?? "").trim().length < 10} onClick={() => respond(c.id)}>Send</button>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {s.owedKobo > 0 && (
+        <div className="stack">
+          <div className="sum"><span>Owed: shares taken back from voided results</span><span className="mono danger-text">{naira(s.owedKobo)}</span></div>
+          <button className="btn primary" disabled={busy || s.walletKobo <= 0} onClick={repay}>Repay {naira(Math.min(s.owedKobo, Math.max(s.walletKobo, 0)))} from wallet</button>
+          {s.walletKobo < s.owedKobo && <p className="muted small">Your wallet has {naira(Math.max(s.walletKobo, 0))}. <Link to="/wallet">Add money</Link> to repay the rest.</p>}
+        </div>
+      )}
+      {s.probationLeft > 0 && <p className="banner info small">On probation: Hourpay audits your next <b>{s.probationLeft}</b> results before your share is paid.</p>}
+    </div>
+  );
+}
 
 let catsCache: Promise<Category[]> | null = null;
 const useCats = () => {
@@ -191,6 +254,7 @@ function BizCard({ b, reload }: { b: Biz; reload: () => void }) {
         {b.reviewNote && <p className="small"><b>Note from Hourpay:</b> {b.reviewNote}</p>}
         {approved && <BizPage b={b} reload={reload} />}
       </div>
+      {b.offersAssessment && <StandingCard b={b} reload={reload} />}
       {approved && b.offersTraining && <Programs b={b} reload={reload} />}
       {approved && b.offersAssessment && <Assessors b={b} reload={reload} />}
       {approved && b.offersAssessment && <Centre />}

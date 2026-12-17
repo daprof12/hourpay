@@ -178,7 +178,7 @@ export function receiptRoutes(app: FastifyInstance, db: Db) {
         d("Assessment", a.mode === "online" ? "Online test" : a.mode === "physical" ? "Practical at a centre" : "Online test + practical");
         d("Centre", a.centre);
         if (je.kind === "assessment_settled") {
-          const fee = Number(a.fee_kobo);
+          const fee = Number(a.fee_kobo) + Number(a.subsidy_kobo ?? 0); // with a free or discounted retake, Hourpay paid part
           b("Assessment fee", fee);
           b(`Hourpay share (${shareOf(fee - amount, fee)})`, -(fee - amount));
           b("Your centre's share", amount, true);

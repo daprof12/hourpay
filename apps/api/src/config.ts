@@ -9,8 +9,13 @@ function required(name: string, devDefault: string): string {
   return devDefault;
 }
 
+// The public site and its contact address (the Terms and Privacy pages, push notifications, CRM email, error links).
+const siteDomain = env.SITE_DOMAIN ?? "hourpay.live";
 export const config = {
   isProd,
+  // Photos, videos and PDFs people add to jobs, gigs and work days (a persistent volume in production).
+  media: { dir: env.MEDIA_DIR ?? "./.data/media" },
+  site: { domain: siteDomain, url: `https://${siteDomain}`, email: env.CONTACT_EMAIL ?? `info@${siteDomain}` },
   port: Number(env.PORT ?? 4000),
   // Postgres connection string for production. Empty → embedded PGlite (real Postgres in WASM) for local dev.
   databaseUrl: isProd ? required("DATABASE_URL", "") : env.DATABASE_URL ?? "", // production: managed Postgres only (no embedded fallback)
@@ -47,7 +52,7 @@ export const config = {
     flutterwaveWebhookHash: env.FLUTTERWAVE_WEBHOOK_HASH ?? "", // the "secret hash" set in the Flutterwave dashboard
     payoutProvider: env.PAYOUT_PROVIDER ?? "",                  // paystack | flutterwave (default: the first with keys)
     appUrl: env.APP_URL ?? env.WEB_ORIGIN ?? "http://localhost:5173", // where checkout sends the user back
-    customerEmailDomain: env.PAYMENT_EMAIL_DOMAIN ?? "customers.hourpay.ng", // providers need an email; users only have phones
+    customerEmailDomain: env.PAYMENT_EMAIL_DOMAIN ?? `customers.${siteDomain}`, // providers need an email; users only have phones
     minDepositKobo: 100_00,
     maxDepositKobo: 5_000_000_00,
   },
@@ -59,6 +64,7 @@ export const config = {
     centreShareBps: 7000,        // physical assessment: 70% to the assessment centre, 30% Hourpay
     validityMonths: 24,          // "Vetted" badge lasts 2 years, then re-assess
     retakeCooldownDays: 7,       // after a fail
+    onlinePassCarryDays: 180,    // a passed online test counts for a practical-only retake for this long
     onlineQuestions: 10,         // asked per online test (fewer if the bank is smaller)
     onlineMinutes: 15,
     minBankSize: 5,              // below this the online stage is skipped (practical only)
@@ -71,6 +77,9 @@ export const config = {
     auditSampleBps: 1000,        // 10% of practical passes are picked for a Hourpay audit before the centre is paid
     flagPassRateGapPts: 20,      // flag a centre whose pass rate is this far above the network's (with enough results)
     flagMinResults: 10,
+    complaintsForReview: 2,      // upheld disputes, no-shows and 1-2 star hirer ratings (in the vetted skill) that put a badge up for review
+    probationResults: 20,        // after a suspension, this many of the centre's results are all audited
+    causeRetakeWaitDays: 30,     // default wait before re-assessment when staff revoke vetting for cause
   },
   training: { commissionBps: 1500, cancelWindowHours: 48, overdueGraceDays: 14 }, // overdue = course length + grace, still not marked complete // 15% to Hourpay
   geofenceM: 150,

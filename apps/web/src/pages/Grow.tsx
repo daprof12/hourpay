@@ -14,6 +14,187 @@ export interface Assessment {
   slotAt: string | null; decidedAt: string | null; createdAt: string; next: "start_online" | "continue_online" | "book" | "check_in" | "finish" | null;
   finished?: boolean; questionsSource?: "ai" | "bank" | null; certificate?: string | null;
   booking?: { missed: boolean; reschedulesLeft: number; canReschedule: boolean; canCancel: boolean; cancelRefunds: boolean; canCheckIn: boolean } | null;
+  /** Which finished parts can be gone through on the review screen. */
+  review?: { online: boolean; practical: boolean };
+  /** A failed attempt that is still the latest in its trade: when a new attempt can be paid for. */
+  retake?: { at: string; open: boolean; cooldownDays: number; practicalOnly?: boolean; notAtCentre?: string | null; offer?: RetakeOffer | null } | null;
+  /** Vetting from this pass was taken back: voided in a Hourpay audit, or revoked by staff. */
+  voided?: boolean; revoked?: boolean;
+  /** Courses for a failed skill; the one Hourpay staff recommended comes first. */
+  training?: (Program & { recommended?: boolean })[];
+  /** A practical-only retake: the online pass it kept. */
+  onlineCarriedFrom?: string | null;
+}
+/** Hourpay staff made the next attempt free or cheaper (and maybe opened it early). */
+interface RetakeOffer { discountPct: number; free: boolean; priceKobo: number; fullPriceKobo: number; openedEarly: boolean; note: string | null; until: string | null }
+
+interface Review extends Assessment {
+  online: {
+    score: number; passMark: number; answersSaved: boolean; right: number | null; total: number; answersShown: boolean; startedAt: string | null;
+    topics: { topic: string; right: number; total: number }[];
+    questions: { n: number; question: string; options: string[]; topic: string | null; yourAnswer: number | null; correct: boolean | null; rightAnswer: number | null; explanation: string | null }[];
+  } | null;
+  practical: { score: number; passMark: number; passed: boolean; notes: string | null; centre: { name: string; city: string; state: string } | null; at: string | null; slotAt: string | null } | null;
+}
+
+/** Days, then h:mm:ss, ticking every second; null once it's time. */
+function useRetakeClock(at: string | null | undefined) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => { if (!at) return; const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, [at]);
+  if (!at) return null;
+  const left = new Date(at).getTime() - now;
+  if (left <= 0) return null;
+  const d = Math.floor(left / 86_400_000), h = Math.floor((left % 86_400_000) / 3_600_000), m = Math.floor((left % 3_600_000) / 60_000), s = Math.floor((left % 60_000) / 1000);
+  return `${d ? `${d}d ` : ""}${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+/** The wait before a retake, then the way to start one (it opens the pay sheet for that trade). */
+/** The retake price: with a staff offer, the offer price next to the full one. */
+function RetakePrice({ a }: { a: Pick<Assessment, "feeKobo" | "retake"> }) {
+  const o = a.retake?.offer;
+  if (!o) return <>{naira(a.feeKobo)}</>;
+  return <>{o.free ? "Free" : naira(o.priceKobo)} <s className="muted">{naira(o.fullPriceKobo)}</s></>;
+}
+
+export function RetakeBox({ a, compact }: { a: Pick<Assessment, "category" | "categoryName" | "feeKobo" | "retake">; compact?: boolean }) {
+  const left = useRetakeClock(a.retake?.at);
+  if (!a.retake) return null;
+  const o = a.retake.offer;
+  const offerLine = o && (
+    <span className="small retake-offer">
+      <span className="stamp approved">{o.free ? "Free retake" : `${o.discountPct}% off`}</span>{" "}
+      {o.note}{o.until ? ` Offer ends ${new Date(o.until).toLocaleDateString("en-NG", { day: "numeric", month: "short" })}.` : ""}
+    </span>
+  );
+  const opens = new Date(a.retake.at).toLocaleString("en-NG", { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+  if (left) {
+    return (
+      <div className={`retake ${compact ? "compact" : "card"}`} role="timer" aria-label={`Retake opens in ${left}`}>
+        <span className="small muted">{a.retake.practicalOnly ? "Practical retake opens in" : "Retake opens in"}</span>
+        <b className="mono retake-clock">{left}</b>
+        {!compact && <span className="small muted">{opens} · use the time to go over what you missed</span>}
+        {a.retake.practicalOnly && <span className="small">You passed the online test, so the retake is the practical only.</span>}
+        {!compact && a.retake.notAtCentre && <span className="small">Your retake has to be at a different centre than {a.retake.notAtCentre}.</span>}
+        {!compact && offerLine}
+        <button className="btn secondary" disabled>Retake · <RetakePrice a={a} /></button>
+      </div>
+    );
+  }
+  return (
+    <div className={`retake open ${compact ? "compact" : "card"}`}>
+      {!compact && <span className="small"><b>You can retake now{o?.openedEarly ? ", before the usual wait" : ""}.</b> {a.retake.practicalOnly ? `Your online test pass is kept, so you only book and take the practical again${o?.free ? "" : " (new fee)"}.` : `A retake is a new attempt with new questions${o?.free ? "" : " and a new fee"}.`}</span>}
+      {!compact && a.retake.notAtCentre && <span className="small">Book a different centre than {a.retake.notAtCentre}.</span>}
+      {!compact && offerLine}
+      <Link className="btn primary" to={`/grow?pay=${a.category}`}>{a.retake.practicalOnly ? "Retake the practical" : "Retake"} · <RetakePrice a={a} /></Link>
+    </div>
+  );
+}
+
+/** After a fail: courses for the skill, the one Hourpay staff recommended first. Enrolling opens the Learn tab's sheet. */
+export function TrainingPicks({ a }: { a: Pick<Assessment, "category" | "categoryName" | "training"> }) {
+  if (!a.training?.length) return null;
+  return (
+    <div className="card stack">
+      <h3>Get ready with a training partner</h3>
+      <p className="muted small">Courses for {a.categoryName} from verified Hourpay training partners, nearest first.</p>
+      <ul className="ledger">
+        {a.training.map((p) => (
+          <li key={p.id}>
+            <div>
+              <span><b>{p.title}</b>{p.recommended && <> <span className="stamp approved">Recommended for you</span></>}</span>
+              <span className="small muted">{p.business.name} · {p.mode === "online" ? "Online" : `${p.business.city}, ${p.business.state}`} · {p.durationWeeks} week{p.durationWeeks === 1 ? "" : "s"} · {p.priceKobo ? naira(p.priceKobo) : "Free"}</span>
+              {!!p.placementHours && <span className="small ok-text">{p.placementHours} paid hours on Hourpay for graduates</span>}
+            </div>
+            <Link className="btn secondary sm" to={`/grow?tab=learn&category=${p.category}&enrol=${p.id}`}>View</Link>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/**
+ * Go through a finished assessment: every online question with your answer and the right one (when the test was
+ * written for you), a score per topic so you know what to practise, and the practical's score and assessor's notes.
+ */
+export function ReviewPage() {
+  const { id } = useParams();
+  const [r, setR] = useState<Review | null>(null);
+  const [err, setErr] = useState("");
+  const [only, setOnly] = useState<"all" | "wrong">("all");
+  useEffect(() => { api<Review>("GET", `/v1/assessments/${id}/review`).then(setR).catch((e) => setErr((e as ApiError).problem?.title ?? "Couldn't load your result")); }, [id]);
+  if (!r) return <section><BackButton to={`/grow/assessments/${id}`} label="Assessment" /><p className={err ? "err" : "muted"}>{err || "Loading…"}</p></section>;
+  const o = r.online, p = r.practical;
+  const shown = o ? o.questions.filter((q) => only === "all" || q.correct === false) : [];
+  const weak = o?.topics.filter((t) => t.right < t.total) ?? [];
+  return (
+    <section className="stack">
+      <BackButton to={`/grow/assessments/${r.id}`} label="Assessment" />
+      <div className="page-head"><h1>Your result · {r.categoryName}</h1></div>
+      <RetakeBox a={r} />
+      <TrainingPicks a={r} />
+
+      {o && (
+        <div className="card stack">
+          <div className="row-between">
+            <b>Online test</b>
+            <span className={`stamp ${o.score >= o.passMark ? "approved" : "danger"}`}>{o.score >= o.passMark ? "Passed" : "Not passed"}</span>
+          </div>
+          <p><span className="mono huge">{o.score}%</span> <span className="muted">· pass mark {o.passMark}%{o.right !== null ? ` · ${o.right} of ${o.total} right` : ""}</span></p>
+          {!o.answersSaved && <p className="banner info small">Answers weren't saved for tests taken before this review was added, so only the questions are shown.</p>}
+          {weak.length > 0 && (
+            <div className="stack-sm">
+              <span className="lbl">What to practise</span>
+              <ul className="topic-bars">{weak.map((t) => (
+                <li key={t.topic}><span>{t.topic}</span><span className="meter" aria-hidden><i style={{ width: `${(t.right / t.total) * 100}%` }} /></span><span className="mono small">{t.right}/{t.total}</span></li>
+              ))}</ul>
+            </div>
+          )}
+          {!o.answersShown && o.answersSaved && <p className="small muted">Some questions come from Hourpay's shared question bank, so for those we show only whether you got them right, not the answer.</p>}
+          {o.answersSaved && (
+            <div className="seg nocap" role="group" aria-label="Show">
+              <button aria-pressed={only === "all"} onClick={() => setOnly("all")}>All {o.total}</button>
+              <button aria-pressed={only === "wrong"} onClick={() => setOnly("wrong")}>Missed {o.total - (o.right ?? 0)}</button>
+            </div>
+          )}
+          <ol className="review-list">
+            {shown.map((q) => (
+              <li key={q.n} className={`review-q ${q.correct === true ? "right" : q.correct === false ? "wrong" : ""}`}>
+                <div className="row-between small"><span className="muted">Question {q.n}{q.topic ? ` · ${q.topic}` : ""}</span>
+                  {q.correct !== null && <b className={q.correct ? "ok-text" : "danger-text"}>{q.correct ? "✓ Right" : "✗ Missed"}</b>}</div>
+                <p>{q.question}</p>
+                <ul className="review-options">
+                  {q.options.map((opt, i) => {
+                    const yours = q.yourAnswer === i, right = q.rightAnswer === i;
+                    return (
+                      <li key={i} className={`${right ? "is-right" : ""} ${yours && !q.correct ? "is-yours-wrong" : ""} ${yours && q.correct ? "is-right" : ""}`}>
+                        <span>{opt}</span>
+                        <span className="small">{yours ? "Your answer" : ""}{right && !yours ? "Right answer" : ""}{right && yours ? " · right" : ""}</span>
+                      </li>
+                    );
+                  })}
+                </ul>
+                {q.yourAnswer === null && q.correct === false && <p className="small danger-text">Not answered</p>}
+                {q.explanation && <p className="small muted"><b>Why:</b> {q.explanation}</p>}
+              </li>
+            ))}
+            {only === "wrong" && shown.length === 0 && <li className="muted">Nothing missed.</li>}
+          </ol>
+        </div>
+      )}
+
+      {p && (
+        <div className="card stack">
+          <div className="row-between"><b>Practical</b><span className={`stamp ${p.passed ? "approved" : "danger"}`}>{p.passed ? "Passed" : "Not passed"}</span></div>
+          <p><span className="mono huge">{p.score}%</span> <span className="muted">· pass mark {p.passMark}%</span></p>
+          <p className="small muted">{p.centre ? `${p.centre.name}, ${p.centre.city}` : ""}{p.at ? ` · ${when(p.at)}` : ""}</p>
+          {p.notes && <div className="stack-sm"><span className="lbl">What the assessor said</span><p className="quote">{p.notes}</p></div>}
+          {!p.passed && <p className="small">Practise what the assessor pointed out before your retake. Training providers in the <Link to="/grow?tab=learn">Learn</Link> tab can help.</p>}
+        </div>
+      )}
+      {!o && !p && <p className="muted">There's nothing to review for this assessment yet.</p>}
+    </section>
+  );
 }
 interface Program {
   id: string; category: string; categoryName: string; title: string; description: string; mode: string; durationWeeks: number;
@@ -80,6 +261,9 @@ function Vetting() {
     setParams({}, { replace: true });
   }, [reopen, catalog.length]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { load(); }, []);
+  // A retake offer from Hourpay staff on the last (failed) attempt sets the price.
+  const payOffer = pay ? list?.find((x) => x.category === pay.category && x.status !== "cancelled")?.retake?.offer ?? null : null;
+  const payPrice = payOffer ? payOffer.priceKobo : pay?.feeKobo ?? 0;
   if (!me) return null;
 
   async function buy() {
@@ -121,8 +305,19 @@ function Vetting() {
                 {s.vetted ? <span className="stamp vetted">Vetted</span> : open ? <span className={`stamp ${open.booking?.missed ? "danger" : "pending"}`}>{open.booking?.missed ? "Missed · reschedule" : STATUS[open.status]}</span> : null}
               </div>
               {s.vetted && s.vettedUntil && <p className="small">Valid until {new Date(s.vettedUntil).toLocaleDateString("en-NG", { month: "long", year: "numeric" })}</p>}
-              {open ? <Link className="btn primary" to={`/grow/assessments/${open.id}`}>Continue</Link>
-                : !s.vetted && info && <button className="btn primary" onClick={() => setPay(info)}>Get vetted · {naira(info.feeKobo)}</button>}
+              {(() => {
+                if (open) return <Link className="btn primary" to={`/grow/assessments/${open.id}`}>Continue</Link>;
+                const last = list?.find((a) => a.category === s.category && a.status !== "cancelled");
+                if (!s.vetted && last?.retake) return (
+                  <div className="stack-sm">
+                    {last.voided || last.revoked
+                      ? <span className="small">Vetting removed by Hourpay · <Link to={`/grow/assessments/${last.id}`}>see why</Link></span>
+                      : <span className="small">Last attempt not passed · <Link to={`/grow/assessments/${last.id}/review`}>see what you missed</Link></span>}
+                    <RetakeBox a={last} compact />
+                  </div>
+                );
+                return !s.vetted && info && <button className="btn primary" onClick={() => setPay(info)}>Get vetted · {naira(info.feeKobo)}</button>;
+              })()}
             </li>
           );
         })}
@@ -148,13 +343,18 @@ function Vetting() {
               {pay.mode !== "online" && <li><b>Practical</b> at an approved centre near you. Show a check-in code, then do the task in front of an assessor.</li>}
               <li><b>Vetted badge</b> and certificate on {pay.name} for {pay.validityMonths} months.</li>
             </ol>
-            {pay.mode === "both" && <p className="banner info small">{BOTH_NOTE} Passing only the online test doesn't make you Vetted.</p>}
-            <div className="sum"><span>Assessment fee</span><span className="mono">{naira(pay.feeKobo)}</span></div>
-            <p className="muted small">Full refund if you cancel before you start. If you don't pass, you can retake after 7 days (new fee).</p>
+            {pay.mode === "both" && (list?.find((a) => a.category === pay.category && a.status !== "cancelled")?.retake?.practicalOnly
+              ? <p className="banner ok small"><b>Practical only.</b> You passed the online test last time, so it's kept: pay, then book your practical straight away.</p>
+              : <p className="banner info small">{BOTH_NOTE} Passing only the online test doesn't make you Vetted.</p>)}
+            {payOffer && <p className="banner ok small"><b>{payOffer.free ? "Free retake" : `${payOffer.discountPct}% off`} from Hourpay.</b> {payOffer.note}</p>}
+            <div className="sum"><span>Assessment fee</span><span className="mono">{payOffer ? <>{payOffer.free ? "Free" : naira(payPrice)} <s className="muted">{naira(pay.feeKobo)}</s></> : naira(pay.feeKobo)}</span></div>
+            <p className="muted small">Full refund if you cancel before you start. If you don't pass, you can review your answers and the assessor's notes, and retake after a short wait (new fee).</p>
             {err && <p className="err" role="alert">{err}</p>}
-            <WalletCheck priceKobo={pay.feeKobo} returnTo={`/grow?pay=${pay.category}`}>
-              <button className="btn primary block lg" disabled={busy} onClick={buy}>{busy ? "Paying…" : <>Pay <span className="mono">{naira(pay.feeKobo)}</span> from wallet</>}</button>
-            </WalletCheck>
+            {payPrice === 0
+              ? <button className="btn primary block lg" disabled={busy} onClick={buy}>{busy ? "Starting…" : "Start my free retake"}</button>
+              : <WalletCheck priceKobo={payPrice} returnTo={`/grow?pay=${pay.category}`}>
+                <button className="btn primary block lg" disabled={busy} onClick={buy}>{busy ? "Paying…" : <>Pay <span className="mono">{naira(payPrice)}</span> from wallet</>}</button>
+              </WalletCheck>}
           </div>
         </div>
       )}
@@ -186,7 +386,7 @@ export function AssessmentPage() {
     { label: "Paid", done: true },
     ...(a.mode !== "physical" ? [{ label: "Online test", done: onlineDone && a.status !== "online_failed", now: a.next === "start_online" || a.next === "continue_online" }] : []),
     ...(a.mode !== "online" ? [{ label: "Practical", done: a.status === "passed" && a.practicalScore !== null, now: a.next === "book" || a.next === "check_in" || a.status === "checked_in" }] : []),
-    { label: "Vetted", done: a.status === "passed" },
+    { label: "Vetted", done: a.status === "passed" && !a.voided && !a.revoked },
   ];
 
   return (
@@ -196,12 +396,16 @@ export function AssessmentPage() {
       <h1>{a.categoryName}</h1>
       <ol className="steps">{steps.map((s) => <li key={s.label} className={s.done ? "done" : s.now ? "now" : ""}>{s.label}</li>)}</ol>
 
-      {a.status === "passed" && <div className="card center-text stack"><span className="stamp vetted big">Vetted</span><p>You're vetted in {a.categoryName}. Hirers now see your badge, and you can take "vetted only" jobs.</p>
+      {a.status === "passed" && !a.voided && !a.revoked && <div className="card center-text stack"><span className="stamp vetted big">Vetted</span><p>You're vetted in {a.categoryName}. Hirers now see your badge, and you can take "vetted only" jobs.</p>
         {a.practicalScore !== null && <p className="small">Practical: <b className="mono">{a.practicalScore}%</b> · pass mark {a.passMark}%</p>}
         {a.certificate && <Link className="btn primary" to={`/v/${a.certificate}`}>See your certificate · <span className="mono">{a.certificate}</span></Link>}</div>}
-      {(a.status === "failed" || a.status === "online_failed") && <p className="banner warn">Not passed this time{a.onlineScore !== null ? ` (online ${a.onlineScore}% · pass mark ${a.passMark}%)` : ""}{a.practicalScore !== null ? ` (practical ${a.practicalScore}%)` : ""}. You can retake after 7 days. Training providers in the Learn tab can help you prepare.</p>}
+      {(a.voided || a.revoked) && <p className="banner warn"><b>Vetting removed.</b> {a.voided ? "Hourpay audited this result and couldn't accept it" : "Hourpay staff removed the Vetted badge this result gave you"}. Your notifications have the reason. You can be assessed again when the countdown below ends.</p>}
+      {(a.status === "failed" || a.status === "online_failed") && <p className="banner warn">Not passed this time{a.onlineScore !== null ? ` (online ${a.onlineScore}% · pass mark ${a.passMark}%)` : ""}{a.practicalScore !== null ? ` (practical ${a.practicalScore}%)` : ""}. Go over your result, then retake when the countdown ends{a.retake ? ` (${a.retake.cooldownDays} days after the result)` : ""}. Training providers in the <Link to="/grow?tab=learn">Learn</Link> tab can help you prepare.</p>}
+      {(a.review?.online || a.review?.practical) && <Link className="btn secondary" to={`/grow/assessments/${a.id}/review`}>{a.review.online && a.review.practical ? "Review your test answers and practical result" : a.review.online ? "Review your test answers" : "See your practical result and the assessor's notes"}</Link>}
+      <RetakeBox a={a} />
+      <TrainingPicks a={a} />
       {a.assessorNotes && <div className="card"><p className="overline">Assessor's notes</p><p>{a.assessorNotes}</p></div>}
-      {a.onlineScore !== null && a.status !== "online_failed" && <p className="small">Online test: <b className="mono">{a.onlineScore}%</b></p>}
+      {a.onlineScore !== null && a.status !== "online_failed" && <p className="small">Online test: <b className="mono">{a.onlineScore}%</b>{a.onlineCarriedFrom ? " · kept from your last attempt, so this retake is the practical only" : ""}</p>}
       {a.mode === "both" && a.status !== "passed" && a.status !== "failed" && a.status !== "online_failed" && a.status !== "cancelled" && (
         <p className="banner info small">{a.status === "online_passed" || onlineDone ? <><b>Online part passed.</b> You're not Vetted yet: pass the practical too to get your badge and certificate.</> : BOTH_NOTE}</p>
       )}
@@ -336,7 +540,7 @@ export function TestPage() {
   const { reload } = useApp();
   const [t, setT] = useState<{ deadline: string; questions: { id: string; question: string; options: string[] }[] } | null>(null);
   const [answers, setAnswers] = useState<Record<string, number>>({});
-  const [result, setResult] = useState<{ score: number; passed: boolean; passMark: number; next: string | null; correct: number; total: number } | null>(null);
+  const [result, setResult] = useState<{ score: number; passed: boolean; passMark: number; next: string | null; correct: number; total: number; retakeAt?: string | null } | null>(null);
   const [err, setErr] = useState("");
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
@@ -362,7 +566,11 @@ export function TestPage() {
         <p className="mono huge">{result.score}%</p>
         <p>{result.correct} of {result.total} correct · pass mark {result.passMark}%</p>
         {result.next === "book" && <p className="banner info small"><b>Online part passed.</b> You're not Vetted yet: book and pass the practical at an approved centre to get your badge and certificate.</p>}
-        <button className="btn primary" onClick={() => nav(`/grow/assessments/${id}`)}>{result.next === "book" ? "Book practical" : "Done"}</button>
+        {!result.passed && result.retakeAt && <p className="small muted">You can retake from {new Date(result.retakeAt).toLocaleString("en-NG", { weekday: "long", day: "numeric", month: "long", hour: "numeric", minute: "2-digit" })}. See what you missed first.</p>}
+        <div className="row wrap center">
+          <button className="btn secondary" onClick={() => nav(`/grow/assessments/${id}/review`)}>Review your answers</button>
+          <button className="btn primary" onClick={() => nav(`/grow/assessments/${id}`)}>{result.next === "book" ? "Book practical" : "Done"}</button>
+        </div>
       </section>
     );
   }

@@ -18,6 +18,8 @@ import { avatarRoutes } from "./modules/avatars.js";
 import { walletRoutes } from "./modules/wallet.js";
 import { paymentRoutes } from "./modules/payments/routes.js";
 import { socialRoutes } from "./modules/social/routes.js";
+import { mediaRoutes } from "./modules/media.js";
+import { integrityRoutes } from "./modules/integrity.js";
 import { supportRoutes } from "./modules/support.js";
 import { locationRoutes } from "./modules/locations.js";
 import { assessmentRoutes } from "./modules/assessments.js";
@@ -80,7 +82,7 @@ export async function buildApp(db: Db, opts: { logger?: boolean; livenessProvide
   // RFC 9457-style problem responses.
   app.setErrorHandler((err, req, reply) => {
     if (err instanceof ApiError) {
-      return reply.status(err.status).send({ type: `https://hourpay.ng/problems/${err.code}`, code: err.code, title: err.message, status: err.status, ...err.extra });
+      return reply.status(err.status).send({ type: `${config.site.url}/problems/${err.code}`, code: err.code, title: err.message, status: err.status, ...err.extra });
     }
     if (err instanceof ZodError) {
       const first = err.issues[0];
@@ -130,6 +132,8 @@ export async function buildApp(db: Db, opts: { logger?: boolean; livenessProvide
   walletRoutes(app, db);
   paymentRoutes(app, db);
   socialRoutes(app, db);
+  integrityRoutes(app, db);
+  mediaRoutes(app, db); // after socialRoutes, which adds the file upload body parser
   supportRoutes(app, db);
   locationRoutes(app, db);
   assessmentRoutes(app, db);

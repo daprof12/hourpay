@@ -6,6 +6,7 @@ import { bad, conflict, notFound } from "../lib/util.js";
 import { requireAdmin } from "./auth.js";
 import { issueCertificate, revokeCertificate } from "./certificates.js";
 import { notify } from "./notify.js";
+import { notifyRevoked, revokeVetting } from "./assessments.js";
 
 /**
  * Admin console: the skills catalogue (add, edit, retire), question banks, vetting (see, grant, revoke),
@@ -134,7 +135,10 @@ export function adminRoutes(app: FastifyInstance, db: Db) {
     const q = z.object({ status: z.string().optional(), category: z.string().optional() }).parse(req.query ?? {});
     const rows = await db.query(
       `SELECT a.id, a.category, c.name AS category_name, a.mode, a.status, a.fee_kobo, a.online_score, a.practical_score, a.assessor_notes, a.created_at, a.decided_at,
-              a.audit_status, a.centre_paid_at, a.questions_source,
+              a.audit_status, a.centre_paid_at, a.questions_source, a.retake_discount_pct, a.retake_open_now, a.retake_offer_note, a.retake_offer_until, a.retake_offer_used_by,
+              a.retake_program_id, a.subsidy_kobo, a.offer_from,
+              (SELECT p.title FROM training_programs p WHERE p.id=a.retake_program_id) AS retake_program,
+              (SELECT n.id FROM assessments n WHERE n.user_id=a.user_id AND n.category=a.category AND n.created_at > a.created_at AND n.status <> 'cancelled' LIMIT 1) AS newer_id,
               a.user_id, u.name AS candidate, u.phone, b.name AS centre
          FROM assessments a JOIN categories c ON c.slug=a.category JOIN users u ON u.id=a.user_id LEFT JOIN businesses b ON b.id=a.center_id
         WHERE ($1::text IS NULL OR a.status=$1) AND ($2::text IS NULL OR a.category=$2)
@@ -146,6 +150,11 @@ export function adminRoutes(app: FastifyInstance, db: Db) {
       onlineScore: r.online_score, practicalScore: r.practical_score, assessorNotes: r.assessor_notes, centre: r.centre,
       auditStatus: r.audit_status, centrePaid: !!r.centre_paid_at, questionsSource: r.questions_source,
       candidate: { id: r.user_id, name: r.candidate, phone: r.phone }, createdAt: r.created_at, decidedAt: r.decided_at,
+      // A failed attempt that's still the candidate's latest can get (or has) a retake offer.
+      canOffer: ["failed", "online_failed"].includes(r.status) && !r.newer_id && !r.retake_offer_used_by,
+      retakeOffer: r.retake_discount_pct ? { discountPct: r.retake_discount_pct, openNow: r.retake_open_now, note: r.retake_offer_note, until: r.retake_offer_until,
+        used: !!r.retake_offer_used_by, programId: r.retake_program_id, program: r.retake_program } : null,
+      subsidyKobo: Number(r.subsidy_kobo ?? 0), fromOffer: !!r.offer_from,
     }));
   });
 
@@ -167,10 +176,20 @@ export function adminRoutes(app: FastifyInstance, db: Db) {
   // Grant (e.g. a recognised trade certificate checked by staff) or revoke (e.g. after a safety complaint).
   app.post("/v1/admin/vetted", { preHandler: requireAdmin }, async (req) => {
     const b = z
-      .object({ userId: z.string().uuid(), category: z.string(), action: z.enum(["grant", "revoke"]), reason: z.string().trim().min(10).max(500), months: z.number().int().min(1).max(36).default(config.vetting.validityMonths) })
+      .object({
+        userId: z.string().uuid(), category: z.string(), action: z.enum(["grant", "revoke"]), reason: z.string().trim().min(10).max(500), months: z.number().int().min(1).max(36).default(config.vetting.validityMonths),
+        // Revoking for cause: how long before they can be re-assessed, not at the centre that vetted them, free retake.
+        waitDays: z.number().int().min(0).max(365).default(0), excludeCentre: z.boolean().default(false), freeRetake: z.boolean().default(false),
+      })
       .parse(req.body);
     const skill = await db.one(`SELECT 1 FROM worker_skills WHERE user_id=$1 AND category=$2`, [b.userId, b.category]);
     if (!skill) throw notFound("That worker hasn't added this skill");
+    if (b.action === "revoke") {
+      const r = await db.tx((q) => revokeVetting(q, { userId: b.userId, category: b.category, reason: b.reason, actorId: req.user!.id, waitDays: b.waitDays, excludeCentre: b.excludeCentre, freeRetake: b.freeRetake }));
+      await db.query(`UPDATE vetting_reviews SET status='revoked', decided_by=$3, decided_at=now(), decision_note=$4 WHERE user_id=$1 AND category=$2 AND status='open'`, [b.userId, b.category, req.user!.id, b.reason]);
+      await notifyRevoked(db, { ...b, fromCentre: !!r.assessment?.center_id });
+      return { ok: true };
+    }
     await db.tx(async (q) => {
       if (b.action === "grant") {
         const s = await q.one(`UPDATE worker_skills SET vetted_at=now(), vetted_until=now() + make_interval(months => $3), vetted_assessment_id=NULL WHERE user_id=$1 AND category=$2 RETURNING vetted_until`, [b.userId, b.category, b.months]);

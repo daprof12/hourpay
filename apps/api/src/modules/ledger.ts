@@ -10,6 +10,10 @@ export type OwnerType = "user" | "job" | "engagement" | "assessment" | "enrollme
 export type AccountKind =
   | "available" | "escrow" | "fee_revenue" | "psp_clearing" | "payout_in_transit"
   | "assessment_revenue" | "training_revenue"
+  // What free and discounted retakes cost Hourpay (negative = spent).
+  | "assessment_promos"
+  // A centre's share taken back after its results were voided, that its wallet couldn't cover (negative = owed).
+  | "clawback_due"
   // A user's commission debt from cash/transfer jobs: negative = what they owe Hourpay.
   | "commission_due";
 
@@ -18,7 +22,7 @@ export interface Line {
   amountKobo: number; // + credit to the account, − debit from it
 }
 
-const PLATFORM_NEGATIVE_OK = new Set<AccountKind>(["psp_clearing"]);
+const PLATFORM_NEGATIVE_OK = new Set<AccountKind>(["psp_clearing", "assessment_promos"]);
 
 export async function accountId(q: Q, ownerType: OwnerType, ownerId: string, kind: AccountKind): Promise<string> {
   const row = await q.one<{ id: string }>(
@@ -26,7 +30,7 @@ export async function accountId(q: Q, ownerType: OwnerType, ownerId: string, kin
      VALUES ($1,$2,$3,$4)
      ON CONFLICT (owner_type, owner_id, kind) DO UPDATE SET kind = EXCLUDED.kind
      RETURNING id`,
-    [ownerType, ownerId, kind, (ownerType === "platform" && PLATFORM_NEGATIVE_OK.has(kind)) || (ownerType === "user" && kind === "commission_due")],
+    [ownerType, ownerId, kind, (ownerType === "platform" && PLATFORM_NEGATIVE_OK.has(kind)) || (ownerType === "user" && (kind === "commission_due" || kind === "clawback_due"))],
   );
   return row!.id;
 }
@@ -99,6 +103,7 @@ export async function verifyBalances(q: Q) {
 
 // Convenience account refs
 export const userAvail = (userId: string) => ({ ownerType: "user" as const, ownerId: userId, kind: "available" as const });
+export const clawbackDue = (userId: string) => ({ ownerType: "user" as const, ownerId: userId, kind: "clawback_due" as const });
 export const userDebt = (userId: string) => ({ ownerType: "user" as const, ownerId: userId, kind: "commission_due" as const });
 export const jobEscrow = (jobId: string) => ({ ownerType: "job" as const, ownerId: jobId, kind: "escrow" as const });
 export const engEscrow = (engId: string) => ({ ownerType: "engagement" as const, ownerId: engId, kind: "escrow" as const });

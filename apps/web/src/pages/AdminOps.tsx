@@ -9,6 +9,7 @@ import { fmtPhone } from "./Login";
 import { StarRow } from "../Stars";
 import { SkillPicker, refreshCategories, useCategories } from "../Skills";
 import { refreshFees } from "../fees";
+import { BeforeAfter, MediaGrid, type MediaItem } from "../Media";
 import { auditLink, entryLabel, HistoryList, LedgerList, PLACE_SOURCE, PlaceFilter, placeText, RowLink, SAFETY_LABEL, SHIFT_LABEL } from "./adminLinks";
 
 const errOf = (e: unknown, d: string) => (e as ApiError).problem?.title ?? d;
@@ -442,6 +443,39 @@ export function AdminCustomRequests() {
 const OUTCOME: Record<string, string> = { pay_full: "Paid in full", pay_partial: "Part-paid", refund: "Refunded to hirer", cash_paid: "Worker was paid", cash_unpaid: "Hirer didn't pay" };
 type Outcome = "pay_full" | "pay_partial" | "refund" | "cash_paid" | "cash_unpaid";
 
+/**
+ * Everything that shows how the work went, in order: what the job asked for, how it was before, how the worker left it,
+ * and each side's evidence of the problem. Files can't be removed once a dispute is raised.
+ */
+function DisputeEvidence({ e }: { e: { job: MediaItem[]; description: string; proofRequired: boolean; before: MediaItem[]; after: MediaItem[]; issue: MediaItem[]; workLog: string | null; workLinks: string[] } }) {
+  const none = !e.job.length && !e.before.length && !e.after.length && !e.issue.length && !e.workLog;
+  const side = (r: string) => e.issue.filter((m) => m.by.role === r);
+  return (
+    <details className="evidence" open={!none}>
+      <summary><b>Evidence</b> <span className="muted small">{none ? "· no photos or videos" : `· ${e.job.length} from the job · ${e.before.length} before · ${e.after.length} after · ${e.issue.length} on the issue`}</span></summary>
+      <div className="stack">
+        <div className="stack-sm">
+          <span className="lbl">What the job asked for</span>
+          <p className="small prewrap clamp">{e.description}</p>
+          <MediaGrid items={e.job} showWho />
+          {e.proofRequired && <p className="small muted">The hirer asked for after photos before clock-out.{!e.after.length ? " None were added." : ""}</p>}
+        </div>
+        <BeforeAfter before={e.before} after={e.after} showWho />
+        {e.issue.length > 0 && (
+          <div className="before-after">
+            <div><b className="small">The hirer's evidence</b><MediaGrid items={side("hirer")} showWho empty="None" /></div>
+            <div><b className="small">The worker's evidence</b><MediaGrid items={side("worker")} showWho empty="None" /></div>
+          </div>
+        )}
+        {e.workLog && (
+          <div className="worklog small"><b>Work log (remote)</b>{"\n"}{e.workLog}
+            {e.workLinks.map((l) => <span key={l}>{"\n"}<a href={l} target="_blank" rel="noopener noreferrer nofollow">{l}</a></span>)}</div>
+        )}
+      </div>
+    </details>
+  );
+}
+
 export function AdminDisputes() {
   const { toast } = useApp();
   const { refresh } = useAdminCounts();
@@ -472,6 +506,7 @@ export function AdminDisputes() {
             <div><span className="lbl">Hirer</span><UserLink {...d.hirer} /> <a className="mono muted" href={`tel:${d.hirer.phone}`}>{fmtPhone(d.hirer.phone)}</a></div>
           </div>
           {d.reason && <p className="quote small">"{d.reason}" <span className="muted">· raised by the {d.raisedBy ?? "user"}{d.raisedAt ? `, ${when(d.raisedAt)}` : ""}</span></p>}
+          {d.evidence && <DisputeEvidence e={d.evidence} />}
           <dl className="kv">
             <dt>Clocked</dt><dd>{d.clockInAt ? when(d.clockInAt) : "–"} → {d.clockOutAt ? when(d.clockOutAt) : "–"} ({d.clockInProof === "qr" ? "hirer's QR" : "face check"})</dd>
             <dt>Billable</dt><dd className="mono">{hrs(d.billableMinutes)} of {hrs(d.maxMinutes)} agreed · {naira(d.rateKobo, { perHour: true })}</dd>
@@ -928,11 +963,175 @@ const CENTRE_FLAG: Record<string, string> = {
 };
 
 /** How each centre's passes hold up, and the audit queue: sampled or flagged practicals waiting for a decision. */
+interface CentreDetail {
+  id: string; name: string; city: string; state: string; status: string; reviewNote: string | null; suspendedAt: string | null;
+  owner: { id: string; name: string | null; phone: string };
+  conditions: { id: string; text: string; met: boolean; metAt?: string | null; staffNote?: string | null; ownerNote?: string | null; ownerAt?: string | null }[];
+  probationLeft: number; owedKobo: number; heldFeesKobo: number; heldShareKobo: number;
+  people: { userId: string; name: string; phone: string; role: string; status: string; results: number; passes: number; voided: number; banned: { reason: string; at: string } | null }[];
+}
+
+/**
+ * One centre's standing and the tools for it: suspend (with conditions to come back), re-check the passes it gave,
+ * bar an assessor everywhere, and reinstate once every condition is met and any money taken back is repaid.
+ */
+function CentreSheet({ id, onClose, onChanged }: { id: string; onClose: () => void; onChanged: () => void }) {
+  const { toast } = useApp();
+  const [c, setC] = useState<CentreDetail | null>(null);
+  const [mode, setMode] = useState<"" | "suspend" | "recheck">("");
+  const [note, setNote] = useState("");
+  const [conds, setConds] = useState("");
+  const today = new Date().toISOString().slice(0, 10);
+  const [rc, setRc] = useState({ from: new Date(Date.now() - 90 * 86_400_000).toISOString().slice(0, 10), to: today, assessorId: "", action: "review" as "review" | "void", freeRetake: true });
+  const [preview, setPreview] = useState<{ count: number; paidOutKobo: number } | null>(null);
+  const [act, setAct] = useState<{ kind: "ban" | "unban" | "met" | "unmet" | "reinstate"; userId?: string; name?: string; cid?: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const load = () => api<CentreDetail>("GET", `/v1/admin/centres/${id}`).then(setC);
+  useEffect(() => { load(); }, [id]);
+  useEffect(() => {
+    if (mode !== "recheck") return;
+    const qs = new URLSearchParams({ from: rc.from, to: rc.to, ...(rc.assessorId ? { assessorId: rc.assessorId } : {}) });
+    api<any>("GET", `/v1/admin/centres/${id}/recheck?${qs}`).then(setPreview).catch(() => setPreview(null));
+  }, [mode, rc.from, rc.to, rc.assessorId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const done = (msg: string) => { toast(msg); setMode(""); setNote(""); load(); onChanged(); };
+  async function run(fn: () => Promise<string>) {
+    setBusy(true);
+    try { done(await fn()); } catch (e) { toast(errOf(e, "Couldn't save")); } finally { setBusy(false); }
+  }
+  if (!c) return null;
+  const suspended = c.status === "suspended";
+  const openConds = c.conditions.filter((x) => !x.met).length;
+  return (
+    <div className="scrim" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="sheet stack wide" role="dialog" aria-label={`Centre: ${c.name}`}>
+        <div className="handle" />
+        <div className="row-between">
+          <div><p className="overline">Assessment centre</p><h2>{c.name}</h2><p className="small muted">{c.city}, {c.state} · owner <UserLink id={c.owner.id} name={c.owner.name} /></p></div>
+          <span className={`stamp ${suspended ? "danger" : c.status === "approved" ? "approved" : "pending"}`}>{c.status}</span>
+        </div>
+        <div className="sum"><span>Shares held{suspended ? " (frozen while suspended)" : ""}</span><span className="mono">{naira(c.heldShareKobo)}</span></div>
+        {c.owedKobo > 0 && <div className="sum"><span>Owed to Hourpay (shares taken back)</span><span className="mono danger-text">{naira(c.owedKobo)}</span></div>}
+        {c.probationLeft > 0 && <p className="banner info small">On probation: the next <b>{c.probationLeft}</b> results are all audited before the centre is paid.</p>}
+
+        {suspended && (
+          <div className="card stack">
+            <h3>To be reinstated</h3>
+            {c.conditions.length === 0 && <p className="muted small">No conditions set.</p>}
+            <ul className="ledger">
+              {c.conditions.map((x) => (
+                <li key={x.id}>
+                  <div>
+                    <span><b>{x.text}</b> {x.met ? <span className="stamp approved">Met</span> : <span className="stamp pending">Open</span>}</span>
+                    {x.ownerNote && <span className="small">Centre: "{x.ownerNote}"</span>}
+                    {x.staffNote && <span className="small muted">Hourpay: {x.staffNote}</span>}
+                  </div>
+                  <button className="btn ghost sm" onClick={() => setAct({ kind: x.met ? "unmet" : "met", cid: x.id, name: x.text })}>{x.met ? "Reopen" : "Mark met"}</button>
+                </li>
+              ))}
+            </ul>
+            <div className="row">
+              <input className="input grow" placeholder="Add a condition, e.g. Replace the assessor" value={conds} onChange={(e) => setConds(e.target.value)} />
+              <button className="btn secondary sm" disabled={conds.trim().length < 5} onClick={() => run(async () => { await api("POST", `/v1/admin/centres/${id}/conditions`, { text: conds.trim() }); setConds(""); return "Condition added; the centre was told"; })}>Add</button>
+            </div>
+            <button className="btn primary block" disabled={openConds > 0 || c.owedKobo > 0} onClick={() => setAct({ kind: "reinstate" })}>Reinstate</button>
+            {(openConds > 0 || c.owedKobo > 0) && <p className="muted small">Reinstating needs every condition met{c.owedKobo > 0 ? ` and the ${naira(c.owedKobo)} owed repaid (the centre repays from its Business page)` : ""}.</p>}
+          </div>
+        )}
+
+        <div className="card stack">
+          <h3>People who assess here</h3>
+          <ul className="ledger">
+            {c.people.map((p) => (
+              <li key={p.userId}>
+                <div>
+                  <span><UserLink id={p.userId} name={p.name} /> <span className="small muted">{p.role}{p.status !== "active" ? ` · ${p.status}` : ""}</span> {p.banned && <span className="stamp danger">Barred</span>}</span>
+                  <span className="small muted">{p.results} results · {p.passes} passes · {p.voided} voided{p.banned ? ` · barred: ${p.banned.reason}` : ""}</span>
+                </div>
+                {p.banned
+                  ? <button className="btn ghost sm" onClick={() => setAct({ kind: "unban", userId: p.userId, name: p.name })}>Lift bar</button>
+                  : <button className="btn ghost sm danger-text" onClick={() => setAct({ kind: "ban", userId: p.userId, name: p.name })}>Bar from assessing</button>}
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        <div className="row">
+          {!suspended && <button className={`btn ${mode === "suspend" ? "secondary" : "ghost"} danger-text`} onClick={() => setMode(mode === "suspend" ? "" : "suspend")}>Suspend centre</button>}
+          <button className={`btn ${mode === "recheck" ? "secondary" : "ghost"}`} onClick={() => setMode(mode === "recheck" ? "" : "recheck")}>Re-check its passes</button>
+        </div>
+
+        {mode === "suspend" && (
+          <div className="card stack">
+            <p className="small">The centre stops taking candidates and its held shares freeze. Candidates booked here are told and can book another centre (or cancel for a refund).</p>
+            <label className="field"><span>Reason (the owner sees it)</span><textarea className="input" rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. False accreditation found in audit" /></label>
+            <label className="field"><span>Conditions to be reinstated, one per line</span><textarea className="input" rows={3} value={conds} onChange={(e) => setConds(e.target.value)} placeholder={"Replace or retrain the assessor\nRepay the shares taken back"} /></label>
+            <button className="btn danger" disabled={busy || note.trim().length < 10} onClick={() => run(async () => {
+              const list = conds.split("\n").map((x) => x.trim()).filter((x) => x.length >= 5);
+              await api("POST", `/v1/admin/businesses/${id}/review`, { decision: "suspend", note: note.trim(), conditions: list.length ? list : undefined });
+              setConds("");
+              return "Centre suspended";
+            })}>Suspend</button>
+          </div>
+        )}
+
+        {mode === "recheck" && (
+          <div className="card stack">
+            <p className="small">For false accreditation: look again at every pass this centre gave in a window. <b>Review</b> puts each still-vetted worker in the badge queue for a decision one by one. <b>Void all</b> removes every badge now: held shares are forfeited, paid ones taken back.</p>
+            <div className="grid2">
+              <label className="field"><span>From</span><input className="input" type="date" value={rc.from} max={rc.to} onChange={(e) => setRc({ ...rc, from: e.target.value })} /></label>
+              <label className="field"><span>To</span><input className="input" type="date" value={rc.to} max={today} onChange={(e) => setRc({ ...rc, to: e.target.value })} /></label>
+            </div>
+            <select className="input" aria-label="Assessor" value={rc.assessorId} onChange={(e) => setRc({ ...rc, assessorId: e.target.value })}>
+              <option value="">Any assessor</option>
+              {c.people.map((p) => <option key={p.userId} value={p.userId}>{p.name}</option>)}
+            </select>
+            <div className="seg" role="group" aria-label="Re-check action">
+              <button type="button" aria-pressed={rc.action === "review"} onClick={() => setRc({ ...rc, action: "review" })}>Review each</button>
+              <button type="button" aria-pressed={rc.action === "void"} onClick={() => setRc({ ...rc, action: "void" })}>Void all</button>
+            </div>
+            {rc.action === "void" && <label className="row"><input type="checkbox" checked={rc.freeRetake} onChange={(e) => setRc({ ...rc, freeRetake: e.target.checked })} /><span className="small">Each worker gets a free retake at another centre, paid by Hourpay</span></label>}
+            {preview && <p className="small"><b>{preview.count}</b> pass{preview.count === 1 ? "" : "es"} in this window{preview.paidOutKobo ? ` · ${naira(preview.paidOutKobo)} already paid to the centre` : ""}.</p>}
+            <label className="field"><span>Reason (workers and the centre see it)</span><textarea className="input" rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. Mystery visits show this centre passed people who couldn't do the basics" /></label>
+            <button className={`btn ${rc.action === "void" ? "danger" : "primary"}`} disabled={busy || !preview?.count || note.trim().length < 10} onClick={() => run(async () => {
+              const r = await api<any>("POST", `/v1/admin/centres/${id}/recheck`, { from: rc.from, to: rc.to, assessorId: rc.assessorId || undefined, action: rc.action, note: note.trim(), freeRetake: rc.freeRetake });
+              return rc.action === "void" ? `${r.count} voided${r.clawedKobo ? ` · ${naira(r.clawedKobo)} taken back` : ""}` : `${r.count} worker${r.count === 1 ? "" : "s"} added to the badge review queue`;
+            })}>{rc.action === "void" ? `Void ${preview?.count ?? 0}` : "Add to review queue"}</button>
+          </div>
+        )}
+        <button className="btn ghost" onClick={onClose}>Close</button>
+      </div>
+      {act && (
+        <ReasonSheet
+          title={{ ban: `Bar ${act.name} from assessing`, unban: `Let ${act.name} assess again`, met: "Mark condition met", unmet: "Reopen condition", reinstate: `Reinstate ${c.name}` }[act.kind]}
+          body={<p className="muted small">{{
+            ban: "They can't check candidates in or record results at any centre, and centres can't add them. They and their centres are told.",
+            unban: "They can assess again where a centre names them.", met: act.name, unmet: act.name,
+            reinstate: `The centre takes candidates again and frozen shares are released. Its next 20 results are all audited.`,
+          }[act.kind]}</p>}
+          cta={{ ban: "Bar", unban: "Lift bar", met: "Mark met", unmet: "Reopen", reinstate: "Reinstate" }[act.kind]}
+          danger={act.kind === "ban"} minLen={act.kind === "met" || act.kind === "unmet" ? 5 : 10}
+          onClose={() => setAct(null)}
+          onConfirm={async (reason) => {
+            if (act.kind === "ban") await api("POST", `/v1/admin/assessors/${act.userId}/ban`, { reason });
+            if (act.kind === "unban") await api("POST", `/v1/admin/assessors/${act.userId}/unban`, { note: reason });
+            if (act.kind === "met" || act.kind === "unmet") await api("POST", `/v1/admin/centres/${id}/conditions/${act.cid}`, { met: act.kind === "met", note: reason });
+            if (act.kind === "reinstate") await api("POST", `/v1/admin/businesses/${id}/review`, { decision: "approve", note: reason });
+            toast({ ban: "Assessor barred", unban: "Bar lifted", met: "Condition met", unmet: "Condition reopened", reinstate: "Centre reinstated" }[act.kind]);
+            load(); onChanged();
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
 export function AdminCentres() {
   const { toast } = useApp();
   const [q, setQ] = useState<{ networkPassPct: number; centres: CentreQ[] } | null>(null);
   const [audits, setAudits] = useState<any[] | null>(null);
   const [act, setAct] = useState<{ id: string; name: string; decision: "clear" | "void" } | null>(null);
+  const [freeRetake, setFreeRetake] = useState(false);
+  const [open, setOpen] = useState<string | null>(null);
   const load = () => {
     api<typeof q>("GET", "/v1/admin/centres/quality").then(setQ);
     api<any[]>("GET", "/v1/admin/assessments/audits").then(setAudits);
@@ -969,7 +1168,7 @@ export function AdminCentres() {
             <tbody>
               {q?.centres.map((c) => (
                 <tr key={c.id}>
-                  <td><b>{c.name}</b><br /><span className="small muted">{c.city}, {c.state}{c.status !== "approved" ? ` · ${c.status}` : ""}</span></td>
+                  <td><button className="linklike" onClick={() => setOpen(c.id)}><b>{c.name}</b></button><br /><span className="small muted">{c.city}, {c.state}{c.status !== "approved" ? ` · ${c.status}` : ""}</span></td>
                   <td className="num mono">{c.results}</td>
                   <td className="num mono">{c.passPct == null ? "–" : `${c.passPct}%`}</td>
                   <td className="num mono">{c.assessors}</td>
@@ -982,19 +1181,22 @@ export function AdminCentres() {
             </tbody>
           </table>
         </div>
-        <p className="muted small">To stop a centre taking new candidates, suspend it in <Link to="/admin/businesses">Businesses</Link>. To audit any practical (for example after a complaint), use <b>Flag for audit</b> on it in <Link to="/admin/vetting">Vetting</Link> while the centre's share is still held.</p>
+        <p className="muted small">Open a centre to suspend it with conditions for reinstatement, re-check the passes it gave, or bar an assessor. To audit one practical, use <b>Flag for audit</b> on it in <Link to="/admin/vetting">Vetting</Link>.</p>
       </div>
 
+      {open && <CentreSheet id={open} onClose={() => setOpen(null)} onChanged={load} />}
       {act && (
         <ReasonSheet
           title={act.decision === "clear" ? `Clear ${act.name}'s result` : `Void ${act.name}'s result`}
-          body={<p className="muted small">{act.decision === "clear" ? "The centre is paid when its hold ends." : "The Vetted badge comes off now and the centre's share stays with Hourpay. The candidate isn't refunded."}</p>}
+          body={<p className="muted small">{act.decision === "clear" ? "The centre is paid when its hold ends." : "The Vetted badge comes off now and the centre's share stays with Hourpay. The retake must be at another centre."}</p>}
+          extra={act.decision === "void" ? <label className="row"><input type="checkbox" checked={freeRetake} onChange={(e) => setFreeRetake(e.target.checked)} /><span className="small">Free retake for the candidate, paid by Hourpay</span></label> : undefined}
           cta={act.decision === "clear" ? "Clear result" : "Void result"} danger={act.decision === "void"}
           placeholder={act.decision === "clear" ? "e.g. Called and asked 5 trade questions: answered well" : "e.g. Mystery visit: couldn't do the basics"}
           minLen={5}
           onClose={() => setAct(null)}
           onConfirm={async (note) => {
-            await api("POST", `/v1/admin/assessments/${act.id}/audit`, { decision: act.decision, note });
+            await api("POST", `/v1/admin/assessments/${act.id}/audit`, { decision: act.decision, note, freeRetake: act.decision === "void" && freeRetake });
+            setFreeRetake(false);
             toast(act.decision === "clear" ? "Result cleared" : "Result voided and badge removed");
             load();
           }}

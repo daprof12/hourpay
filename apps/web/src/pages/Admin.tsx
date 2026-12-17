@@ -230,6 +230,166 @@ const ASSESS_STATUS: Record<string, string> = {
   booked: "Booked", checked_in: "At centre", passed: "Passed", failed: "Failed", cancelled: "Refunded",
 };
 
+/**
+ * After a fail: make the next attempt free or cheaper, open it before the wait ends, and point the candidate to a
+ * course. Hourpay pays the difference, so the centre still gets its full share. The candidate sees the note.
+ */
+function RetakeOfferSheet({ a, onClose, onDone }: { a: any; onClose: () => void; onDone: () => void }) {
+  const { toast } = useApp();
+  const cur = a.retakeOffer;
+  const [kind, setKind] = useState<"free" | "discount">(cur && cur.discountPct < 100 ? "discount" : "free");
+  const [pct, setPct] = useState<number>(cur && cur.discountPct < 100 ? cur.discountPct : 50);
+  const [openNow, setOpenNow] = useState<boolean>(cur?.openNow ?? false);
+  const [programId, setProgramId] = useState<string>(cur?.programId ?? "");
+  const [note, setNote] = useState<string>(cur?.note ?? "");
+  const [days, setDays] = useState(60);
+  const [courses, setCourses] = useState<any[]>([]);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { api<any[]>("GET", `/v1/training?category=${a.category}`).then(setCourses).catch(() => setCourses([])); }, [a.category]);
+  const full = a.feeKobo + (a.subsidyKobo ?? 0);
+  const price = kind === "free" ? 0 : Math.round((full * (100 - pct)) / 100);
+  async function send(withdraw = false) {
+    setBusy(true);
+    try {
+      await api("POST", `/v1/admin/assessments/${a.id}/retake-offer`, withdraw
+        ? { kind: "none", note: note.trim().length >= 10 ? note : "Retake offer withdrawn by staff." }
+        : { kind, discountPct: kind === "discount" ? pct : undefined, openNow, programId: programId || null, note, validDays: days });
+      toast(withdraw ? "Offer withdrawn" : `Offer sent to ${a.candidate.name}`);
+      onDone();
+    } catch (e) { toast(errOf(e, "Couldn't save the offer")); } finally { setBusy(false); }
+  }
+  return (
+    <div className="scrim" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="sheet stack" role="dialog" aria-label="Retake offer">
+        <div className="handle" />
+        <p className="overline">Retake offer</p>
+        <h2>{a.candidate.name} · {a.categoryName}</h2>
+        <p className="muted small">Online {a.onlineScore ?? "–"}{a.onlineScore !== null ? "%" : ""} · Practical {a.practicalScore ?? "–"}{a.practicalScore !== null ? "%" : ""}{a.assessorNotes ? ` · "${a.assessorNotes}"` : ""}</p>
+        <div className="seg" role="group" aria-label="Offer">
+          <button type="button" aria-pressed={kind === "free"} onClick={() => setKind("free")}>Free retake</button>
+          <button type="button" aria-pressed={kind === "discount"} onClick={() => setKind("discount")}>Discount</button>
+        </div>
+        {kind === "discount" && (
+          <label className="stack">
+            <span className="small">Discount: <b>{pct}%</b></span>
+            <input type="range" min={5} max={95} step={5} value={pct} onChange={(e) => setPct(Number(e.target.value))} aria-label="Discount percent" />
+          </label>
+        )}
+        <div className="sum"><span>Candidate pays</span><span className="mono">{price ? naira(price) : "Free"} <s className="muted">{naira(full)}</s></span></div>
+        <div className="sum"><span>Hourpay pays (centre's share stays whole)</span><span className="mono">{naira(full - price)}</span></div>
+        <label className="row"><input type="checkbox" checked={openNow} onChange={(e) => setOpenNow(e.target.checked)} /> <span className="small">Let them retake now, without waiting out the 7-day wait</span></label>
+        <label className="stack">
+          <span className="small">Recommend a course (optional)</span>
+          <select className="input" value={programId} onChange={(e) => setProgramId(e.target.value)}>
+            <option value="">No course</option>
+            {courses.map((p) => <option key={p.id} value={p.id}>{p.title} · {p.business.name} · {p.priceKobo ? naira(p.priceKobo) : "Free"}</option>)}
+          </select>
+          {courses.length === 0 && <span className="small muted">No running courses for {a.categoryName} yet.</span>}
+        </label>
+        <label className="stack">
+          <span className="small">Note to the candidate (they see it)</span>
+          <textarea className="input" rows={3} maxLength={300} value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. Close to a pass. Take the wall prep course, then try again on us." />
+        </label>
+        <label className="row"><span className="small">Offer lasts</span>
+          <select className="input" value={days} onChange={(e) => setDays(Number(e.target.value))} aria-label="Offer lasts">
+            {[14, 30, 60, 90].map((d) => <option key={d} value={d}>{d} days</option>)}
+          </select>
+        </label>
+        <button className="btn primary block lg" disabled={busy || note.trim().length < 10} onClick={() => send()}>{busy ? "Sending…" : cur ? "Update offer" : "Send offer"}</button>
+        {cur && !cur.used && <button className="btn ghost block danger-text" disabled={busy} onClick={() => send(true)}>Withdraw offer</button>}
+        <p className="muted small">Logged with your name. The candidate is notified.</p>
+      </div>
+    </div>
+  );
+}
+
+/** Revoking for cause: how long before re-assessment, where not, and whether Hourpay pays for the retake. */
+type RevokeOpts = { waitDays: number; excludeCentre: boolean; freeRetake: boolean; blameCentre: boolean };
+function RevokeOptions({ o, set, centre }: { o: RevokeOpts; set: (o: RevokeOpts) => void; centre?: string | null }) {
+  return (
+    <div className="stack">
+      <label className="row"><span className="small">Can be re-assessed</span>
+        <select className="input" aria-label="Wait before re-assessment" value={o.waitDays} onChange={(e) => set({ ...o, waitDays: Number(e.target.value) })}>
+          {[[0, "straight away"], [7, "after 7 days"], [30, "after 30 days"], [90, "after 90 days"], [180, "after 6 months"]].map(([d, l]) => <option key={d} value={d}>{l}</option>)}
+        </select>
+      </label>
+      {centre && (
+        <>
+          <label className="row"><input type="checkbox" checked={o.blameCentre} onChange={(e) => set({ ...o, blameCentre: e.target.checked, excludeCentre: e.target.checked || o.excludeCentre })} />
+            <span className="small"><b>The centre got it wrong</b> (false accreditation): void {centre}'s result too. It loses its share, or repays it if already paid.</span></label>
+          <label className="row"><input type="checkbox" checked={o.excludeCentre || o.blameCentre} disabled={o.blameCentre} onChange={(e) => set({ ...o, excludeCentre: e.target.checked })} />
+            <span className="small">The retake must be at a different centre</span></label>
+        </>
+      )}
+      <label className="row"><input type="checkbox" checked={o.freeRetake} onChange={(e) => set({ ...o, freeRetake: e.target.checked })} />
+        <span className="small">Free retake, paid by Hourpay{o.blameCentre ? " (fair when the centre was at fault)" : ""}</span></label>
+    </div>
+  );
+}
+const REVOKE_DEFAULT: RevokeOpts = { waitDays: 30, excludeCentre: false, freeRetake: false, blameCentre: false };
+
+/** Vetted workers hirers keep complaining about, or put in doubt by a centre re-check: keep the badge or take it back. */
+function VettingReviews({ onDecided }: { onDecided: () => void }) {
+  const { toast } = useApp();
+  const [list, setList] = useState<any[] | null>(null);
+  const [pick, setPick] = useState<{ r: any; decision: "keep" | "revoke" } | null>(null);
+  const [note, setNote] = useState("");
+  const [opts, setOpts] = useState<RevokeOpts>(REVOKE_DEFAULT);
+  const [busy, setBusy] = useState(false);
+  const load = () => api<any[]>("GET", "/v1/admin/vetting/reviews").then(setList).catch(() => setList([]));
+  useEffect(() => { load(); }, []);
+  async function decide() {
+    setBusy(true);
+    try {
+      const r = await api<any>("POST", `/v1/admin/vetting/reviews/${pick!.r.id}`, { decision: pick!.decision, note, ...(pick!.decision === "revoke" ? opts : {}) });
+      toast(r.status === "kept" ? "Badge kept" : `Badge removed${r.centreResultVoided ? `, centre result voided${r.clawedBackKobo ? ` and ${naira(r.clawedBackKobo)} taken back` : ""}` : ""}`);
+      setPick(null); setNote(""); setOpts(REVOKE_DEFAULT); load(); onDecided();
+    } catch (e) { toast(errOf(e, "Couldn't save")); } finally { setBusy(false); }
+  }
+  if (!list?.length) return null;
+  return (
+    <div className="card stack">
+      <h3>Badges to review <span className="muted small">({list.length})</span></h3>
+      <p className="muted small">Vetted workers with 2 or more upheld disputes, no-shows or 1-2 star ratings in that skill since they were vetted, and workers put in doubt by a centre re-check.</p>
+      <ul className="ledger">
+        {list.map((r) => (
+          <li key={r.id} className="stack" style={{ alignItems: "stretch" }}>
+            <div className="row-between">
+              <div className="review-who">
+                <span><UserLink id={r.worker.id} name={r.worker.name} /> <span className="small muted mono">{r.worker.phone}</span></span>
+                <span className="small muted">{r.categoryName} · {r.vettedVia ? `vetted at ${r.vettedVia.centre} by ${r.vettedVia.assessor ?? "?"} (practical ${r.vettedVia.practicalScore ?? "–"}%)` : "badge granted by staff"} · {r.source === "complaints" ? "from complaints" : "centre re-check"}</span>
+              </div>
+              <span className="row">
+                <button className="btn secondary sm" onClick={() => setPick({ r, decision: "keep" })}>Keep</button>
+                <button className="btn ghost sm danger-text" onClick={() => { setOpts({ ...REVOKE_DEFAULT, blameCentre: r.source === "centre_recheck" && !!r.vettedVia }); setPick({ r, decision: "revoke" }); }}>Revoke</button>
+              </span>
+            </div>
+            <span className="small">{r.reason}</span>
+            {(r.evidence.problems.length > 0 || r.evidence.ratings.length > 0) && (
+              <ul className="small evidence-list">
+                {r.evidence.problems.map((p: any) => <li key={p.shiftId}><b>{p.what}</b> · {p.job} for {p.hirer} · {new Date(p.at).toLocaleDateString("en-NG")}{p.note ? ` · "${p.note}"` : ""}</li>)}
+                {r.evidence.ratings.map((x: any) => <li key={x.id}><b>{x.rating}★</b> from {x.hirer} · {x.job}{x.comment ? ` · "${x.comment}"` : ""}</li>)}
+              </ul>
+            )}
+          </li>
+        ))}
+      </ul>
+      {pick && (
+        <div className="scrim" onClick={(e) => e.target === e.currentTarget && setPick(null)}>
+          <div className="sheet stack" role="dialog" aria-label={pick.decision === "keep" ? "Keep badge" : "Revoke badge"}>
+            <div className="handle" />
+            <h2>{pick.decision === "keep" ? "Keep" : "Revoke"} {pick.r.worker.name}'s {pick.r.categoryName} badge</h2>
+            {pick.decision === "revoke" && <RevokeOptions o={opts} set={setOpts} centre={pick.r.vettedVia?.centre} />}
+            <label className="field"><span>{pick.decision === "revoke" ? "Reason (the worker sees it)" : "Reason (kept in the audit log)"}</span>
+              <textarea className="input" rows={3} value={note} onChange={(e) => setNote(e.target.value)} placeholder={pick.decision === "keep" ? "e.g. Called both hirers: the jobs were mis-described" : "e.g. Three hirers found the work far below a vetted painter"} /></label>
+            <button className={`btn lg ${pick.decision === "revoke" ? "danger" : "primary"}`} disabled={busy || note.trim().length < 10} onClick={decide}>{busy ? "Saving…" : pick.decision === "keep" ? "Keep badge" : "Revoke badge"}</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function AdminVetting() {
   const { toast } = useApp();
   const cats = useAllSkills();
@@ -239,8 +399,10 @@ export function AdminVetting() {
   const [vetted, setVetted] = useState<any[]>([]);
   const [search, setSearch] = useState("");
   const [found, setFound] = useState<any[]>([]);
-  const [action, setAction] = useState<{ userId: string; name: string; category: string; categoryName: string; action: "grant" | "revoke" } | null>(null);
+  const [action, setAction] = useState<{ userId: string; name: string; category: string; categoryName: string; action: "grant" | "revoke"; via?: string } | null>(null);
   const [reason, setReason] = useState("");
+  const [revokeOpts, setRevokeOpts] = useState<RevokeOpts>(REVOKE_DEFAULT);
+  const [offerFor, setOfferFor] = useState<any | null>(null);
   const qs = (o: Record<string, string>) => new URLSearchParams(Object.entries(o).filter(([, v]) => v)).toString();
   const load = () => {
     api("GET", `/v1/admin/assessments?${qs({ status, category })}`).then(setList);
@@ -255,7 +417,8 @@ export function AdminVetting() {
 
   async function confirm() {
     try {
-      await api("POST", "/v1/admin/vetted", { userId: action!.userId, category: action!.category, action: action!.action, reason });
+      await api("POST", "/v1/admin/vetted", { userId: action!.userId, category: action!.category, action: action!.action, reason, ...(action!.action === "revoke" ? { waitDays: revokeOpts.waitDays, excludeCentre: revokeOpts.excludeCentre, freeRetake: revokeOpts.freeRetake } : {}) });
+      setRevokeOpts(REVOKE_DEFAULT);
       toast(action!.action === "grant" ? `${action!.name} is now Vetted in ${action!.categoryName}` : `Vetted badge removed from ${action!.name}`);
       setAction(null);
       setReason("");
@@ -266,6 +429,8 @@ export function AdminVetting() {
 
   return (
     <AdminPage title="Vetting" sub="Skill assessments, Vetted badges, and staff grants or removals.">
+      <VettingReviews onDecided={load} />
+      {offerFor && <RetakeOfferSheet a={offerFor} onClose={() => setOfferFor(null)} onDone={() => { setOfferFor(null); load(); }} />}
       <div className="grid2">
         <SkillPicker options={cats} value={category} onChange={setCategory} allLabel="All skills" />
         <select className="input" aria-label="Status" value={status} onChange={(e) => setStatus(e.target.value)}>
@@ -296,7 +461,7 @@ export function AdminVetting() {
           {vetted.map((v) => (
             <li key={v.userId + v.category}>
               <div><span><UserLink id={v.userId} name={v.name} /> <span className="stamp vetted">Vetted</span></span><span className="small muted">{v.categoryName} · until {new Date(v.vettedUntil).toLocaleDateString("en-NG")} · {v.via === "staff" ? "granted by staff" : "by assessment"}{v.certificate && <> · <Link className="mono" to={`/v/${v.certificate}`}>{v.certificate}</Link></>}</span></div>
-              <button className="linklike small danger-text" onClick={() => setAction({ userId: v.userId, name: v.name, category: v.category, categoryName: v.categoryName, action: "revoke" })}>Remove</button>
+              <button className="linklike small danger-text" onClick={() => setAction({ userId: v.userId, name: v.name, category: v.category, categoryName: v.categoryName, action: "revoke", via: v.via })}>Remove</button>
             </li>
           ))}
         </ul>
@@ -313,6 +478,13 @@ export function AdminVetting() {
                 <span className="small muted">{a.categoryName} · {MODE[a.mode as keyof typeof MODE]} · {naira(a.feeKobo)}{a.centre ? ` · ${a.centre}` : ""} · {when(a.createdAt)}</span>
                 {(a.onlineScore !== null || a.practicalScore !== null) && <span className="small">Online {a.onlineScore !== null ? `${a.onlineScore}%` : "–"} · Practical {a.practicalScore !== null ? `${a.practicalScore}%` : "–"}</span>}
                 {a.assessorNotes && <span className="small muted">"{a.assessorNotes}"</span>}
+                {a.retakeOffer && (
+                  <span className="small">
+                    <span className="stamp approved">{a.retakeOffer.discountPct === 100 ? "Free retake" : `${a.retakeOffer.discountPct}% off retake`}</span>
+                    {a.retakeOffer.openNow ? " · opened early" : ""}{a.retakeOffer.program ? ` · course: ${a.retakeOffer.program}` : ""}{a.retakeOffer.used ? " · used" : a.retakeOffer.until ? ` · until ${new Date(a.retakeOffer.until).toLocaleDateString("en-NG")}` : ""}
+                  </span>
+                )}
+                {a.subsidyKobo > 0 && <span className="small muted">Hourpay paid {naira(a.subsidyKobo)} of this attempt (retake offer)</span>}
               </div>
               <span className="row">
                 {a.centre && (a.status === "passed" || a.status === "failed") && !a.auditStatus && !a.centrePaid && (
@@ -323,6 +495,7 @@ export function AdminVetting() {
                     catch (e) { toast(errOf(e, "Couldn't flag")); }
                   }}>Flag for audit</button>
                 )}
+                {a.canOffer && <button className="btn ghost sm" onClick={() => setOfferFor(a)}>{a.retakeOffer ? "Change offer" : "Retake offer"}</button>}
                 {a.auditStatus && <span className="small muted">Audit: {a.auditStatus}</span>}
                 <span className={`stamp ${a.status === "passed" ? "approved" : /failed/.test(a.status) ? "danger" : "pending"}`}>{ASSESS_STATUS[a.status] ?? a.status}</span>
               </span>
@@ -337,7 +510,9 @@ export function AdminVetting() {
             <div className="handle" />
             <h2>{action.action === "grant" ? "Grant Vetted badge" : "Remove Vetted badge"}</h2>
             <p>{action.name} · {action.categoryName}</p>
-            <label className="field"><span>Reason (kept in the audit log)</span><textarea className="input" rows={3} value={reason} onChange={(e) => setReason(e.target.value)} placeholder={action.action === "grant" ? "e.g. COREN certificate no. … verified by phone with the issuer" : "e.g. Two upheld complaints about unsafe wiring"} /></label>
+            {action.action === "revoke" && <RevokeOptions o={{ ...revokeOpts, blameCentre: false }} set={(o) => setRevokeOpts({ ...o, blameCentre: false })} centre={action.via === "assessment" ? "the centre" : null} />}
+            {action.action === "revoke" && action.via === "assessment" && <p className="muted small">If the centre was at fault, void its result from the badge review queue or <Link to="/admin/centres">Centres & audits</Link> instead, so it loses its share.</p>}
+            <label className="field"><span>Reason ({action.action === "revoke" ? "the worker sees it" : "kept in the audit log"})</span><textarea className="input" rows={3} value={reason} onChange={(e) => setReason(e.target.value)} placeholder={action.action === "grant" ? "e.g. COREN certificate no. … verified by phone with the issuer" : "e.g. Two upheld complaints about unsafe wiring"} /></label>
             <button className={`btn lg ${action.action === "grant" ? "primary" : "danger"}`} disabled={reason.trim().length < 10} onClick={confirm}>{action.action === "grant" ? "Grant for 24 months" : "Remove badge"}</button>
           </div>
         </div>

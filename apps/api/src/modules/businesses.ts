@@ -5,7 +5,7 @@ import { config } from "../config.js";
 import { ApiError, bad, conflict, forbidden, notFound } from "../lib/util.js";
 import { requireAdmin, requireUser } from "./auth.js";
 import { assure } from "./liveness/policy.js";
-import { enrollmentEscrow, post, userAvail } from "./ledger.js";
+import { balance, clawbackDue, enrollmentEscrow, post, userAvail } from "./ledger.js";
 import { enrolmentTiming, payOutEnrolment } from "./training-ops.js";
 import { notify } from "./notify.js";
 import { findCity, nearestPlace } from "../lib/ngLocations.js";
@@ -21,8 +21,32 @@ const bizView = (b: any) => ({
   id: b.id, name: b.name, cacNumber: b.cac_number, state: b.state, city: b.city, address: b.address, about: b.about, website: b.website ?? null,
   offersTraining: b.offers_training, offersAssessment: b.offers_assessment, assessmentCategories: b.assessment_categories,
   status: b.status, reviewNote: b.review_note, createdAt: b.created_at,
+  // Suspension: what Hourpay needs before reinstating, and how many results are still audited after it.
+  suspendedAt: b.suspended_at ?? null, conditions: condView(b.reinstate_conditions), probationLeft: Number(b.probation_left ?? 0),
 });
-const programView = (p: any) => ({
+type Condition = { id: string; text: string; met: boolean; metAt?: string | null; staffNote?: string | null; ownerNote?: string | null; ownerAt?: string | null };
+export const condView = (c: unknown): Condition[] => (Array.isArray(c) ? c : typeof c === "string" ? JSON.parse(c) : []) as Condition[];
+/** What a centre owner still owes Hourpay from shares taken back after voided results. */
+export const owedByOwner = async (q: Pick<Db, "query" | "one">, ownerId: string) => -(await balance(q as any, "user", ownerId, "clawback_due"));
+/**
+ * Courses for one skill, best for this person first: in their city, then their state (online courses count as near),
+ * then courses that pledge paid work to graduates, then the cheapest. Verified providers only.
+ */
+export async function programsFor(db: Db, userId: string, category: string, limit = 3) {
+  const rows = await db.query(
+    `SELECT p.*, c.name AS category_name, b.name AS business_name, b.city, b.state, b.status AS biz_status,
+            (SELECT count(*)::int FROM training_enrollments e WHERE e.program_id=p.id AND e.status NOT IN ('cancelled','refunded')) AS enrolled
+       FROM training_programs p JOIN businesses b ON b.id=p.business_id JOIN categories c ON c.slug=p.category
+      WHERE p.active AND NOT p.admin_paused AND b.status='approved' AND p.category=$1 LIMIT 100`, [category]);
+  const u = await db.one(`SELECT base_lat, base_lng FROM users WHERE id=$1`, [userId]);
+  const home = u?.base_lat != null ? nearestPlace(u.base_lat, u.base_lng) : null;
+  const rank = (r: any) => (r.mode === "online" ? 1 : home && r.city === home.city ? 0 : home && r.state === home.state ? 1 : 2);
+  return rows.filter((r: any) => r.seats == null || r.enrolled < r.seats)
+    .sort((a: any, b: any) => rank(a) - rank(b) || Number(b.placement_hours > 0) - Number(a.placement_hours > 0) || Number(a.price_kobo) - Number(b.price_kobo))
+    .slice(0, limit).map(programView);
+}
+
+export const programView = (p: any) => ({
   id: p.id, businessId: p.business_id, business: p.business_name ? { name: p.business_name, city: p.city, state: p.state, verified: p.biz_status === "approved" } : undefined,
   category: p.category, categoryName: p.category_name, title: p.title, description: p.description, mode: p.mode,
   durationWeeks: p.duration_weeks, priceKobo: Number(p.price_kobo), seats: p.seats, enrolled: p.enrolled ?? undefined,
@@ -147,32 +171,109 @@ export function businessRoutes(app: FastifyInstance, db: Db) {
   // The owner is told every time: in their inbox and Hourpay chat, and by WhatsApp/SMS for decisions.
   app.post("/v1/admin/businesses/:id/review", { preHandler: requireAdmin }, async (req) => {
     const id = z.string().uuid().parse((req.params as any).id);
-    const b = z.object({ decision: z.enum(["approve", "reject", "suspend", "note"]), note: z.string().trim().max(500).optional() }).parse(req.body);
+    const b = z.object({
+      decision: z.enum(["approve", "reject", "suspend", "note"]), note: z.string().trim().max(500).optional(),
+      // Suspending: what the business must do to be reinstated (Hourpay ticks each one off).
+      conditions: z.array(z.string().trim().min(5).max(200)).max(10).optional(),
+    }).parse(req.body);
     const note = b.note || null;
     if (b.decision === "note" && !note) throw bad("Write the note first");
     if ((b.decision === "reject" || b.decision === "suspend") && !note) throw bad(`Tell the owner why: add a note before you ${b.decision}`);
     const cur = await db.one(`SELECT * FROM businesses WHERE id=$1`, [id]);
     if (!cur) throw notFound("Business");
     const status = b.decision === "note" ? cur.status : { approve: "approved", reject: "rejected", suspend: "suspended" }[b.decision];
+    const reinstating = b.decision === "approve" && cur.status === "suspended";
+    if (reinstating) {
+      const open = condView(cur.reinstate_conditions).filter((c) => !c.met);
+      const owed = await owedByOwner(db, cur.owner_id);
+      if (open.length || owed > 0) {
+        throw conflict("conditions_open", [open.length ? `${open.length} condition${open.length === 1 ? " isn't" : "s aren't"} met yet` : "", owed > 0 ? `₦${(owed / 100).toLocaleString("en-NG")} taken back from voided results is still owed` : ""].filter(Boolean).join(", and "), { open: open.map((c) => c.text), owedKobo: owed });
+      }
+    }
     const r = await db.one(
       b.decision === "note"
         ? `UPDATE businesses SET review_note=$3 WHERE id=$1 AND $2::text IS NOT NULL RETURNING *`
         : `UPDATE businesses SET status=$2, review_note=$3, reviewed_by=$4, reviewed_at=now() WHERE id=$1 RETURNING *`,
       b.decision === "note" ? [id, status, note] : [id, status, note, req.user!.id],
     );
+    let moved: any[] = [];
+    if (b.decision === "suspend") {
+      const conds = b.conditions?.map((text, i) => ({ id: `c${Date.now().toString(36)}${i}`, text, met: false }));
+      await db.query(`UPDATE businesses SET suspended_at=COALESCE(suspended_at, now()), probation_left=0${conds ? ", reinstate_conditions=$2::jsonb" : ""} WHERE id=$1`, conds ? [id, JSON.stringify(conds)] : [id]);
+      // Candidates booked here can't be seen: free their booking so they can book another centre (or cancel for a refund).
+      moved = await db.query(
+        `UPDATE assessments SET status = CASE WHEN mode='both' THEN 'online_passed' ELSE 'paid' END, center_id=NULL, slot_at=NULL, checkin_code=NULL
+          WHERE center_id=$1 AND status='booked' RETURNING id, user_id, mode`, [id]);
+    }
+    if (reinstating) {
+      await db.query(`UPDATE businesses SET suspended_at=NULL, reinstate_conditions='[]'::jsonb, probation_left=$2 WHERE id=$1`, [id, r.offers_assessment ? config.vetting.probationResults : 0]);
+    }
     await db.query(`INSERT INTO audit_log (actor_id, action, target, detail) VALUES ($1,$2,$3,$4)`,
-      [req.user!.id, `business.${b.decision}`, r.id, JSON.stringify({ note, from: cur.status, to: status })]);
+      [req.user!.id, reinstating ? "business.reinstate" : `business.${b.decision}`, r.id, JSON.stringify({ note, from: cur.status, to: status, conditions: b.conditions ?? condView(cur.reinstate_conditions), bookingsMoved: moved.length })]);
+    for (const m of moved) {
+      await notify(db, m.user_id, {
+        kind: "safety", title: `Your practical at ${r.name} is cancelled`, chat: true, outside: "always", link: `/grow/assessments/${m.id}`, ref: `centre-suspended:${m.id}`,
+        body: `Hourpay suspended this centre, so your booking was cancelled. Book another centre at no extra cost${m.mode === "physical" ? ", or cancel for a full refund" : ""}.`,
+      });
+    }
     const title = {
       approve: `${r.name} is approved`, reject: `${r.name} wasn't approved`, suspend: `${r.name} is suspended`, note: `A note from Hourpay about ${r.name}`,
     }[b.decision];
-    const body = b.decision === "approve"
-      ? `You can now list training and assessments.${note ? ` Note from Hourpay: ${note}` : ""}`
-      : note!;
+    const body = reinstating
+      ? `You're reinstated.${r.offers_assessment ? ` Your next ${config.vetting.probationResults} results will all be audited by Hourpay before your share is paid.` : ""}${note ? ` Note from Hourpay: ${note}` : ""}`
+      : b.decision === "approve"
+        ? `You can now list training and assessments.${note ? ` Note from Hourpay: ${note}` : ""}`
+        : b.decision === "suspend" && b.conditions?.length
+          ? `${note} To be reinstated: ${b.conditions.join("; ")}. Your held shares are frozen until then.`
+          : note!;
     await notify(db, r.owner_id, {
       kind: "safety", title, body, link: "/business", chat: true, ref: `biz:${r.id}:${b.decision}:${Date.now()}`,
       outside: b.decision === "note" ? "prefs" : "always",
     });
-    return bizView(r);
+    return bizView(await db.one(`SELECT * FROM businesses WHERE id=$1`, [id]));
+  });
+
+  // The owner's standing: anything owed from shares taken back, and the suspension conditions.
+  app.get("/v1/businesses/:id/standing", { preHandler: requireUser }, async (req) => {
+    const b = await db.one(`SELECT * FROM businesses WHERE id=$1`, [(req.params as any).id]);
+    if (!b || b.owner_id !== req.user!.id) throw notFound("Business");
+    const frozen = await db.one(`SELECT COALESCE(sum(fee_kobo + subsidy_kobo),0)::bigint AS k FROM assessments WHERE center_id=$1 AND centre_paid_at IS NULL AND status IN ('passed','failed') AND audit_status IS DISTINCT FROM 'voided'`, [b.id]);
+    return {
+      status: b.status, suspendedAt: b.suspended_at, conditions: condView(b.reinstate_conditions), probationLeft: Number(b.probation_left),
+      owedKobo: await owedByOwner(db, b.owner_id), heldFeesKobo: Number(frozen.k), heldShareKobo: Math.round((Number(frozen.k) * config.vetting.centreShareBps) / 10_000), walletKobo: await balance(db as any, "user", b.owner_id, "available"),
+    };
+  });
+
+  // The owner says what they did about a condition (staff still decide if it's met).
+  app.post("/v1/businesses/:id/conditions/:cid", { preHandler: requireUser }, async (req) => {
+    const { note } = z.object({ note: z.string().trim().min(10, "Say what you did, in at least 10 characters").max(600) }).parse(req.body);
+    const p = req.params as any;
+    const b = await db.one(`SELECT * FROM businesses WHERE id=$1`, [p.id]);
+    if (!b || b.owner_id !== req.user!.id) throw notFound("Business");
+    const list = condView(b.reinstate_conditions);
+    const c = list.find((x) => x.id === p.cid);
+    if (!c) throw notFound("Condition");
+    c.ownerNote = note; c.ownerAt = new Date().toISOString();
+    await db.query(`UPDATE businesses SET reinstate_conditions=$2::jsonb WHERE id=$1`, [b.id, JSON.stringify(list)]);
+    await db.query(`INSERT INTO audit_log (actor_id, action, target, detail) VALUES ($1,'business.condition_response',$2,$3)`, [req.user!.id, b.id, JSON.stringify({ condition: c.text, note })]);
+    return { conditions: list };
+  });
+
+  // Pay back what's owed from the wallet (as much as it holds).
+  app.post("/v1/businesses/:id/repay", { preHandler: requireUser }, async (req) => {
+    const b = await db.one(`SELECT * FROM businesses WHERE id=$1`, [(req.params as any).id]);
+    if (!b || b.owner_id !== req.user!.id) throw notFound("Business");
+    const owed = await owedByOwner(db, b.owner_id);
+    if (owed <= 0) return { paidKobo: 0, owedKobo: 0 };
+    const pay = await db.tx(async (q) => {
+      const avail = await balance(q, "user", b.owner_id, "available");
+      const amt = Math.min(owed, Math.max(avail, 0));
+      if (amt <= 0) throw conflict("insufficient_funds", "Add money to your wallet first", { shortByKobo: owed });
+      await post(q, { kind: "clawback_repay", idempotencyKey: `claw-repay:${b.owner_id}:${owed}:${Date.now()}`, refType: "business", refId: b.id, memo: "Repaid centre shares taken back",
+        lines: [{ account: userAvail(b.owner_id), amountKobo: -amt }, { account: clawbackDue(b.owner_id), amountKobo: amt }] });
+      return amt;
+    });
+    return { paidKobo: pay, owedKobo: owed - pay };
   });
 
   // ---- Training programmes ----
@@ -208,6 +309,7 @@ export function businessRoutes(app: FastifyInstance, db: Db) {
   });
 
   // Learners browse: verified providers only, nearest state first, online courses visible everywhere.
+  // (The same order recommends courses after a failed assessment: see programsFor.)
   app.get("/v1/training", { preHandler: requireUser }, async (req) => {
     const qs = z.object({ category: z.string().optional(), mode: z.enum(["in_person", "online", "hybrid"]).optional() }).parse(req.query ?? {});
     const params: unknown[] = [];

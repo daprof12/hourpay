@@ -5,12 +5,13 @@ import { config } from "../config.js";
 import { ApiError, bad, conflict, forbidden, notFound, randomDigits } from "../lib/util.js";
 import { requireAdmin, requireUser } from "./auth.js";
 import { assure } from "./liveness/policy.js";
-import { assessmentEscrow, platform, post, userAvail, type Line } from "./ledger.js";
+import { assessmentEscrow, balance, clawbackDue, platform, post, userAvail, type Line } from "./ledger.js";
 import { findCity, nearestPlace } from "../lib/ngLocations.js";
 import { haversineM } from "../lib/util.js";
 import { canGenerateTests, cleanQuestions, generateTest } from "./ai.js";
 import { issueCertificate, revokeCertificate } from "./certificates.js";
 import { notify } from "./notify.js";
+import { programView, programsFor } from "./businesses.js";
 
 /**
  * Skill vetting. A worker pays a fee per trade, proves it's them with a face check, then passes an online
@@ -54,12 +55,38 @@ function bookingRules(a: any) {
     canReschedule: reschedulesLeft > 0 && (missed || msLeft > config.vetting.rescheduleCutoffMin * 60_000),
     canCancel: msLeft >= config.vetting.cancelBookingHours * 3_600_000,
     // Cancelling a practical-only assessment refunds the fee; with an online part already passed, it just frees the slot.
-    cancelRefunds: a.mode === "physical",
+    cancelRefunds: a.mode === "physical" || !!a.online_carried_from, // a practical-only retake used nothing yet
     canCheckIn: !missed && (lagosDay(Date.now()) === lagosDay(a.slot_at) || msLeft <= config.vetting.checkinEarlyMin * 60_000),
   };
 }
 
-const view = (a: any) => ({
+const FAILED = ["failed", "online_failed"];
+/** A retake offer from staff that can still be used. */
+const offerOpen = (a: any) => !!a.retake_offer_at && !a.retake_offer_used_by && (!a.retake_offer_until || new Date(a.retake_offer_until).getTime() > Date.now());
+/** The price of the next attempt with this failed attempt's offer (full price without one). */
+export const offerPrice = (full: number, a: any) => (offerOpen(a) && a.retake_discount_pct ? Math.round((full * (100 - a.retake_discount_pct)) / 100) : full);
+/** When a retake opens: at once if staff opened it early. */
+/** A pass whose vetting was taken back (result voided in audit, or revoked by staff). */
+const undone = (a: any) => a.status === "passed" && (a.audit_status === "voided" || !!a.revoked_at);
+const retakeFrom = (a: any) => {
+  // Revoked or voided: any wait staff set; otherwise from then. A failed attempt: the usual wait after the result.
+  const base = a.retake_not_before ? new Date(a.retake_not_before) : undone(a) ? new Date(a.revoked_at ?? a.decided_at) : retakeAt(a.decided_at);
+  return offerOpen(a) && a.retake_open_now ? new Date(Math.min(Date.now(), base.getTime())) : base;
+};
+/**
+ * Online + practical trades: if the last attempt passed the online test and failed only the practical, a retake keeps
+ * that online pass (taken within onlinePassCarryDays) and goes straight to booking the practical.
+ */
+async function carriedOnline(q: Q, userId: string, category: string) {
+  const last = await q.one(`SELECT a.*, c.pass_mark FROM assessments a JOIN categories c ON c.slug=a.category
+     WHERE a.user_id=$1 AND a.category=$2 AND a.status <> 'cancelled' ORDER BY a.created_at DESC LIMIT 1`, [userId, category]);
+  if (!last || last.status !== "failed" || last.mode !== "both" || last.online_score === null || last.online_score < last.pass_mark) return null;
+  if (!last.online_started_at || Date.now() - new Date(last.online_started_at).getTime() > config.vetting.onlinePassCarryDays * 86_400_000) return null;
+  return last;
+}
+/** When a failed attempt can be retaken (a new attempt, with a new fee). */
+export const retakeAt = (decidedAt: string | Date) => new Date(new Date(decidedAt).getTime() + config.vetting.retakeCooldownDays * 86_400_000);
+const view = (a: any, latest = true) => ({
   id: a.id, category: a.category, categoryName: a.category_name, mode: a.mode, feeKobo: Number(a.fee_kobo), status: a.status,
   onlineScore: a.online_score, practicalScore: a.practical_score, assessorNotes: a.assessor_notes,
   centre: a.center_id ? { id: a.center_id, name: a.centre_name, address: a.centre_address, city: a.centre_city, state: a.centre_state } : null,
@@ -70,6 +97,30 @@ const view = (a: any) => ({
   certificate: a.certificate_no ?? null, // set once passed; /v/<number> is the public proof
   booking: bookingRules(a),
   next: nextStep(a),
+  // Online answers and the practical result can be gone through once each part is done.
+  review: { online: a.online_score !== null && a.status !== "online_in_progress", practical: a.practical_score !== null },
+  // Only the latest attempt in a trade carries the retake; a newer attempt replaces it.
+  retake: (FAILED.includes(a.status) || undone(a)) && a.decided_at && latest
+    ? {
+      at: retakeFrom(a).toISOString(), open: retakeFrom(a).getTime() <= Date.now(), cooldownDays: config.vetting.retakeCooldownDays,
+      // Staff's offer for this retake: free or a discount, maybe opened early, maybe with a course to take first.
+      offer: offerOpen(a) ? {
+        discountPct: a.retake_discount_pct ?? 0, free: a.retake_discount_pct === 100, priceKobo: offerPrice(Number(a.category_fee_kobo ?? a.fee_kobo), a),
+        fullPriceKobo: Number(a.category_fee_kobo ?? a.fee_kobo), openedEarly: !!a.retake_open_now, note: a.retake_offer_note, until: a.retake_offer_until,
+      } : null,
+      // Online test passed, practical failed: the retake is the practical only (while the online pass is recent enough).
+      // The retake can't be at this centre (it was revoked or voided over the centre's assessment).
+      notAtCentre: a.retake_exclude_centre ? (a.retake_exclude_centre === a.center_id ? a.centre_name : "the same centre") : null,
+      practicalOnly: a.status === "failed" && a.mode === "both" && a.online_score !== null && a.online_score >= a.pass_mark && !!a.online_started_at
+        && Date.now() - new Date(a.online_started_at).getTime() <= config.vetting.onlinePassCarryDays * 86_400_000,
+    }
+    : null,
+  // This attempt kept the online pass of an earlier one.
+  onlineCarriedFrom: a.online_carried_from ?? null,
+  // Vetting from this pass was taken back.
+  voided: a.audit_status === "voided", revoked: !!a.revoked_at,
+  // Hourpay's part of this attempt's fee (a free or discounted retake), and the offer it used.
+  subsidyKobo: Number(a.subsidy_kobo ?? 0), offerFrom: a.offer_from ?? null,
 });
 function nextStep(a: any): string | null {
   switch (a.status) {
@@ -81,7 +132,7 @@ function nextStep(a: any): string | null {
     default: return null;
   }
 }
-const SELECT = `SELECT a.*, c.name AS category_name, c.pass_mark, b.name AS centre_name, b.address AS centre_address, b.city AS centre_city, b.state AS centre_state,
+const SELECT = `SELECT a.*, c.name AS category_name, c.pass_mark, c.assessment_fee_kobo AS category_fee_kobo, b.name AS centre_name, b.address AS centre_address, b.city AS centre_city, b.state AS centre_state,
        (SELECT ct.number FROM certificates ct WHERE ct.assessment_id=a.id AND ct.revoked_at IS NULL) AS certificate_no
   FROM assessments a JOIN categories c ON c.slug=a.category LEFT JOIN businesses b ON b.id=a.center_id`;
 
@@ -108,7 +159,7 @@ async function grantBadge(q: Q, a: any) {
 
 /** Fee out of escrow: Hourpay's share, and the centre's (the same for a pass or a fail, so passing earns them nothing extra). */
 async function payFee(q: Q, a: any, centreOwnerId: string | null) {
-  const fee = Number(a.fee_kobo);
+  const fee = Number(a.fee_kobo) + Number(a.subsidy_kobo ?? 0); // a free or discounted retake: Hourpay paid the rest
   if (fee > 0) {
     const centreShare = centreOwnerId ? Math.round((fee * config.vetting.centreShareBps) / 10_000) : 0;
     const lines: Line[] = [{ account: assessmentEscrow(a.id), amountKobo: -fee }, { account: platform("assessment_revenue"), amountKobo: fee - centreShare }];
@@ -117,12 +168,130 @@ async function payFee(q: Q, a: any, centreOwnerId: string | null) {
   }
 }
 
+/**
+ * Take back a centre's share that was already paid, for a result now voided. What the owner's wallet can't cover is
+ * recorded as owed (clawback_due); a suspended centre must repay it before it's reinstated.
+ */
+export async function clawBack(q: Q, a: any) {
+  if (!a.centre_paid_at || Number(a.clawed_back_kobo ?? 0) > 0) return 0;
+  const paid = await q.one(
+    `SELECT p.amount_kobo, la.owner_id FROM postings p JOIN journal_entries je ON je.id=p.entry_id JOIN ledger_accounts la ON la.id=p.account_id
+      WHERE je.idempotency_key=$1 AND la.owner_type='user' AND la.kind='available' AND p.amount_kobo > 0`, [`assess-settle:${a.id}`]);
+  if (!paid) return 0; // voided before payout: nothing went to the centre
+  const share = Number(paid.amount_kobo);
+  const fromWallet = Math.min(Math.max(await balance(q, "user", paid.owner_id, "available"), 0), share);
+  await post(q, {
+    kind: "assessment_clawback", idempotencyKey: `assess-claw:${a.id}`, refType: "assessment", refId: a.id, memo: "Centre share taken back: result voided",
+    lines: [{ account: userAvail(paid.owner_id), amountKobo: -fromWallet }, { account: clawbackDue(paid.owner_id), amountKobo: -(share - fromWallet) }, { account: platform("assessment_revenue"), amountKobo: share }],
+  });
+  await q.query(`UPDATE assessments SET clawed_back_kobo=$2 WHERE id=$1`, [a.id, share]);
+  return share;
+}
+
+/** After vetting is taken back: when the worker may try again, not at which centre, and maybe a free retake (Hourpay pays). */
+async function markRetake(q: Q, a: any, o: { waitDays: number; excludeCentre: string | null; freeRetake: boolean; note: string; actorId: string }) {
+  await q.query(
+    `UPDATE assessments SET retake_not_before = now() + make_interval(days => $2::int), retake_exclude_centre=$3,
+            retake_discount_pct = CASE WHEN $4 THEN 100 ELSE NULL END, retake_open_now=false,
+            retake_offer_note = CASE WHEN $4 THEN $5 ELSE NULL END, retake_offer_by = CASE WHEN $4 THEN $6::uuid ELSE NULL END,
+            retake_offer_at = CASE WHEN $4 THEN now() ELSE NULL END,
+            retake_offer_until = CASE WHEN $4 THEN now() + make_interval(days => $2::int + 90) ELSE NULL END, retake_offer_used_by=NULL
+      WHERE id=$1`,
+    [a.id, o.waitDays, o.excludeCentre, o.freeRetake, o.freeRetake ? "Your result was cancelled because of how the centre assessed it, so your retake is on Hourpay." : null, o.actorId]);
+}
+
+/**
+ * Void a centre's practical result: the vetting it gave comes off, the certificate is revoked, and the centre loses its
+ * share (held: kept by Hourpay; already paid: taken back). Optionally a free retake at another centre.
+ */
+export async function voidResult(q: Q, a: any, o: { note: string; actorId: string; freeRetake?: boolean; excludeCentre?: boolean; waitDays?: number }) {
+  await q.query(`UPDATE assessments SET audit_status='voided', audit_note=$2 WHERE id=$1`, [a.id, o.note]);
+  if (a.status === "passed") {
+    await q.query(`UPDATE worker_skills SET vetted_at=NULL, vetted_until=NULL WHERE vetted_assessment_id=$1`, [a.id]);
+    await revokeCertificate(q, { assessmentId: a.id });
+    await markRetake(q, a, { waitDays: o.waitDays ?? 0, excludeCentre: o.excludeCentre ? a.center_id : null, freeRetake: !!o.freeRetake, note: o.note, actorId: o.actorId });
+  }
+  let forfeitedKobo = 0, clawedKobo = 0;
+  if (!a.centre_paid_at) {
+    await payFee(q, a, null); // the whole fee stays with Hourpay: the centre forfeits its share
+    await q.query(`UPDATE assessments SET centre_paid_at=now() WHERE id=$1`, [a.id]);
+    forfeitedKobo = Math.round(((Number(a.fee_kobo) + Number(a.subsidy_kobo ?? 0)) * config.vetting.centreShareBps) / 10_000);
+  } else clawedKobo = await clawBack(q, a);
+  await q.query(`INSERT INTO audit_log (actor_id, action, target, detail) VALUES ($1,'assessment.audit_void',$2,$3::jsonb)`,
+    [o.actorId, a.id, JSON.stringify({ note: o.note, centrePaidAlready: !!a.centre_paid_at, clawedKobo, freeRetake: !!o.freeRetake })]);
+  return { forfeitedKobo, clawedKobo };
+}
+
+export async function notifyVoid(db: Db, a: any, note: string, res: { forfeitedKobo: number; clawedKobo: number }, o: { freeRetake?: boolean; owner?: boolean } = {}) {
+  const info = await db.one(`SELECT c.name AS category, bz.owner_id, bz.name AS centre FROM categories c, businesses bz WHERE c.slug=$1 AND bz.id=$2`, [a.category, a.center_id]);
+  await notify(db, a.user_id, {
+    kind: "safety", title: `Your ${info?.category ?? a.category} practical result was cancelled`, chat: true, outside: "always", link: `/grow/assessments/${a.id}`,
+    body: `Hourpay audited it and couldn't accept it: ${note}${a.status === "passed" ? " Your vetting for this skill has been removed." : ""}`
+      + (a.status === "passed" ? ` You can book again at a different centre${o.freeRetake ? ", free of charge" : ""}.` : " You can book the assessment again."),
+    ref: `audit-void:${a.id}`,
+  });
+  if (o.owner !== false && info?.owner_id) await notify(db, info.owner_id, {
+    kind: "payment", title: `A practical at ${info.centre} was voided in audit`, chat: true, outside: "always", link: "/business",
+    body: `${note}${res.forfeitedKobo ? " The centre's share of the fee is forfeited." : ""}${res.clawedKobo ? ` The ₦${(res.clawedKobo / 100).toLocaleString("en-NG")} share already paid has been taken back.` : ""} Repeated voided results can lead to suspension.`,
+    ref: `audit-void-centre:${a.id}`,
+  });
+}
+
+/**
+ * Staff take back a worker's vetting (complaints, false accreditation): the badge and certificate go, and the worker
+ * waits before re-assessment, maybe not at the same centre, maybe free.
+ */
+export async function revokeVetting(q: Q, o: { userId: string; category: string; reason: string; actorId: string; waitDays: number; excludeCentre: boolean; freeRetake: boolean }) {
+  const ws = await q.one(`SELECT vetted_assessment_id FROM worker_skills WHERE user_id=$1 AND category=$2`, [o.userId, o.category]);
+  await q.query(`UPDATE worker_skills SET vetted_until=NULL WHERE user_id=$1 AND category=$2`, [o.userId, o.category]);
+  await revokeCertificate(q, { userId: o.userId, category: o.category });
+  const a = ws?.vetted_assessment_id ? await q.one(`SELECT * FROM assessments WHERE id=$1`, [ws.vetted_assessment_id]) : null;
+  if (a) {
+    await q.query(`UPDATE assessments SET revoked_at=now() WHERE id=$1`, [a.id]);
+    await markRetake(q, a, { waitDays: o.waitDays, excludeCentre: o.excludeCentre && a.center_id ? a.center_id : null, freeRetake: o.freeRetake, note: o.reason, actorId: o.actorId });
+  }
+  await q.query(`INSERT INTO vetting_overrides (user_id, category, action, reason, admin_id) VALUES ($1,$2,'revoke',$3,$4)`, [o.userId, o.category, o.reason, o.actorId]);
+  await q.query(`INSERT INTO audit_log (actor_id, action, target, detail) VALUES ($1,$2,$3,$4)`,
+    [o.actorId, `vetting.revoke:${o.category}`, o.userId, JSON.stringify({ reason: o.reason, waitDays: o.waitDays, excludeCentre: o.excludeCentre, freeRetake: o.freeRetake, assessmentId: a?.id ?? null })]);
+  return { assessment: a };
+}
+
+export async function notifyRevoked(db: Db, o: { userId: string; category: string; reason: string; waitDays: number; excludeCentre: boolean; freeRetake: boolean; fromCentre: boolean }) {
+  const cat = (await db.one(`SELECT name FROM categories WHERE slug=$1`, [o.category]))?.name ?? o.category;
+  const when = o.waitDays ? `from ${new Date(Date.now() + o.waitDays * 86_400_000).toLocaleDateString("en-NG", { day: "numeric", month: "long" })}` : "now";
+  await notify(db, o.userId, {
+    kind: "safety", title: `Your ${cat} vetting was removed`, chat: true, outside: "always", link: "/grow?tab=vetted", ref: `vetting:${o.userId}:${o.category}:revoke:${Date.now()}`,
+    body: `${o.reason} You can take the assessment again ${when}${o.excludeCentre && o.fromCentre ? " at a different centre" : ""}${o.freeRetake ? ", free of charge" : ""}.`,
+  });
+}
+
+/** Sweep: tell each candidate once when their retake opens (only if it's still their latest attempt and they aren't vetted). */
+export async function notifyRetakesOpen(db: Db) {
+  const due = await db.query(
+    `SELECT a.id, a.user_id, a.category, c.name FROM assessments a JOIN categories c ON c.slug=a.category
+      WHERE a.status IN ('failed','online_failed') AND a.retake_notified_at IS NULL
+        AND a.decided_at <= now() - make_interval(days => $1::int) AND a.decided_at > now() - interval '60 days'
+        AND NOT EXISTS (SELECT 1 FROM assessments n WHERE n.user_id=a.user_id AND n.category=a.category AND n.created_at > a.created_at AND n.status <> 'cancelled')
+        AND NOT EXISTS (SELECT 1 FROM worker_skills ws WHERE ws.user_id=a.user_id AND ws.category=a.category AND ws.vetted_until > now())
+      LIMIT 200`, [config.vetting.retakeCooldownDays]);
+  for (const a of due) {
+    await db.query(`UPDATE assessments SET retake_notified_at=now() WHERE id=$1`, [a.id]);
+    await notify(db, a.user_id, {
+      kind: "booked", ref: `retake:${a.id}`, title: `You can retake your ${a.name} assessment now`,
+      body: "Look over your last result first: it shows the questions you missed and what the assessor said.", link: `/grow/assessments/${a.id}`,
+    });
+  }
+  return due.length;
+}
+
 /** Sweep: pay centres whose hold has ended and whose result isn't under audit. */
 export async function releaseCentreShares(db: Db) {
   const due = await db.query(
     `SELECT a.*, b.owner_id AS centre_owner FROM assessments a JOIN businesses b ON b.id=a.center_id
       WHERE a.centre_release_at <= now() AND a.centre_paid_at IS NULL AND a.status IN ('passed','failed')
-        AND (a.audit_status IS NULL OR a.audit_status='cleared') LIMIT 100`,
+        AND (a.audit_status IS NULL OR a.audit_status='cleared')
+        AND b.status = 'approved' -- a suspended centre's shares stay frozen until it's reinstated
+      LIMIT 100`,
   );
   for (const a of due) {
     await db.tx(async (q) => {
@@ -137,7 +306,8 @@ export async function releaseCentreShares(db: Db) {
 async function qualifiedFor(q: Q, userId: string, centreId: string, category: string): Promise<boolean> {
   const r = await q.one(
     `SELECT 1 FROM businesses b WHERE b.id=$1 AND $3 = ANY(b.assessment_categories)
-        AND (b.owner_id=$2 OR EXISTS (SELECT 1 FROM centre_assessors ca WHERE ca.business_id=b.id AND ca.user_id=$2 AND ca.status='active' AND $3 = ANY(ca.categories)))`,
+        AND (b.owner_id=$2 OR EXISTS (SELECT 1 FROM centre_assessors ca WHERE ca.business_id=b.id AND ca.user_id=$2 AND ca.status='active' AND $3 = ANY(ca.categories)))
+        AND NOT EXISTS (SELECT 1 FROM assessor_bans x WHERE x.user_id=$2 AND x.lifted_at IS NULL)`,
     [centreId, userId, category]);
   return !!r;
 }
@@ -176,9 +346,71 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
     return out;
   });
 
-  app.get("/v1/assessments", { preHandler: requireUser }, async (req) =>
-    (await db.query(`${SELECT} WHERE a.user_id=$1 ORDER BY a.created_at DESC`, [req.user!.id])).map(view),
-  );
+  /** Courses for a failed trade: the one staff recommended first (if it's still running), then the best nearby. */
+  async function trainingFor(a: any, userId: string) {
+    const pick = a.retake_program_id ? await db.one(
+      `SELECT p.*, c.name AS category_name, b.name AS business_name, b.city, b.state, b.status AS biz_status
+         FROM training_programs p JOIN businesses b ON b.id=p.business_id JOIN categories c ON c.slug=p.category
+        WHERE p.id=$1 AND p.active AND NOT p.admin_paused AND b.status='approved'`, [a.retake_program_id]) : null;
+    const rest = (await programsFor(db, userId, a.category, 3)).filter((p) => p.id !== pick?.id);
+    return [...(pick ? [{ ...programView(pick), recommended: true }] : []), ...rest].slice(0, 3);
+  }
+
+  app.get("/v1/assessments", { preHandler: requireUser }, async (req) => {
+    const rows = await db.query(`${SELECT} WHERE a.user_id=$1 ORDER BY a.created_at DESC`, [req.user!.id]);
+    const seen = new Set<string>(); // newest first: the first row of each trade is its latest attempt
+    // A cancelled (refunded) attempt doesn't replace the one before it.
+    const out = rows.map((a: any) => { const latest = !seen.has(a.category); if (a.status !== "cancelled") seen.add(a.category); return { a, v: view(a, latest) }; });
+    return Promise.all(out.map(async ({ a, v }) => (v.retake ? { ...v, training: await trainingFor(a, req.user!.id) } : v)));
+  });
+
+  /**
+   * Go through a finished attempt: each online question with the candidate's answer and whether it was right, a score
+   * by topic (what to practise before a retake), and the practical's score and the assessor's notes. Questions written
+   * for this candidate show the right answer and why. Questions from the shared bank (AI off) only show right or
+   * wrong, so the bank's answers don't spread.
+   */
+  app.get("/v1/assessments/:id/review", { preHandler: requireUser }, async (req) => {
+    const a = await mine((req.params as any).id, req.user!.id);
+    if (a.status === "online_in_progress") throw conflict("bad_state", "Finish and submit the test first");
+    let online = null;
+    if (a.online_score !== null && a.online_question_ids?.length) {
+      const rows = await db.query(`SELECT id, question, options, answer_index, topic, explanation, source FROM assessment_questions WHERE id = ANY($1::uuid[])`, [a.online_question_ids]);
+      const order = new Map<string, number>((a.online_question_ids as string[]).map((id, i) => [id, i]));
+      rows.sort((x: any, y: any) => order.get(x.id)! - order.get(y.id)!);
+      const answers: Record<string, number> | null = a.online_answers ?? null;
+      const questions = rows.map((r: any, i: number) => {
+        const mineOnly = r.source === "ai"; // written for this attempt: safe to show the answer
+        const yours = answers ? (answers[r.id] ?? null) : null;
+        return {
+          n: i + 1, question: r.question, options: r.options, topic: r.topic ?? null,
+          yourAnswer: yours, correct: answers ? yours === r.answer_index : null,
+          rightAnswer: mineOnly ? r.answer_index : null, explanation: mineOnly ? r.explanation ?? null : null,
+        };
+      });
+      const topics = new Map<string, { topic: string; right: number; total: number }>();
+      for (const q of questions) {
+        const t = topics.get(q.topic ?? "General") ?? { topic: q.topic ?? "General", right: 0, total: 0 };
+        t.total++; if (q.correct) t.right++;
+        topics.set(t.topic, t);
+      }
+      online = {
+        carriedFrom: a.online_carried_from ?? null,
+        score: a.online_score, passMark: a.pass_mark, answersSaved: !!answers, questions,
+        right: answers ? questions.filter((q: any) => q.correct).length : null, total: questions.length,
+        topics: answers ? [...topics.values()].sort((x, y) => x.right / x.total - y.right / y.total) : [],
+        startedAt: a.online_started_at, answersShown: rows.every((r: any) => r.source === "ai"),
+      };
+    }
+    const practical = a.practical_score !== null ? {
+      score: a.practical_score, passMark: a.pass_mark, passed: a.status === "passed", notes: a.assessor_notes,
+      centre: a.center_id ? { name: a.centre_name, city: a.centre_city, state: a.centre_state } : null,
+      at: a.decided_at, slotAt: a.slot_at,
+    } : null;
+    const newer = await db.one(`SELECT 1 FROM assessments WHERE user_id=$1 AND category=$2 AND created_at > $3 AND status <> 'cancelled' LIMIT 1`, [a.user_id, a.category, a.created_at]);
+    const v = view(a, !newer);
+    return { ...v, online, practical, training: v.retake ? await trainingFor(a, req.user!.id) : [] };
+  });
 
   // Pay for an attempt. Money waits in escrow until the result.
   app.post("/v1/assessments", { preHandler: requireUser }, async (req) => {
@@ -201,22 +433,42 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
     const open = await db.one(`SELECT id FROM assessments WHERE user_id=$1 AND category=$2 AND status = ANY($3)`, [u.id, category, OPEN]);
     if (open) throw conflict("assessment_open", "You already have an assessment in progress for this trade", { assessmentId: open.id });
     const lastFail = await db.one(
-      `SELECT decided_at FROM assessments WHERE user_id=$1 AND category=$2 AND status IN ('failed','online_failed') ORDER BY decided_at DESC LIMIT 1`,
+      `SELECT * FROM assessments WHERE user_id=$1 AND category=$2 AND status IN ('failed','online_failed') ORDER BY created_at DESC LIMIT 1`,
       [u.id, category],
     );
-    if (lastFail) {
-      const until = new Date(lastFail.decided_at).getTime() + config.vetting.retakeCooldownDays * 86_400_000;
+    // The latest attempt (a fail, or a pass whose vetting was taken back) sets the wait, any staff offer, and where not to book.
+    const latest = await db.one(`SELECT * FROM assessments WHERE user_id=$1 AND category=$2 AND status <> 'cancelled' ORDER BY created_at DESC LIMIT 1`, [u.id, category]);
+    const gate = latest && (FAILED.includes(latest.status) || undone(latest)) ? latest : lastFail;
+    const offer = gate;
+    if (gate) {
+      const until = retakeFrom(gate).getTime();
       if (until > Date.now()) throw conflict("retake_cooldown", `You can retake this assessment from ${new Date(until).toDateString()}`, { retakeAt: new Date(until).toISOString() });
     }
-    const fee = Number(cat.assessment_fee_kobo);
+    const full = Number(cat.assessment_fee_kobo);
+    const useOffer = offer && offerOpen(offer) ? offer : null;
+    const fee = useOffer ? offerPrice(full, useOffer) : full; // what the candidate pays
+    const subsidy = full - fee;                                  // what Hourpay pays, so the centre's share stays whole
     await assure(db, u, "payment", { amountKobo: fee, shieldKobo: Number(user.shield_kobo) });
     const mode = await effectiveMode(db, cat);
+    const carry = mode === "both" ? await carriedOnline(db, u.id, category) : null;
     const a = await db.tx(async (q) => {
-      const row = await q.one(`INSERT INTO assessments (user_id, category, mode, fee_kobo) VALUES ($1,$2,$3,$4) RETURNING id`, [u.id, category, mode, fee]);
+      const row = carry
+        ? await q.one(
+          `INSERT INTO assessments (user_id, category, mode, fee_kobo, status, online_score, online_question_ids, online_answers, online_started_at, questions_source, online_carried_from)
+           VALUES ($1,$2,'both',$3,'online_passed',$4,$5::uuid[],$6,$7,$8,$9) RETURNING id`,
+          [u.id, category, fee, carry.online_score, carry.online_question_ids, carry.online_answers ? JSON.stringify(carry.online_answers) : null, carry.online_started_at, carry.questions_source, carry.id])
+        : await q.one(`INSERT INTO assessments (user_id, category, mode, fee_kobo) VALUES ($1,$2,$3,$4) RETURNING id`, [u.id, category, mode, fee]);
+      if (gate?.retake_exclude_centre) await q.query(`UPDATE assessments SET exclude_centre_id=$2 WHERE id=$1`, [row.id, gate.retake_exclude_centre]);
+      if (useOffer) {
+        // The offer is used once; cancelling this attempt gives it back (see cancel).
+        const took = await q.one(`UPDATE assessments SET retake_offer_used_by=$2 WHERE id=$1 AND retake_offer_used_by IS NULL RETURNING id`, [useOffer.id, row.id]);
+        if (!took) throw conflict("offer_used", "This offer was just used. Refresh and try again");
+        await q.query(`UPDATE assessments SET offer_from=$2, subsidy_kobo=$3 WHERE id=$1`, [row.id, useOffer.id, subsidy]);
+      }
       try {
-        await post(q, {
-          kind: "assessment_fee", idempotencyKey: `assess:${u.id}:${idem}`, refType: "assessment", refId: row.id, memo: `Assessment: ${cat.name}`,
-          lines: [{ account: userAvail(u.id), amountKobo: -fee }, { account: assessmentEscrow(row.id), amountKobo: fee }],
+        if (fee + (useOffer ? subsidy : 0) > 0) await post(q, {
+          kind: "assessment_fee", idempotencyKey: `assess:${u.id}:${idem}`, refType: "assessment", refId: row.id, memo: `Assessment: ${cat.name}${useOffer ? (fee ? " (discounted retake)" : " (free retake)") : ""}`,
+          lines: [{ account: userAvail(u.id), amountKobo: -fee }, ...(useOffer && subsidy ? [{ account: platform("assessment_promos"), amountKobo: -subsidy }] : []), { account: assessmentEscrow(row.id), amountKobo: fee + (useOffer ? subsidy : 0) }],
         });
       } catch (e) {
         if (e instanceof ApiError && e.code === "insufficient_funds") throw conflict("insufficient_funds", `Add ₦${(fee / 100).toLocaleString()} to your wallet to pay for this assessment`, e.extra);
@@ -244,20 +496,25 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
           ? "You missed this practical, so it can't be cancelled. Reschedule it instead"
           : `Bookings can be cancelled up to ${config.vetting.cancelBookingHours} hours before. You can still reschedule`);
       }
-      if (a.mode === "both") {
+      if (a.mode === "both" && !a.online_carried_from) {
         // The online part is done, so there's nothing to refund: free the slot and let them book again later.
         await db.query(`UPDATE assessments SET status='online_passed', center_id=NULL, slot_at=NULL, checkin_code=NULL WHERE id=$1 AND status='booked'`, [a.id]);
         return { status: "online_passed", refundedKobo: 0 };
       }
-    } else if (a.status !== "paid") throw conflict("bad_state", "This assessment has already started and can't be refunded");
+    } else if (a.status !== "paid" && !(a.status === "online_passed" && a.online_carried_from)) {
+      throw conflict("bad_state", "This assessment has already started and can't be refunded");
+    }
     await db.tx(async (q) => {
-      await q.query(`UPDATE assessments SET status='cancelled', decided_at=now(), checkin_code=NULL WHERE id=$1 AND status IN ('paid','booked')`, [a.id]);
-      if (Number(a.fee_kobo) > 0) {
+      await q.query(`UPDATE assessments SET status='cancelled', decided_at=now(), checkin_code=NULL WHERE id=$1 AND status IN ('paid','booked','online_passed')`, [a.id]);
+      const subsidy = Number(a.subsidy_kobo ?? 0);
+      if (Number(a.fee_kobo) + subsidy > 0) {
         await post(q, {
           kind: "assessment_refund", idempotencyKey: `assess-refund:${a.id}`, refType: "assessment", refId: a.id, memo: "Assessment refunded",
-          lines: [{ account: assessmentEscrow(a.id), amountKobo: -Number(a.fee_kobo) }, { account: userAvail(a.user_id), amountKobo: Number(a.fee_kobo) }],
+          lines: [{ account: assessmentEscrow(a.id), amountKobo: -(Number(a.fee_kobo) + subsidy) }, { account: userAvail(a.user_id), amountKobo: Number(a.fee_kobo) },
+            ...(subsidy ? [{ account: platform("assessment_promos"), amountKobo: subsidy }] : [])],
         });
       }
+      if (a.offer_from) await q.query(`UPDATE assessments SET retake_offer_used_by=NULL WHERE id=$1 AND retake_offer_used_by=$2`, [a.offer_from, a.id]);
     });
     return { status: "cancelled", refundedKobo: Number(a.fee_kobo) };
   });
@@ -358,16 +615,16 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
     const passed = score >= a.pass_mark;
     await db.tx(async (q) => {
       if (!passed) {
-        await q.query(`UPDATE assessments SET status='online_failed', online_score=$2, decided_at=now() WHERE id=$1`, [a.id, score]);
+        await q.query(`UPDATE assessments SET status='online_failed', online_score=$2, decided_at=now(), online_answers=$3 WHERE id=$1`, [a.id, score, JSON.stringify(answers)]);
         await settle(q, a, false, null);
       } else if (a.mode === "online") {
-        await q.query(`UPDATE assessments SET status='passed', online_score=$2, decided_at=now() WHERE id=$1`, [a.id, score]);
+        await q.query(`UPDATE assessments SET status='passed', online_score=$2, decided_at=now(), online_answers=$3 WHERE id=$1`, [a.id, score, JSON.stringify(answers)]);
         await settle(q, a, true, null);
       } else {
-        await q.query(`UPDATE assessments SET status='online_passed', online_score=$2 WHERE id=$1`, [a.id, score]);
+        await q.query(`UPDATE assessments SET status='online_passed', online_score=$2, online_answers=$3 WHERE id=$1`, [a.id, score, JSON.stringify(answers)]);
       }
     });
-    return { score, passed, passMark: a.pass_mark, late, correct, total: key.length, next: passed && a.mode === "both" ? "book" : null };
+    return { score, passed, passMark: a.pass_mark, late, correct, total: key.length, next: passed && a.mode === "both" ? "book" : null, retakeAt: passed ? null : retakeAt(new Date()).toISOString() };
   });
 
   // ---- Physical practical at an approved centre ----
@@ -414,6 +671,7 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
     }
     const c = await db.one(`SELECT id, owner_id FROM businesses WHERE id=$1 AND status='approved' AND offers_assessment AND $2 = ANY(assessment_categories)`, [b.centreId, a.category]);
     if (!c) throw bad("That centre doesn't assess this trade");
+    if (a.exclude_centre_id === c.id) throw conflict("centre_excluded", "This retake has to be at a different centre. Choose another one");
     // Conflict of interest: nobody is assessed at a centre they own.
     if (c.owner_id === req.user!.id) throw forbidden("You can't be assessed at your own centre. Choose another centre");
     // Several practicals at the same centre at the same time is one visit; at different centres they must be 3 h apart.
@@ -475,7 +733,8 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
   const myCentreIds = async (userId: string) =>
     (await db.query(
       `SELECT b.id FROM businesses b WHERE b.status='approved' AND b.offers_assessment
-          AND (b.owner_id=$1 OR EXISTS (SELECT 1 FROM centre_assessors ca WHERE ca.business_id=b.id AND ca.user_id=$1 AND ca.status='active'))`,
+          AND (b.owner_id=$1 OR EXISTS (SELECT 1 FROM centre_assessors ca WHERE ca.business_id=b.id AND ca.user_id=$1 AND ca.status='active'))
+          AND NOT EXISTS (SELECT 1 FROM assessor_bans x WHERE x.user_id=$1 AND x.lifted_at IS NULL)`,
       [userId])).map((r) => r.id as string);
 
   // Centres where this user is a named assessor (not the owner): they get the centre console too.
@@ -551,6 +810,7 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
     if (!u) throw bad("Nobody on Hourpay has that number yet. Ask them to sign up and verify their identity first");
     if (u.id === b.owner_id) throw bad("You're already an assessor as the owner");
     if (u.kyc_level < 1) throw bad(`${u.name ?? "They"} need to verify their identity (NIN and face) before they can assess`);
+    if (await db.one(`SELECT 1 FROM assessor_bans WHERE user_id=$1 AND lifted_at IS NULL`, [u.id])) throw conflict("assessor_banned", `Hourpay has barred ${u.name ?? "this person"} from assessing`);
     await db.query(
       `INSERT INTO centre_assessors (business_id, user_id, added_by, categories) VALUES ($1,$2,$3,$4)
        ON CONFLICT (business_id, user_id) DO UPDATE SET status='active', added_by=$3, created_at=now(), categories=$4`, [b.id, u.id, req.user!.id, trades]);
@@ -634,7 +894,9 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
     }
     await assure(db, req.user!, "assessor_result");
     // Random audit for some passes; every centre share is held for a while either way.
-    const audit = b.passed && Math.random() * 10_000 < config.vetting.auditSampleBps ? "pending" : null;
+    // A centre back from suspension is on probation: every result (pass or fail) is audited.
+    const probation = Number((await db.one(`SELECT probation_left FROM businesses WHERE id=$1`, [a.center_id]))?.probation_left ?? 0) > 0;
+    const audit = probation || (b.passed && Math.random() * 10_000 < config.vetting.auditSampleBps) ? "pending" : null;
     await db.tx(async (q) => {
       await q.query(
         `UPDATE assessments SET status=$2, practical_score=$3, assessor_notes=$4, assessor_id=$5, decided_at=now(),
@@ -642,6 +904,7 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
         [a.id, b.passed ? "passed" : "failed", b.score, b.notes, req.user!.id, config.vetting.centreHoldDays, audit],
       );
       await settle(q, a, b.passed, a.centre_owner);
+      if (probation) await q.query(`UPDATE businesses SET probation_left = probation_left - 1 WHERE id=$1 AND probation_left > 0`, [a.center_id]);
       await q.query(`INSERT INTO audit_log (actor_id, action, target) VALUES ($1,'assessment.result',$2)`, [req.user!.id, a.id]);
     });
     return { status: b.passed ? "passed" : "failed" };
@@ -659,7 +922,7 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
               count(a.id) FILTER (WHERE a.status='passed')::int AS passes,
               count(a.id) FILTER (WHERE a.audit_status='pending')::int AS audits_pending,
               count(a.id) FILTER (WHERE a.audit_status='voided')::int AS voided,
-              COALESCE(sum(a.fee_kobo) FILTER (WHERE a.status IN ('passed','failed') AND a.centre_paid_at IS NULL AND a.audit_status IS DISTINCT FROM 'voided'),0)::bigint AS held_kobo,
+              COALESCE(sum(a.fee_kobo + a.subsidy_kobo) FILTER (WHERE a.status IN ('passed','failed') AND a.centre_paid_at IS NULL AND a.audit_status IS DISTINCT FROM 'voided'),0)::bigint AS held_kobo,
               count(DISTINCT a.assessor_id)::int AS assessors,
               (SELECT avg(r.rating)::float FROM reviews r JOIN engagements e ON e.id=r.engagement_id JOIN jobs j ON j.id=e.job_id
                  JOIN assessments p ON p.user_id=e.worker_id AND p.category=j.category AND p.center_id=b.id AND p.status='passed'
@@ -689,6 +952,47 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
     };
   });
 
+  /**
+   * After a fail: make the next attempt free or cheaper, let it start before the wait ends, and recommend a course.
+   * Hourpay pays the difference, so the centre's share is the same as for a full fee. kind "none" withdraws an unused offer.
+   */
+  app.post("/v1/admin/assessments/:id/retake-offer", { preHandler: requireAdmin }, async (req) => {
+    const b = z.object({
+      kind: z.enum(["free", "discount", "none"]), discountPct: z.number().int().min(5).max(95).optional(),
+      openNow: z.boolean().default(false), programId: z.string().uuid().nullable().optional(),
+      note: z.string().trim().min(10, "Say why, in at least 10 characters (the candidate sees it)").max(300),
+      validDays: z.number().int().min(1).max(180).default(60),
+    }).parse(req.body);
+    const a = await db.one(`${SELECT} WHERE a.id=$1`, [(req.params as any).id]);
+    if (!a) throw notFound("Assessment");
+    if (!FAILED.includes(a.status) && !undone(a)) throw conflict("bad_state", "Only a failed attempt, or one whose vetting was taken back, can get a retake offer");
+    const newer = await db.one(`SELECT 1 FROM assessments WHERE user_id=$1 AND category=$2 AND created_at > $3 AND status <> 'cancelled' LIMIT 1`, [a.user_id, a.category, a.created_at]);
+    if (newer || a.retake_offer_used_by) throw conflict("already_retaken", "The candidate has already started another attempt");
+    if (b.kind === "discount" && !b.discountPct) throw bad("Choose the discount");
+    if (b.programId) {
+      const p = await db.one(`SELECT 1 FROM training_programs p JOIN businesses x ON x.id=p.business_id WHERE p.id=$1 AND p.category=$2 AND p.active AND x.status='approved'`, [b.programId, a.category]);
+      if (!p) throw bad("Choose a running course for this skill");
+    }
+    if (b.kind === "none") {
+      await db.query(`UPDATE assessments SET retake_discount_pct=NULL, retake_open_now=false, retake_program_id=NULL, retake_offer_note=NULL, retake_offer_by=NULL, retake_offer_at=NULL, retake_offer_until=NULL WHERE id=$1`, [a.id]);
+      await db.query(`INSERT INTO audit_log (actor_id, action, target, detail) VALUES ($1,'assessment.retake_offer_withdrawn',$2,$3)`, [req.user!.id, a.id, JSON.stringify({ note: b.note })]);
+      return { offer: null };
+    }
+    const pct = b.kind === "free" ? 100 : b.discountPct!;
+    const r = await db.one(
+      `UPDATE assessments SET retake_discount_pct=$2, retake_open_now=$3, retake_not_before = CASE WHEN $3 THEN NULL ELSE retake_not_before END, retake_program_id=$4, retake_offer_note=$5, retake_offer_by=$6, retake_offer_at=now(),
+              retake_offer_until = now() + make_interval(days => $7::int) WHERE id=$1 RETURNING *`,
+      [a.id, pct, b.openNow, b.programId ?? null, b.note, req.user!.id, b.validDays]);
+    await db.query(`INSERT INTO audit_log (actor_id, action, target, detail) VALUES ($1,'assessment.retake_offer',$2,$3)`, [req.user!.id, a.id, JSON.stringify({ pct, openNow: b.openNow, programId: b.programId ?? null, note: b.note })]);
+    const price = offerPrice(Number(a.category_fee_kobo), r);
+    await notify(db, a.user_id, {
+      kind: "booked", ref: `retake-offer:${a.id}:${Date.now()}`, link: `/grow/assessments/${a.id}/review`,
+      title: pct === 100 ? `Your ${a.category_name} retake is free` : `${pct}% off your ${a.category_name} retake`,
+      body: `${b.note}${b.openNow ? " You can retake now." : ""}${pct < 100 ? ` It's ₦${(price / 100).toLocaleString("en-NG")} instead of ₦${(Number(a.category_fee_kobo) / 100).toLocaleString("en-NG")}.` : ""}${b.programId ? " We've also picked a course that can help you prepare." : ""}`,
+    });
+    return { offer: view({ ...a, ...r }).retake?.offer ?? null };
+  });
+
   app.get("/v1/admin/assessments/audits", { preHandler: requireAdmin }, async () => {
     const rows = await db.query(
       `${SELECT.replace("SELECT a.*", "SELECT a.*, u.name AS candidate_name, u.phone AS candidate_phone, s.name AS assessor_name")}
@@ -702,38 +1006,22 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
    * comes off, the centre's share is kept by Hourpay, and the candidate isn't refunded.
    */
   app.post("/v1/admin/assessments/:id/audit", { preHandler: requireAdmin }, async (req) => {
-    const b = z.object({ decision: z.enum(["clear", "void"]), note: z.string().trim().min(5).max(500) }).parse(req.body);
+    const b = z.object({ decision: z.enum(["clear", "void"]), note: z.string().trim().min(5).max(500), freeRetake: z.boolean().default(false) }).parse(req.body);
     const a = await db.one(`SELECT * FROM assessments WHERE id=$1`, [(req.params as any).id]);
     if (!a || !a.center_id) throw notFound("Assessment");
     if (!["passed", "failed"].includes(a.status)) throw conflict("bad_state", "Only decided practicals can be audited");
     if (a.audit_status === "voided") throw conflict("bad_state", "Already voided");
+    let res: Awaited<ReturnType<typeof voidResult>> | null = null;
     await db.tx(async (q) => {
       if (b.decision === "clear") {
         await q.query(`UPDATE assessments SET audit_status='cleared', audit_note=$2 WHERE id=$1`, [a.id, b.note]);
+        await q.query(`INSERT INTO audit_log (actor_id, action, target, detail) VALUES ($1,'assessment.audit_clear',$2,$3::jsonb)`, [req.user!.id, a.id, JSON.stringify({ note: b.note })]);
       } else {
-        await q.query(`UPDATE assessments SET audit_status='voided', audit_note=$2 WHERE id=$1`, [a.id, b.note]);
-        await q.query(`UPDATE worker_skills SET vetted_at=NULL, vetted_until=NULL WHERE vetted_assessment_id=$1`, [a.id]);
-        await revokeCertificate(q, { assessmentId: a.id });
-        if (!a.centre_paid_at) {
-          await payFee(q, a, null); // whole fee to Hourpay: the centre forfeits its share
-          await q.query(`UPDATE assessments SET centre_paid_at=now() WHERE id=$1`, [a.id]);
-        }
+        res = await voidResult(q, a, { note: b.note, actorId: req.user!.id, freeRetake: b.freeRetake, excludeCentre: true });
       }
-      await q.query(`INSERT INTO audit_log (actor_id, action, target, detail) VALUES ($1,$2,$3,$4::jsonb)`,
-        [req.user!.id, `assessment.audit_${b.decision}`, a.id, JSON.stringify({ note: b.note, centrePaidAlready: !!a.centre_paid_at })]);
     });
-    if (b.decision === "void") {
-      const info = await db.one(`SELECT c.name AS category, bz.owner_id, bz.name AS centre FROM categories c, businesses bz WHERE c.slug=$1 AND bz.id=$2`, [a.category, a.center_id]);
-      await notify(db, a.user_id, {
-        kind: "safety", title: `Your ${info?.category ?? a.category} practical result was cancelled`, chat: true, outside: "always", link: "/grow?tab=vetted",
-        body: `Hourpay audited it and couldn't accept it: ${b.note}${a.status === "passed" ? " Your vetting for this skill has been removed." : ""} You can book the assessment again.`, ref: `audit-void:${a.id}`,
-      });
-      if (info?.owner_id) await notify(db, info.owner_id, {
-        kind: "payment", title: `A practical at ${info.centre} was voided in audit`, chat: true, outside: "always", link: "/business",
-        body: `${b.note}${a.centre_paid_at ? "" : " The centre's share of the fee is forfeited."} Repeated voided results can lead to suspension.`, ref: `audit-void-centre:${a.id}`,
-      });
-    }
-    return { auditStatus: b.decision === "clear" ? "cleared" : "voided", centrePaidAlready: !!a.centre_paid_at };
+    if (res) await notifyVoid(db, a, b.note, res, { freeRetake: b.freeRetake });
+    return { auditStatus: b.decision === "clear" ? "cleared" : "voided", centrePaidAlready: !!a.centre_paid_at, clawedBackKobo: (res as any)?.clawedKobo ?? 0 };
   });
 
   // Hourpay staff can pick any practical for audit (e.g. after a complaint) while the centre's share is still held.

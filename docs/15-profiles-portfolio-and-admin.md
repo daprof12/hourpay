@@ -2,7 +2,7 @@
 
 ## 1. Public profiles (`/p/<handle>`)
 
-Every user gets a shareable profile link as soon as they set their name (older accounts get one the first time they're listed to a hirer) (e.g. `hourpay.ng/p/tunde-dd96`). They can change the handle (3–30 letters, numbers or dashes) and share it with the phone's share sheet (WhatsApp, Instagram) or copy it into a CV.
+Every user gets a shareable profile link as soon as they set their name (older accounts get one the first time they're listed to a hirer) (e.g. `hourpay.live/p/tunde-dd96`). They can change the handle (3–30 letters, numbers or dashes) and share it with the phone's share sheet (WhatsApp, Instagram) or copy it into a CV.
 
 **On the page:** name, headline, about, city, "ID verified", rating and jobs done, skills with hourly rates, **Vetted** stamps and per-skill jobs and rating, the **earned portfolio** (section 2), their record **as a hirer**, training completed (linked to the provider), and businesses they run.
 
@@ -119,6 +119,23 @@ It matches every word typed against the skill's name, its group and common every
 | Support inbox | WhatsApp tickets |
 
 Every admin change is written to `audit_log`.
+
+## 6a. Taking vetting back, and holding centres to account
+
+**Badges to review** (Admin → Vetting). A sweep opens a review when a vetted worker gets `complaintsForReview` (2) or more problems in that skill since they were vetted (or since the last review): upheld disputes (refund or part pay), no-shows, open disputes, and 1-2 star hirer ratings. Staff see the evidence and decide:
+- **Keep**: the badge stays; only new complaints can reopen it.
+- **Revoke**: the badge and certificate go (the public certificate link says revoked). Staff choose the wait before re-assessment (default 30 days), whether the retake must be at a different centre, and whether Hourpay pays for it. Ticking **The centre got it wrong** also voids the centre's result, so the centre loses its share (or repays it).
+
+Remove badge in Vetting has the same options. Every decision needs a reason, is logged, and the worker is told.
+
+**Centres** (Admin → Centres & audits → open a centre):
+- **Void a result** (audit queue): the badge comes off; a held share is forfeited, a paid share is taken back from the owner's wallet. Anything the wallet can't cover is owed (the `clawback_due` account).
+- **Re-check its passes**: for false accreditation, every pass in a date range (optionally one assessor's). *Review each* puts still-vetted workers in the badge queue; *Void all* voids them in one go, each worker getting a free retake at another centre.
+- **Bar from assessing**: the person can't check in or record results at any centre, and centres can't add them. Lifting the bar needs a note.
+- **Suspend**: no new candidates; held shares freeze (the payout sweep skips suspended centres); booked candidates are told and can book elsewhere or cancel for a refund. Staff set the conditions for coming back.
+- **Reinstate**: only when staff have marked every condition met and nothing is owed (the owner repays from Business). The centre then works on probation: its next `probationResults` (20) results are all audited before it's paid.
+
+Owners see the conditions, what they owe and what's frozen on their Business page, and can say what they did for each condition.
 
 ## 7. API
 

@@ -1,11 +1,13 @@
 import type { FastifyInstance } from "fastify";
-import { releaseCentreShares } from "./assessments.js";
+import { notifyRetakesOpen, releaseCentreShares } from "./assessments.js";
+import { openComplaintReviews } from "./integrity.js";
 import { z } from "zod";
 import type { Db, Q } from "../db.js";
 import { config } from "../config.js";
 import { feesOf, JOB_FEES, type Fees } from "../lib/fees.js";
 import { ApiError, bad, bps, conflict, forbidden, haversineM, notFound, randomDigits, rotatingCode, verifyRotatingCode } from "../lib/util.js";
 import { requireUser } from "./auth.js";
+import { hasAfterProof } from "./media.js";
 import { assure } from "./liveness/policy.js";
 import { engEscrow, platform, post, userAvail, balance, userDebt } from "./ledger.js";
 import { textUser } from "./outreach.js";
@@ -30,7 +32,7 @@ async function paidNotice(db: Db, r: any) {
 export async function loadShift(q: Q, shiftId: string, lock = false) {
   const s = await q.one(
     `SELECT s.*, e.worker_id, e.hirer_id, e.rate_kobo, e.hours_per_day, e.pay_type, e.days AS eng_days, e.qr_secret, e.job_id, e.status AS eng_status,
-            j.lat, j.lng, j.payment_rule, j.auto_hours, j.title, j.payment_method, j.work_mode, c.high_safety, ${JOB_FEES}
+            j.lat, j.lng, j.payment_rule, j.auto_hours, j.title, j.payment_method, j.work_mode, j.proof_required, c.high_safety, ${JOB_FEES}
        FROM shifts s JOIN engagements e ON e.id=s.engagement_id JOIN jobs j ON j.id=e.job_id JOIN categories c ON c.slug=j.category
       WHERE s.id=$1 ${lock ? "FOR UPDATE OF s" : ""}`,
     [shiftId],
@@ -303,6 +305,9 @@ export function workRoutes(app: FastifyInstance, db: Db) {
     const remote = s.work_mode === "remote";
     if (remote && (b.workLog ?? "").length < 20) throw bad("Say what you did today in at least 20 characters, so the hirer can approve it");
     if (!remote && (b.lat === undefined || b.lng === undefined)) throw bad("Turn on location to clock out");
+    if (s.proof_required && !remote && !(await hasAfterProof(db, s.id, s.worker_id))) {
+      throw new ApiError(400, "proof_required", "This hirer asked for proof. Add at least one after photo or video of the finished work, then clock out");
+    }
     if (remote) await db.query(`UPDATE shifts SET work_log=$2, work_links=$3 WHERE id=$1`, [s.id, b.workLog, b.workLinks]);
     const now = new Date();
     // Dev/demo only: simulate a worked duration so the payment flow can be tried without waiting hours.
@@ -470,6 +475,8 @@ export async function runSweeps(db: Db) {
     await notifyContacts(db, x.worker_id, "no_response", { shiftId: x.id });
   }
   const centresPaid = await releaseCentreShares(db);
+  await notifyRetakesOpen(db);
+  await openComplaintReviews(db);
   return { autoApproved: due.length, handshakesTimedOut: timedOut.length, noShows: missed.length, safetyChecks: ask.length, escalated: silent.length, centresPaid, rescheduleExpired };
 }
 

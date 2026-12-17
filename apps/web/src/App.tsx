@@ -20,7 +20,7 @@ import { WalletAdded } from "./PayIn";
 import { Me, Support } from "./pages/Me";
 import { AdminShell } from "./AdminShell";
 import { Landing } from "./pages/Landing";
-import { AssessmentPage, Grow, TestPage } from "./pages/Grow";
+import { AssessmentPage, Grow, ReviewPage, TestPage } from "./pages/Grow";
 import { AdminBusinesses, BusinessConsole } from "./pages/Business";
 import { PublicBusiness, PublicProfile } from "./pages/Profile";
 import { PrivacyPage, TermsPage } from "./pages/Legal";
@@ -327,6 +327,7 @@ function Root() {
         <Route path="/grow" element={<Gate><Grow /></Gate>} />
         <Route path="/grow/assessments/:id" element={<Gate><AssessmentPage /></Gate>} />
         <Route path="/grow/assessments/:id/test" element={<Gate><TestPage /></Gate>} />
+        <Route path="/grow/assessments/:id/review" element={<Gate><ReviewPage /></Gate>} />
         <Route path="/business" element={<Gate><BusinessConsole /></Gate>} />
         {/* Admin: its own area and layout, outside the worker/hirer app. */}
         <Route path="/admin" element={<AdminShell><AdminOverview /></AdminShell>} />

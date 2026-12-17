@@ -91,6 +91,37 @@ describe("AI-written online tests", () => {
     expect(r.body.passed).toBe(false);
   });
 
+  it("after the test: the candidate reviews each answer, sees what to practise, and waits for the retake", async () => {
+    const [a] = (await call(worker, "GET", "/v1/assessments")).body;
+    expect(a).toMatchObject({ status: "online_failed", review: { online: true, practical: false }, retake: { open: false, cooldownDays: config.vetting.retakeCooldownDays } });
+    expect(new Date(a.retake.at).getTime()).toBeGreaterThan(Date.now() + 6 * 86_400_000);
+    const r = (await call(worker, "GET", `/v1/assessments/${a.id}/review`)).body;
+    expect(r.online).toMatchObject({ score: 0, answersSaved: true, right: 0, total: config.vetting.onlineQuestions, answersShown: true });
+    const q = r.online.questions[0];
+    expect(q).toMatchObject({ n: 1, correct: false, explanation: "Because it is safe.", topic: expect.stringMatching(/^Topic/) });
+    expect(q.options[q.rightAnswer]).toBe("Right way"); // written for this attempt: the right answer is shown
+    expect(q.yourAnswer).not.toBe(q.rightAnswer);
+    expect(r.online.topics[0]).toMatchObject({ right: 0, total: 1 });
+    expect(r.practical).toBeNull();
+    // Retaking early is refused with the time it opens.
+    const early = await call(worker, "POST", "/v1/assessments", { category: "accountant" }, idem("early"));
+    expect([early.status, early.body.code, early.body.retakeAt]).toEqual([409, "retake_cooldown", a.retake.at]);
+    // Shared-bank questions only say right or wrong, so the bank's answers don't spread.
+    await db.query(`UPDATE assessment_questions SET source='bank' WHERE id=$1`, [(await db.one(`SELECT online_question_ids[1] AS id FROM assessments WHERE id=$1`, [a.id])).id]);
+    const bank = (await call(worker, "GET", `/v1/assessments/${a.id}/review`)).body.online;
+    expect(bank.questions[0]).toMatchObject({ correct: false, rightAnswer: null, explanation: null });
+    expect(bank.answersShown).toBe(false);
+    await db.query(`UPDATE assessment_questions SET source='ai' WHERE assessment_id=$1`, [a.id]);
+
+    // When the countdown ends: the retake opens and the candidate is told, once.
+    await db.query(`UPDATE assessments SET decided_at = now() - interval '8 days' WHERE id=$1`, [a.id]);
+    expect((await call(worker, "GET", "/v1/assessments")).body[0].retake.open).toBe(true);
+    await runSweeps(db);
+    await runSweeps(db);
+    const n = await db.query(`SELECT title, link FROM notifications WHERE user_id=$1 AND ref=$2`, [worker.id, `retake:${a.id}`]);
+    expect(n).toEqual([{ title: "You can retake your Accountant assessment now", link: `/grow/assessments/${a.id}` }]);
+  });
+
   it("a retake never repeats questions the candidate has seen", async () => {
     await db.query(`UPDATE assessments SET decided_at = now() - interval '8 days' WHERE user_id=$1`, [worker.id]);
     const a = (await call(worker, "POST", "/v1/assessments", { category: "accountant" }, idem("ai2"))).body;
@@ -258,6 +289,12 @@ describe("assessment centre fraud controls", () => {
     await call(assessor, "POST", "/v1/centre/checkin", { code: await checkIn(cand2, id2) });
     await face(assessor, "assessor_result");
     expect((await call(assessor, "POST", `/v1/centre/assessments/${id2}/result`, { passed: false, score: 35, notes: "Couldn't prepare the wall properly." })).body.status).toBe("failed");
+    // The candidate sees the practical's score and the assessor's notes, and when they can try again.
+    const rv = (await call(cand2, "GET", `/v1/assessments/${id2}/review`)).body;
+    expect(rv.practical).toMatchObject({ score: 35, passed: false, notes: "Couldn't prepare the wall properly.", centre: { name: expect.any(String) } });
+    expect(rv.online).toBeNull();
+    expect(rv.retake.open).toBe(false);
+    expect((await call(assessor, "GET", `/v1/assessments/${id2}/review`)).status).toBe(403); // only the candidate
 
     await db.query(`UPDATE assessments SET centre_release_at = now() - interval '1 minute' WHERE center_id=$1`, [centreId]);
     expect((await runSweeps(db)).centresPaid).toBe(2);
@@ -298,6 +335,61 @@ describe("assessment centre fraud controls", () => {
     const row = q.centres.find((c: any) => c.id === centreId);
     expect(row).toMatchObject({ results: 3, passes: 2, voided: 1, assessors: 1 });
     expect(row.flags).toContain("results_voided");
+    expect(await verifyBalances(db)).toEqual([]);
+  });
+  it("after a fail, staff can make the retake free or cheaper and recommend a course; Hourpay pays the difference", async () => {
+    const failed = (await db.one(`SELECT id FROM assessments WHERE user_id=$1 AND status='failed' ORDER BY decided_at DESC LIMIT 1`, [cand2.id])).id;
+    await db.query(`UPDATE businesses SET offers_training=true WHERE id=$1`, [centreId]); // this centre also runs courses
+    const course = (await call(owner, "POST", `/v1/businesses/${centreId}/programs`, { category: "painter", title: "Wall prep and finishing", description: "Two weeks on filling, sanding and even coats.", mode: "in_person", durationWeeks: 2, priceKobo: 30_000_00 })).body;
+    const offer = { kind: "free", openNow: true, programId: course.id, note: "Our assessor saw good effort; take the wall prep course first." };
+    expect((await call(cand2, "POST", `/v1/admin/assessments/${failed}/retake-offer`, offer)).status).toBe(403);
+    expect((await call(admin, "POST", `/v1/admin/assessments/${failed}/retake-offer`, { ...offer, kind: "discount" })).status).toBe(400); // how much?
+    const made = await call(admin, "POST", `/v1/admin/assessments/${failed}/retake-offer`, offer);
+    expect(made.body.offer).toMatchObject({ free: true, priceKobo: 0, fullPriceKobo: 500000, openedEarly: true });
+    expect((await db.one(`SELECT title FROM notifications WHERE user_id=$1 AND ref LIKE 'retake-offer:%'`, [cand2.id])).title).toBe("Your Painter retake is free");
+
+    const mineNow = async () => (await call(cand2, "GET", "/v1/assessments")).body.find((x: any) => x.id === failed);
+    const seen = await mineNow();
+    expect(seen.retake).toMatchObject({ open: true, offer: { free: true, priceKobo: 0, note: offer.note } }); // opened early
+    expect(seen.training[0]).toMatchObject({ id: course.id, recommended: true, title: "Wall prep and finishing" });
+    expect((await call(cand2, "GET", `/v1/assessments/${failed}/review`)).body.training[0].id).toBe(course.id);
+
+    // The free retake: the candidate pays nothing; Hourpay puts in the whole fee.
+    const w0 = await balance(db, "user", cand2.id, "available");
+    const promos = () => balance(db, "platform", "hourpay", "assessment_promos");
+    const r1 = (await call(cand2, "POST", "/v1/assessments", { category: "painter" }, idem("offer-1"))).body;
+    expect(r1).toMatchObject({ feeKobo: 0, subsidyKobo: 500000, offerFrom: failed });
+    expect(await balance(db, "user", cand2.id, "available")).toBe(w0);
+    expect(await promos()).toBe(-500000);
+    expect((await call(admin, "POST", `/v1/admin/assessments/${failed}/retake-offer`, offer)).body.code).toBe("already_retaken");
+    // Cancelling gives Hourpay its money back and the candidate the offer back.
+    expect((await call(cand2, "POST", `/v1/assessments/${r1.id}/cancel`)).body).toEqual({ status: "cancelled", refundedKobo: 0 });
+    expect(await promos()).toBe(0);
+    expect((await mineNow()).retake.offer).toMatchObject({ free: true });
+
+    // Take it: the centre's share is the same as for a full fee.
+    const r2 = (await call(cand2, "POST", "/v1/assessments", { category: "painter" }, idem("offer-2"))).body;
+    await call(cand2, "POST", `/v1/assessments/${r2.id}/book`, { centreId, slotAt: new Date(Date.now() + 40 * 60_000).toISOString() });
+    await call(assessor, "POST", "/v1/centre/checkin", { code: await checkIn(cand2, r2.id) });
+    await face(assessor, "assessor_result");
+    expect((await call(assessor, "POST", `/v1/centre/assessments/${r2.id}/result`, { passed: false, score: 55, notes: "Better prep, but the second coat was patchy." })).body.status).toBe("failed");
+    const ownerBefore = await balance(db, "user", owner.id, "available");
+    await db.query(`UPDATE assessments SET centre_release_at = now() - interval '1 minute' WHERE id=$1`, [r2.id]);
+    await runSweeps(db);
+    expect(await balance(db, "user", owner.id, "available")).toBe(ownerBefore + Math.round(500000 * config.vetting.centreShareBps / 10_000));
+
+    // A discount on the next one, without skipping the wait.
+    const half = await call(admin, "POST", `/v1/admin/assessments/${r2.id}/retake-offer`, { kind: "discount", discountPct: 40, note: "Close to a pass. 40% off your next try.", programId: null });
+    expect(half.body.offer).toMatchObject({ discountPct: 40, free: false, priceKobo: 300000, openedEarly: false });
+    const list = (await call(admin, "GET", "/v1/admin/assessments?category=painter")).body;
+    expect(list.find((x: any) => x.id === r2.id)).toMatchObject({ canOffer: true, retakeOffer: { discountPct: 40, used: false }, subsidyKobo: 500000, fromOffer: true });
+    expect((await call(cand2, "POST", "/v1/assessments", { category: "painter" }, idem("offer-3"))).body.code).toBe("retake_cooldown");
+    await db.query(`UPDATE assessments SET decided_at = now() - interval '8 days' WHERE id=$1`, [r2.id]);
+    const w1 = await balance(db, "user", cand2.id, "available");
+    const r3 = (await call(cand2, "POST", "/v1/assessments", { category: "painter" }, idem("offer-4"))).body;
+    expect(r3).toMatchObject({ feeKobo: 300000, subsidyKobo: 200000 });
+    expect(await balance(db, "user", cand2.id, "available")).toBe(w1 - 300000);
+    expect(await promos()).toBe(-700000);
     expect(await verifyBalances(db)).toEqual([]);
   });
 });
@@ -474,6 +566,38 @@ describe("several trades: one visit, each assessed by someone qualified in it", 
     expect((await mine()).booking.cancelRefunds).toBe(false);
     expect((await call(c, "POST", `/v1/assessments/${id}/cancel`)).body).toEqual({ status: "online_passed", refundedKobo: 0 });
     expect(await mine()).toMatchObject({ status: "online_passed", next: "book", centre: null, slotAt: null, onlineScore: 100 });
+    expect(await verifyBalances(db)).toEqual([]);
+
+    // Practical failed: the retake keeps the online pass and is the practical only.
+    await call(c, "POST", "/v1/wallet/dev-fund", { amountKobo: 50_000_00 });
+    await call(c, "POST", `/v1/assessments/${id}/book`, { centreId, slotAt: new Date(Date.now() + 40 * 60_000).toISOString() });
+    await face(c, "assessment_checkin");
+    await call(owner, "POST", "/v1/centre/checkin", { code: (await call(c, "POST", `/v1/assessments/${id}/checkin`)).body.code });
+    await face(owner, "assessor_result");
+    expect((await call(owner, "POST", `/v1/centre/assessments/${id}/result`, { passed: false, score: 40, notes: "Joints leaked under the pressure test." })).body.status).toBe("failed");
+    expect((await mine()).retake).toMatchObject({ open: false, practicalOnly: true });
+    await db.query(`UPDATE assessments SET decided_at = now() - interval '8 days' WHERE id=$1`, [id]);
+    const wallet = async () => (await call(c, "GET", "/v1/wallet")).body.availableKobo;
+    const w0 = await wallet();
+    const re = (await call(c, "POST", "/v1/assessments", { category: "plumber" }, idem("both-2"))).body;
+    expect(re).toMatchObject({ status: "online_passed", next: "book", onlineScore: 100, onlineCarriedFrom: id, review: { online: true } });
+    expect(await wallet()).toBe(w0 - re.feeKobo);
+    expect((await call(c, "POST", `/v1/assessments/${re.id}/online/start`)).status).toBe(409); // no second test
+    expect((await call(c, "GET", `/v1/assessments/${re.id}/review`)).body.online).toMatchObject({ carriedFrom: id, score: 100 });
+    // Nothing of a practical-only retake is used until the practical, so cancelling it refunds it, booked or not.
+    await call(c, "POST", `/v1/assessments/${re.id}/book`, { centreId, slotAt: inDays(3) });
+    expect((await call(c, "GET", "/v1/assessments")).body.find((x: any) => x.id === re.id).booking.cancelRefunds).toBe(true);
+    expect((await call(c, "POST", `/v1/assessments/${re.id}/cancel`)).body).toEqual({ status: "cancelled", refundedKobo: re.feeKobo });
+    expect(await wallet()).toBe(w0);
+    const re2 = (await call(c, "POST", "/v1/assessments", { category: "plumber" }, idem("both-3"))).body;
+    expect(re2.status).toBe("online_passed"); // the failed attempt is still the one that counts
+    expect((await call(c, "POST", `/v1/assessments/${re2.id}/cancel`)).body.refundedKobo).toBe(re2.feeKobo);
+
+    // An online pass older than ${config.vetting.onlinePassCarryDays} days isn't kept: the retake starts with the test again.
+    await db.query(`UPDATE assessments SET online_started_at = now() - interval '200 days' WHERE id=$1`, [id]);
+    expect((await mine()).retake.practicalOnly).toBe(false);
+    const fresh = (await call(c, "POST", "/v1/assessments", { category: "plumber" }, idem("both-4"))).body;
+    expect(fresh).toMatchObject({ status: "paid", next: "start_online", onlineCarriedFrom: null });
     expect(await verifyBalances(db)).toEqual([]);
   });
 });
