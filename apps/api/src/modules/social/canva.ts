@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { createHash, createPublicKey, randomBytes, verify as verifySig } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import "./fonts.js"; // before sharp: it reads the font setup once, when it loads
 import sharp from "sharp";
 import { z } from "zod";
 import type { Db } from "../../db.js";
@@ -9,7 +10,8 @@ import { config } from "../../config.js";
 import { ApiError, bad, conflict, forbidden, notFound } from "../../lib/util.js";
 import { requireAdmin } from "../auth.js";
 import { seal, unseal } from "./accounts.js";
-import { FORMATS, frameJpg, type Format } from "./cards.js";
+import { FORMATS, type Format } from "./cards.js";
+import { clipJpg } from "./video.js";
 import { canvaFile, designImage, type CustomMedia } from "./editor.js";
 
 /**
@@ -120,7 +122,7 @@ async function startEdit(db: Db, userId: string, ref: Ref, want?: "image" | "vid
   if (!designId) {
     const [w, h] = media === "video" ? [1080, 1920] : FORMATS[formatOf(r.card)];
     const bytes = media === "video"
-      ? await sharp(await frameJpg(r.video.frames[0], 0, r.card)).png().toBuffer()
+      ? await sharp(await clipJpg(r.video.frames[0], 0, r.card)).png().toBuffer()
       : await designImage({ card: r.card, custom_media: r.custom_media }, "png", formatOf(r.card), 0);
     const title = `Hourpay: ${String(r.card?.headline ?? r.title ?? "design").replace(/\*/g, "").slice(0, 80)}`;
     const assetId = await uploadAsset(db, userId, bytes, title);

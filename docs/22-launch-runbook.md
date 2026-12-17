@@ -36,7 +36,14 @@ Also set: `NODE_ENV=production`, `WEB_ORIGIN` and `APP_URL` (the public web addr
 `SAFETY_ONCALL_PHONES`, the VAPID keys, `TRUST_PROXY_HOPS` (number of proxies in front of the API, e.g. Cloudflare +
 load balancer = 2), and the `LEGAL_*` company details.
 
-Webhooks to configure in each provider's dashboard (replace the host with your API address):
+**Domain: hourpay.live** (contact: info@hourpay.live). The web container forwards `/v1`, `/webhooks` and `/c/` to
+the API, so one domain serves both: `WEB_ORIGIN`, `APP_URL`, `PUBLIC_URL`, `API_PUBLIC_URL` and
+`SOCIAL_MEDIA_BASE_URL` are all `https://hourpay.live` (`SITE_DOMAIN` and `CONTACT_EMAIL` already default to it).
+In DNS, point `hourpay.live` (and `www`) at the web container, through Cloudflare. For email, verify `hourpay.live`
+in Resend (its SPF, DKIM and DMARC records) and set `EMAIL_FROM=Hourpay <info@hourpay.live>`; set up the `info@`
+inbox with your mail provider (its MX records) so replies arrive.
+
+Webhooks to configure in each provider's dashboard (with one domain, the host is `hourpay.live`):
 
 - Paystack: `https://<api>/v1/webhooks/paystack`
 - Flutterwave: `https://<api>/v1/webhooks/flutterwave`
@@ -49,7 +56,8 @@ The repository builds two containers (GitHub Actions publishes both to `ghcr.io/
 `hourpay-web` on every push to `main`, after typecheck, tests and the web build pass):
 
 - **API** (`apps/api/Dockerfile`): Node 26, runs migrations at start-up, health check `GET /healthz`, port 4000.
-  Needs a persistent volume at `/data/social` for rendered social videos.
+  Needs persistent volumes at `/data/social` (rendered social videos) and `/data/media` (photos, videos and PDFs
+  on jobs, gigs and work days: dispute evidence, so back it up with the database).
 - **Web** (`apps/web/Dockerfile`): the built app on nginx, port 80. Forwards `/v1`, `/webhooks` and `/c/` to the API
   (`API_UPSTREAM`), so the web and API can share one domain.
 - **Database**: managed Postgres 16+ with daily backups and point-in-time recovery.

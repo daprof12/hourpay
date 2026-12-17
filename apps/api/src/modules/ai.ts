@@ -282,6 +282,7 @@ const DESIGN_FIELDS: Record<string, string> = {
   howto: "eyebrow (2-3 words), headline (under 40 characters, one *starred* phrase), items (3-5 steps, each under 55 characters), body (one closing line, under 90 characters).",
   carousel: "eyebrow (2-3 words), slides (4-6 slides: the first is the hook, the middle ones one point each, the last a call to action; headline under 55 characters with one *starred* phrase, body under 100 characters), button (for the last slide).",
   video: "frames (3-5 short on-screen lines, each under 60 characters), headline and body (the card shown mid-video), button, voiceover (35-60 words, read over 12-20 seconds).",
+  asset: "eyebrow (2-4 words, for an email header), headline (under 36 characters, one *starred* phrase), body (under 70 characters), and in button the kind: \"profile\" for a page header or \"email\" for an email header (from the request; profile if it doesn't say).",
   story: "skill (a trade on Hourpay, e.g. Tiler, Caregiver, Event usher), items (3 things the work involves, each under 35 characters), body (how to get vetted for it, under 90 characters), button (e.g. See tiling jobs).",
 };
 

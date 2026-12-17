@@ -95,6 +95,80 @@ describe("social kit layouts", () => {
     }
     expect(elementsIn(cardSvg(by("kit_best_person")))).toContain("stamps");
   });
+
+  it("has every board of the social kit, including the countdown in the kit's design", async () => {
+    const { KIT_POSTS, KIT_DESIGNS } = await import("../src/modules/social/kit.js");
+    const { countdownPost } = await import("../src/modules/social/content.js");
+    const keys = new Set([...KIT_POSTS, ...KIT_DESIGNS].map((p) => p.key));
+    for (const k of ["kit_hire_four_steps", "kit_daily_gigs_three_ways", "kit_info_learn_vetted_hired", "kit_spot_bricklayer", "kit_carousel_cv", "kit_countdown_30", "kit_countdown_19", "kit_countdown_1"]) expect(keys).toContain(k);
+    const pillars = new Set([...KIT_POSTS, ...KIT_DESIGNS].map((p) => p.pillar));
+    for (const c of ["AdPost", "AudienceCards", "BannerImage", "BarGraph", "BestPerson", "BuildLog", "Carousel", "ChartDonut", "Comparison", "CountdownCard", "DailyGigs", "EmailKit", "GettingStarted", "HoursChart", "Infographic", "JobPostCard", "Manifesto", "MythFact", "PartnerPosts", "PidginPosts", "PitchCard", "PledgeCard", "PolicyCard", "ProblemSolution", "QuoteCard", "ShiftDiariesCover", "SkillSpotlight", "StatFigure", "VettedCertificate", "VettedOrNot"]) expect(pillars, c).toContain(c);
+    const t30 = countdownPost("facebook", 30)!.card as any, t1 = countdownPost("facebook", 1)!.card as any;
+    expect(t30).toMatchObject({ template: "launch", ground: "kola", days: 30, eyebrow: "T-30 · Announcement", ask: "Join the waitlist" });
+    expect(t30.line).toContain("*");
+    expect(t1).toMatchObject({ ground: "ochre", line: "Set your alarm. *8am.*", ask: "Follow for launch" });
+    expect(cardSvg(t30)).toContain("DAYS TO GO");
+    expect(cardSvg(t1)).toContain("DAY TO GO");
+  });
+});
+
+describe("canvas editing", () => {
+  const card = { template: "steps", ground: "paper", eyebrow: "How it works", title: "Four steps. *No paperwork.*", steps: ["Add your skills", "Pick shifts near you", "Get paid"], button: "Join Hourpay", stamps: [{ text: "Vetted", kind: "ok" }] };
+  it("tags every field it draws with its path, without changing the design", () => {
+    const tagged = cardSvg(card as any, "square", 0, true);
+    const paths = [...tagged.matchAll(/data-f="([^"]+)"/g)].map((m) => m[1]);
+    expect(paths).toEqual(expect.arrayContaining(["eyebrow", "title", "steps.0", "steps.1", "steps.2", "button"]));
+    expect(tagged).toContain('data-el="logo"');
+    const strip = (x: string) => x.replace(/<g data-(?:f|el)="[^"]*"(?: data-o="1")?>/g, "").replace(/<\/?g[^>]*>/g, "");
+    expect(strip(tagged)).toBe(strip(cardSvg(card as any)));
+    expect(cardSvg(card as any)).not.toContain("data-f="); // posted images carry no tags unless something was moved
+  });
+  it("applies moves and resizes to the posted image", () => {
+    const moved = cardSvg({ ...card, style: { nudge: { title: { dx: 40, dy: -20, s: 1.2 }, "steps.1": { dy: 30 } } } } as any);
+    expect(moved).toMatch(/data-f="title" transform="translate\(40 -20\) translate\([\d.]+ [\d.]+\) scale\(1\.2\)/);
+    expect(moved).toContain('data-f="steps.1" transform="translate(0 30)"');
+    expect(moved).not.toContain('data-f="steps.0" transform');
+  });
+  it("draws the tagged design for the editor and saves moves, within limits", async () => {
+    const r = await call(admin, "POST", "/v1/admin/social/render", { card, as: "svg" });
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ width: 1080, height: 1080 });
+    expect(r.body.svg).toContain('data-f="steps.2"');
+    expect(r.body.elements).toContain("logo");
+    expect((await call(other, "POST", "/v1/admin/social/render", { card, as: "svg" })).status).toBe(403);
+    const lib = await db.one(`SELECT id, card FROM social_library WHERE key='kit_hire_four_steps'`);
+    const ok = await call(admin, "PATCH", `/v1/admin/social/library/${lib.id}`, { card: { ...lib.card, style: { nudge: { title: { dx: 12, dy: 8, s: 0.9 } } } } });
+    expect(ok.status).toBe(200);
+    expect((await db.one(`SELECT card FROM social_library WHERE id=$1`, [lib.id])).card.style.nudge.title).toEqual({ dx: 12, dy: 8, s: 0.9 });
+    for (const bad of [{ title: { s: 5 } }, { title: { dx: 1, colour: "red" } }, { "../x": { dx: 1 } }]) {
+      expect((await call(admin, "PATCH", `/v1/admin/social/library/${lib.id}`, { card: { ...lib.card, style: { nudge: bad } } })).status).toBe(400);
+    }
+  });
+  it("makes the layout's own texts editable: the heading, the sub-line and the button of a jobs card", async () => {
+    const jobs = { template: "jobs", day: "2026-12-13", total: 2, jobs: [
+      { title: "Install 5 kVA inverter", pay: "₦5,000/hr", area: "Lekki Phase 2", hours: "8h/day", when: "Sun 13 Dec" },
+      { title: "Deep clean of a flat", pay: "₦3,000/hr", area: "Lekki Phase 1", hours: "6h/day", when: "Sun 13 Dec" }] };
+    const tagged = cardSvg(jobs as any, "square", 0, true);
+    const fixed = Object.fromEntries([...tagged.matchAll(/data-f="copy\.(t[0-9a-f]{8})" data-copy="([^"]*)"/g)].map((m) => [m[2], m[1]]));
+    expect(Object.keys(fixed)).toEqual(expect.arrayContaining(["*2* paid jobs near you", "Today on Hourpay · No CV · Paid by the hour", "Apply on the Hourpay app", "SUN 13 DEC"]));
+    expect(tagged).toContain('data-f="jobs.0.title"'); // fields stay fields; the day over the list isn't a job's date
+    expect(tagged).not.toContain('data-f="jobs.0.when"');
+    const edited = { ...jobs, copy: { [fixed["*2* paid jobs near you"]]: "*3* jobs open in *Lekki*", [fixed["Apply on the Hourpay app"]]: "Hire on Hourpay today", [fixed["Today on Hourpay · No CV · Paid by the hour"]]: "" } };
+    const out = cardSvg(edited as any);
+    expect(out).toMatch(/<tspan fill="[^"]+">3<\/tspan> jobs open in <tspan fill="[^"]+">Lekki<\/tspan>/);
+    expect(out).toContain("Hire on Hourpay today");
+    expect(out).not.toContain("Apply on the Hourpay app");
+    expect(out).not.toContain("No CV · Paid by the hour"); // an empty text takes the line out
+    expect(out).toContain("Install 5 kVA inverter");
+    // still selectable by the same id once changed
+    expect(cardSvg(edited as any, "square", 0, true)).toContain(`data-f="copy.${fixed["Apply on the Hourpay app"]}" data-copy="Apply on the Hourpay app"`);
+    const ok = await call(admin, "POST", "/v1/admin/social/render", { card: edited, as: "svg" });
+    expect(ok.status).toBe(200);
+    expect(ok.body.svg).toContain("Hire on Hourpay today");
+    for (const copy of [{ "../x": "a" }, { tzzzzzzzz: "a" }, { [fixed["Apply on the Hourpay app"]]: "x".repeat(201) }]) {
+      expect((await call(admin, "POST", "/v1/admin/social/render", { card: { ...jobs, copy }, as: "svg" })).status).toBe(400);
+    }
+  });
 });
 
 describe("guided editor", () => {
@@ -163,7 +237,7 @@ describe("guided editor", () => {
     expect(saved.slides[0]).toEqual(lib.card.slides[lib.card.slides.length - 1]);
     expect(saved.video.seconds).toBe(4);
     expect((await call(admin, "PATCH", `/v1/admin/social/library/${libId}`, { card: { video: { frames: [{ seconds: 2 }] } } })).status).toBe(400);
-    expect((await call(admin, "PATCH", `/v1/admin/social/library/${libId}`, { card: { video: { frames: Array.from({ length: 10 }, () => ({ text: "x", seconds: 10 })) } } })).status).toBe(400); // over 90s
+    expect((await call(admin, "PATCH", `/v1/admin/social/library/${libId}`, { card: { video: { frames: Array.from({ length: 20 }, () => ({ text: "x", seconds: 10 })) } } })).status).toBe(400); // over 3 minutes
   });
 
   it.runIf(ffmpeg)("renders a video with fades from the post's own design, and a new file after each edit", async () => {
@@ -181,6 +255,66 @@ describe("guided editor", () => {
     expect(files2).toHaveLength(1);
     expect(files2[0]).not.toBe(files1[0]);
   }, 120_000);
+
+  it.runIf(ffmpeg)("renders a full timeline: b-roll, photo and design clips, transitions, animations, captions, voice and ducked music", async () => {
+    const { execFileSync, spawnSync } = await import("node:child_process");
+    const { readFileSync } = await import("node:fs");
+    const FFB = process.env.FFMPEG_PATH || "ffmpeg";
+    const make = (name: string, args: string[]) => { const p = join(media, name); execFileSync(FFB, ["-y", "-loglevel", "error", ...args, p]); return readFileSync(p); };
+    const broll = make("broll.mp4", ["-f", "lavfi", "-i", "testsrc=size=1280x720:rate=30:duration=3", "-f", "lavfi", "-i", "sine=frequency=300:duration=3", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"]);
+    const voice = make("voice.webm", ["-f", "lavfi", "-i", "sine=frequency=600:duration=2", "-c:a", "libopus"]);
+    const music = make("music.m4a", ["-f", "lavfi", "-i", "sine=frequency=200:duration=8", "-c:a", "aac"]);
+    const up = async (kind: string, body: Buffer, type: string) => {
+      const r = await app.inject({ method: "POST", url: `/v1/admin/social/uploads/file?kind=${kind}&name=test`, payload: body, headers: { "content-type": type, authorization: `Bearer ${admin.token}`, "x-device-id": admin.device } });
+      expect(r.statusCode, r.body).toBe(200);
+      return JSON.parse(r.body);
+    };
+    const v = await up("video", broll, "video/mp4");
+    expect(v).toMatchObject({ kind: "video", width: 1280, height: 720, hasAudio: true });
+    expect(v.seconds).toBeGreaterThan(2.5);
+    const vo = await up("audio", voice, "audio/webm"); // a browser recording becomes M4A
+    expect(vo.seconds).toBeGreaterThan(1.5);
+    const mu = await up("audio", music, "audio/mp4");
+    expect((await app.inject({ method: "POST", url: "/v1/admin/social/uploads/file?kind=video", payload: Buffer.alloc(500, 1), headers: { "content-type": "application/octet-stream", authorization: `Bearer ${admin.token}`, "x-device-id": admin.device } })).statusCode).toBe(400);
+    const photo = (await call(admin, "POST", "/v1/admin/social/uploads", { kind: "photo", dataUrl: dataUrl(await png(800, 600, "#aa3322"), "image/png") })).body;
+    const lib = (await call(admin, "GET", "/v1/admin/social/uploads?kind=video")).body.items;
+    expect(lib[0]).toMatchObject({ id: v.id, thumbUrl: `/v1/social/uploads/${v.id}.thumb.jpg` });
+    expect((await call(null, "GET", `/v1/social/uploads/${v.id}.thumb.jpg`)).status).toBe(200);
+    const ranged = await app.inject({ method: "GET", url: `/v1/social/uploads/${v.id}.mp4`, headers: { range: "bytes=0-99" } });
+    expect(ranged.statusCode).toBe(206);
+    expect(ranged.rawPayload.length).toBe(100);
+
+    const video = {
+      frames: [
+        { media: v.id, seconds: 1.5, trimStart: 0.5, transition: "slide-left", transitionSeconds: 0.4, volume: 0.5 },
+        { media: photo.id, seconds: 1.2, animation: "zoom-in", transition: "fade" },
+        { use: "design", seconds: 1.3, animation: "pop", transition: "cut" },
+        { text: "Every skill *pays*", seconds: 1 },
+      ],
+      captions: [{ start: 0.2, end: 1.4, text: "Painter needed, *Yaba*", style: "bar" }, { start: 3, end: 4.5, text: "Join today", style: "highlight", position: "middle" }],
+      tracks: [{ media: vo.id, kind: "voice", start: 1, volume: 1 }, { media: mu.id, kind: "music", start: 0, volume: 0.6, fadeIn: 0.5, fadeOut: 1 }],
+      duck: true,
+    };
+    const card = { template: "ad", headline: "Need a tiler *by Saturday?*", body: "Pay only for approved hours." };
+    expect((await call(admin, "POST", "/v1/admin/social/render", { card, frame: video.frames[0], i: 0, width: 270 })).type).toContain("image/jpeg");
+    const r = await call(admin, "POST", "/v1/admin/social/render-video", { card, video });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(r.body.seconds).toBe(5);
+    const file = await call(null, "GET", r.body.url);
+    expect(file.status).toBe(200);
+    const outPath = join(media, "out-check.mp4");
+    (await import("node:fs")).writeFileSync(outPath, file.raw);
+    const info = spawnSync(FFB, ["-hide_banner", "-i", outPath, "-af", "volumedetect", "-f", "null", "-"], { encoding: "utf8" }).stderr;
+    expect(info).toMatch(/Video: h264[^\n]*1080x1920/);
+    expect(info).toMatch(/Audio: aac/);
+    expect(Number(/Duration: 00:00:(\d+\.\d+)/.exec(info)?.[1])).toBeCloseTo(5, 0);
+    expect(Number(/mean_volume: (-?[\d.]+) dB/.exec(info)?.[1] ?? -999)).toBeGreaterThan(-40);
+    // validation: unknown media, a caption that ends before it starts, too long
+    expect((await call(admin, "POST", "/v1/admin/social/render-video", { card, video: { frames: [{ media: "00000000-0000-4000-8000-000000000000", seconds: 1 }] } })).status).toBe(400);
+    expect((await call(admin, "POST", "/v1/admin/social/render-video", { card, video: { frames: [{ text: "x", seconds: 1 }], captions: [{ start: 2, end: 1, text: "x" }] } })).status).toBe(400);
+    expect((await call(admin, "POST", "/v1/admin/social/render-video", { card, video: { frames: Array.from({ length: 4 }, () => ({ text: "x", seconds: 50 })) } })).status).toBe(400);
+    expect((await call(other, "POST", "/v1/admin/social/render-video", { card, video })).status).toBe(403);
+  }, 240_000);
 
   it.runIf(ffmpeg)("mixes an uploaded soundtrack into the video", async () => {
     const { execFileSync } = await import("node:child_process");

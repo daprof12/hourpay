@@ -601,6 +601,12 @@ function TypeFilter({ types, counts, value, onChange }: { types: ContentType[]; 
   );
 }
 
+const PLACEHOLDER: Record<string, string> = {
+  promo: "e.g. A carousel for market traders in Kano about hiring a helper for the Christmas rush: paid by the hour, verified with NIN, pay held until you approve.",
+  jobs: "e.g. Farm jobs in Ikorodu · Cleaners in Lekki · Electrician jobs this week · Wedding staff in Ikeja. Leave it empty for the soonest open jobs.",
+  launch: "e.g. T-10 and T-7 · The last three days · Launch day · The safety and students days. Leave it empty for the next days to launch.",
+  asset: "e.g. An email header for the January newsletter: \"New year, new shifts\" · A Facebook cover for hirers in Abuja.",
+};
 /** Generate new designs: pick the content type and describe what you want. They're saved to the library as "Needs approval". */
 function GeneratePanel({ types, aiEnabled, onGenerated, title = "Generate new content" }: { types: ContentType[]; aiEnabled: boolean; onGenerated: (items: LibItem[]) => void; title?: string }) {
   const { toast } = useApp();
@@ -611,8 +617,9 @@ function GeneratePanel({ types, aiEnabled, onGenerated, title = "Generate new co
   async function generate() {
     setBusy(true);
     try {
-      const r = await api<{ source: string; items: LibItem[] }>("POST", "/v1/admin/social/library/generate", { ...g, brief: g.brief.trim() || undefined });
-      toast(r.items.length ? `${r.items.length} new design${r.items.length === 1 ? "" : "s"} ${r.source === "ai" ? "written by Claude" : "made from the kit"}: approve them to post` : "Nothing new for that type and audience");
+      const r = await api<{ source: string; items: LibItem[]; matched?: { skills: string[]; areas: string[]; jobs: number } }>("POST", "/v1/admin/social/library/generate", { ...g, brief: g.brief.trim() || undefined });
+      const m = r.matched, found = m ? ` from ${m.jobs} open job${m.jobs === 1 ? "" : "s"}${m.skills.length ? ` (${m.skills.join(", ")})` : ""}${m.areas.length ? ` in ${m.areas.join(", ")}` : ""}` : "";
+      toast(r.items.length ? `${r.items.length} new design${r.items.length === 1 ? "" : "s"} ${r.source === "ai" ? "written by Claude" : r.source === "data" ? (m ? `made${found}` : "made from the countdown plan") : "made from the kit"}: approve them to post` : "Nothing new for that type and audience");
       onGenerated(r.items);
     } catch (e) { toast((e as ApiError).problem?.title ?? "Couldn't generate"); } finally { setBusy(false); }
   }
@@ -632,10 +639,10 @@ function GeneratePanel({ types, aiEnabled, onGenerated, title = "Generate new co
       {hint && <span className="small muted">{hint}</span>}
       <label className="field"><span>Describe what you want (optional)</span>
         <textarea className="input" rows={3} maxLength={1000} value={g.brief} onChange={(e) => setG({ ...g, brief: e.target.value })}
-          placeholder="e.g. A carousel for market traders in Kano about hiring a helper for the Christmas rush: paid by the hour, verified with NIN, pay held until you approve." /></label>
+          placeholder={PLACEHOLDER[g.type] ?? PLACEHOLDER.promo} /></label>
       <div className="row wrap">
-        <button className="btn primary" disabled={busy} onClick={generate}>{busy ? "Writing…" : "Generate"}</button>
-        <span className="small muted">{aiEnabled ? "Claude writes them in the kit's voice and builds them on the kit's designs." : "Claude is off (no ANTHROPIC_API_KEY), so you'll get new colour and shape variants of the kit's own designs, and the description isn't used."} Every design is checked against the brand rules and waits for approval.</span>
+        <button className="btn primary" disabled={busy} onClick={generate}>{busy ? (g.type === "jobs" ? "Finding jobs…" : "Writing…") : "Generate"}</button>
+        <span className="small muted">{g.type === "jobs" ? "Made from the open jobs on Hourpay that match your description (skill and area): a digest of them, then single-job cards. Only the public job details are shown." : g.type === "launch" ? "Made from the launch countdown plan, for the days you name." : aiEnabled ? "Claude writes them in the kit's voice and builds them on the kit's designs." : "Claude is off (no ANTHROPIC_API_KEY), so you'll get new colour and shape variants of the kit's own designs, and the description isn't used."} Every design is checked against the brand rules and waits for approval.</span>
       </div>
     </div>
   );

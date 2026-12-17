@@ -12,9 +12,9 @@ export const CONTENT_TYPES = [
   { key: "video", label: "Videos (Reels, TikTok, Shorts)", generate: true, hint: "A 12–20 second storyboard: short text frames, a card, a call to action and a voice-over." },
   { key: "story", label: "Spotlights & stories", generate: true, hint: "A skill spotlight: the trade, what the work involves and how to get vetted." },
   { key: "brand", label: "Brand & mission", generate: true, hint: "What Hourpay believes: a manifesto-style card." },
-  { key: "jobs", label: "Jobs", generate: false, hint: "Real open jobs: the daily digest and single jobs (made from live jobs, not generated)." },
-  { key: "launch", label: "Launch countdown", generate: false, hint: "The countdown to launch day." },
-  { key: "asset", label: "Headers & email art", generate: false, hint: "Profile headers and email headers: downloaded, not posted." },
+  { key: "jobs", label: "Jobs", generate: true, hint: "Real open jobs on Hourpay that match the description (a skill and a place, e.g. \"farm jobs in Ikorodu\"): a digest and single-job cards." },
+  { key: "launch", label: "Launch countdown", generate: true, hint: "Countdown days: name them (\"T-10\", \"7 days\", launch day) or a theme (safety, students); otherwise the next days to launch." },
+  { key: "asset", label: "Headers & email art", generate: true, hint: "A profile header (Facebook, LinkedIn, X) or an email header: a short headline and line. Downloaded, not posted." },
 ] as const;
 export type ContentType = (typeof CONTENT_TYPES)[number]["key"];
 export const CONTENT_TYPE_KEYS = CONTENT_TYPES.map((t) => t.key) as [ContentType, ...ContentType[]];

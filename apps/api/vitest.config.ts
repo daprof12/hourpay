@@ -1,4 +1,8 @@
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
+
+// Test workers are started after this, so they draw designs with the kit fonts (see src/modules/social/fonts.ts).
+process.env.FONTCONFIG_FILE ??= fileURLToPath(new URL("./assets/fonts/fonts.conf", import.meta.url));
 
 // Every test file opens its own in-memory database and runs all migrations, in parallel; on a busy laptop
 // that can take longer than vitest's 10 s default for beforeAll.

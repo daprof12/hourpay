@@ -101,7 +101,7 @@ In the ledger, a worker's debt is a `commission_due` account allowed to go negat
 - Profile "Pro" mark plus priority in tie-breaks (never above higher-quality workers)
 - Earnings analytics, rate insights for their category and area
 - Free instant payouts (5/month)
-- Portfolio site link (`hourpay.ng/@username`) to share on WhatsApp
+- Portfolio site link (`hourpay.live/@username`) to share on WhatsApp
 
 ### 4.2 Employer subscriptions
 

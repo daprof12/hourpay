@@ -55,9 +55,9 @@ afterAll(async () => {
   rmSync(media, { recursive: true, force: true });
 });
 
-async function postJob(title: string, area: string, rateKobo: number) {
+async function postJob(title: string, area: string, rateKobo: number, category = "tiler") {
   const j = await call(hirer, "POST", "/v1/jobs", {
-    category: "tiler", title, description: "Tile the kitchen floor and the walls behind the sink, neatly and level.",
+    category, title, description: "Tile the kitchen floor and the walls behind the sink, neatly and level.",
     ...site, area, address: "14 Secret Close, Flat 3", rateKobo, hoursPerDay: 6, days: 2, headcount: 1, startsAt: new Date(Date.now() + 86_400_000).toISOString(),
   });
   if (j.status !== 200) console.error(j.body);
@@ -202,4 +202,56 @@ describe("social engine", () => {
     expect(v.type).toContain("video/mp4");
     expect(v.raw.subarray(4, 8).toString()).toBe("ftyp");
   }, 120_000);
+});
+
+describe("generate every content type", () => {
+  it("offers all twelve content types under Generate", async () => {
+    const o = (await call(admin, "GET", "/v1/admin/social")).body;
+    expect(o.contentTypes).toHaveLength(12);
+    expect(o.contentTypes.every((t: any) => t.generate)).toBe(true);
+  });
+
+  it("jobs: finds the open jobs on Hourpay that the description asks for", async () => {
+    await postJob("Harvest cassava on a 2-acre farm", "Ikorodu", 1500_00, "farm-hand");
+    await postJob("Weed and water a vegetable farm", "Ikorodu", 1200_00, "farm-hand");
+    await postJob("Feed poultry and clean the pens", "Ikorodu", 1300_00, "farm-hand");
+    await postJob("Plant maize seedlings", "Epe", 1400_00, "farm-hand");
+    await postJob("Deep clean a 2-bedroom flat", "Ikorodu", 2500_00, "cleaner");
+    const g = await call(admin, "POST", "/v1/admin/social/library/generate", { type: "jobs", audience: "workers", count: 3, brief: "Farm jobs in Ikorodu" });
+    expect(g.status, JSON.stringify(g.body)).toBe(200);
+    expect(g.body).toMatchObject({ source: "data", matched: { skills: ["Farm hand / farming"], areas: ["Ikorodu"], jobs: 3 } });
+    const [digest, ...singles] = g.body.items;
+    expect(g.body.items).toHaveLength(3);
+    expect(digest).toMatchObject({ contentType: "jobs", status: "pending", title: "Jobs · 3 farm hand jobs in Ikorodu" });
+    expect(digest.card.jobs.map((j: any) => j.title).sort()).toEqual(["Feed poultry and clean the pens", "Harvest cassava on a 2-acre farm", "Weed and water a vegetable farm"]);
+    expect(Object.values(digest.card.copy)).toEqual(["*3* farm hand jobs in *Ikorodu*"]); // the heading says what was asked for
+    expect(digest.captionLong).toContain("Harvest cassava");
+    expect(digest.captionLong).not.toContain("Plant maize"); // Epe
+    expect(digest.captionLong).not.toContain("Deep clean"); // not a farm job
+    expect(digest.captionLong).not.toContain("Secret Close"); // public details only
+    for (const one of singles) expect(one.card).toMatchObject({ template: "job", skill: "Farm hand / farming", area: "Ikorodu" });
+    expect((await app.inject({ url: digest.previewUrl })).statusCode).toBe(200);
+
+    const one = (await call(admin, "POST", "/v1/admin/social/library/generate", { type: "jobs", audience: "workers", count: 2, brief: "farming work in Epe" })).body;
+    expect(one.matched).toMatchObject({ areas: ["Epe"], jobs: 1 });
+    expect(one.items.map((i: any) => i.card.template)).toEqual(["job"]); // one job: a single-job card
+    const none = await call(admin, "POST", "/v1/admin/social/library/generate", { type: "jobs", audience: "workers", count: 3, brief: "Cleaners in Epe" });
+    expect(none.status).toBe(409);
+    expect(none.body.title).toMatch(/no open (home )?cleaner jobs in Epe/i);
+  });
+
+  it("launch countdown: the days the description names, from the countdown plan", async () => {
+    const g = (await call(admin, "POST", "/v1/admin/social/library/generate", { type: "launch", audience: "everyone", count: 4, brief: "T-10 and launch day" })).body;
+    expect(g.items.map((i: any) => i.card.days)).toEqual([10, 0]);
+    expect(g.items[1].card).toMatchObject({ template: "launch", ground: "ochre", ask: "Join free today", contentType: "launch" });
+    const safety = (await call(admin, "POST", "/v1/admin/social/library/generate", { type: "launch", audience: "everyone", count: 2, brief: "the safety day" })).body;
+    expect(safety.items[0].card.eyebrow).toBe("T-5 · Safety");
+  });
+
+  it("headers and email art: variants of the kit's headers without Claude", async () => {
+    const g = (await call(admin, "POST", "/v1/admin/social/library/generate", { type: "asset", audience: "everyone", count: 2 })).body;
+    expect(g.source).toBe("template");
+    expect(g.items.length).toBeGreaterThan(0);
+    for (const i of g.items) expect(["banner", "emailhead"]).toContain(i.card.template);
+  });
 });

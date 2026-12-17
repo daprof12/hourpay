@@ -10,7 +10,8 @@ import {
   COUNTDOWN, LIBRARY, PLATFORMS, PLATFORM_KEYS, countdownPost, customPost, dailyJobsPost, jobPost, lagosDay, libraryPost, openJobs, payLabel, skillPost,
   type Platform,
 } from "./content.js";
-import { FORMATS, frameJpg, hasFfmpeg, renderCard, type Format } from "./cards.js";
+import { FORMATS, hasFfmpeg, renderCard, type Format } from "./cards.js";
+import { clipJpg } from "./video.js";
 import { checkCard, checkVideo, designImage, designVideo, editorInfo, editorRoutes, imageCount, isCanvaVideo } from "./editor.js";
 import { canvaRoutes } from "./canva.js";
 import { publisher } from "./publishers.js";
@@ -19,6 +20,7 @@ import { trackPost } from "./tracking.js";
 import { ConnectError, accountStatus, connectWithToken, disconnect, finishSignIn, initAccounts, pickAccount, pickChoices, startSignIn, testAccount } from "./accounts.js";
 import { AUDIENCES, BRAND_RULES, brandGuard, buildDesign, figuresFor, remixDesigns, seedKit } from "./kit.js";
 import { canGenerateCopy, generateDesigns } from "../ai.js";
+import { generateJobDesigns, generateLaunchDesigns, matchLabel } from "./generate-data.js";
 import { CONTENT_TYPES, CONTENT_TYPE_KEYS, GENERATABLE, contentTypeLabel, contentTypeOf, hasPlaceholder } from "./content-types.js";
 
 /** A social_library row as the API returns it. */
@@ -162,6 +164,25 @@ export const GenerateLibraryZ = z.object({
 /** Generate designs into the library as "Needs approval" (the Kit library and Queue panels, and approved Claude actions). */
 export async function generateLibrary(db: Db, b: z.infer<typeof GenerateLibraryZ>, by: string) {
   const brief = [b.brief, b.angle].filter(Boolean).join("\n") || undefined;
+  // Jobs and the countdown come from our own data (live jobs, the countdown plan), not from Claude.
+  if (b.type === "jobs" || b.type === "launch") {
+    const r = b.type === "jobs" ? await generateJobDesigns(db, brief ?? "", b.count) : { made: generateLaunchDesigns(brief ?? "", daysToLaunch(), b.count), match: null };
+    if (!r.made.length) {
+      const m = r.match!, { skill, area } = matchLabel(m);
+      throw conflict("no_matching_jobs", `There are no open ${skill ? `${skill} ` : m.words.length ? `"${m.words.join(" ")}" ` : ""}jobs${area ? ` in ${area}` : ""} on Hourpay right now, so nothing was made.${!m.skills.length && !m.areas.length && !m.words.length ? "" : " Try a nearby area or another skill."}`);
+    }
+    const out = [];
+    for (const p of r.made) {
+      const key = `gen_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      out.push(libView(await db.one(
+        `INSERT INTO social_library (key, title, audience, language, pillar, caption_short, caption_long, card, source, status, flags, created_by)
+         VALUES ($1,$2,$3,$4,$9,$5,$6,$7,'data','pending','{}',$8) RETURNING *`,
+        [key, p.title.slice(0, 120), b.audience, b.language, p.short, p.long, JSON.stringify(p.card), by, `Generated · ${contentTypeLabel(b.type)}`])));
+    }
+    const m = r.match;
+    await audit(db, by, "social.library_generate", b.audience, { type: b.type, count: out.length, source: "data", brief: brief?.slice(0, 200), ...(m ? { jobs: m.jobs.length } : {}) });
+    return { source: "data", items: out, ...(m ? { matched: { skills: m.skills.map((s) => s.name), areas: m.areas, jobs: m.jobs.length } } : {}) };
+  }
   const examples = (await db.query(
     `SELECT caption_short, card, pillar FROM social_library WHERE status='active' AND language=$2 AND (audience=$1 OR audience='everyone') ORDER BY source='kit' DESC, uses DESC LIMIT 80`,
     [b.audience, b.language])).sort((x, y) => Number(contentTypeOf(y.card, y.pillar) === b.type) - Number(contentTypeOf(x.card, x.pillar) === b.type)).slice(0, 8);
@@ -288,7 +309,7 @@ export function socialRoutes(app: FastifyInstance, db: Db) {
     const f = p?.video?.frames?.[i];
     if (!f) throw notFound("Frame");
     reply.header("cache-control", "public, max-age=300");
-    return reply.type("image/jpeg").send(await frameJpg(f, i, p.card));
+    return reply.type("image/jpeg").send(await clipJpg(f, i, p.card));
   });
   app.get("/v1/social/media/:file", async (req, reply) => {
     const m = /^([0-9a-f-]{36})\.mp4$/.exec((req.params as any).file);
@@ -320,7 +341,7 @@ export function socialRoutes(app: FastifyInstance, db: Db) {
     if (qy.frame !== undefined) {
       const i = Number(qy.frame), f = (card as any).video?.frames?.[i];
       if (!f) throw notFound("Frame");
-      return reply.type("image/jpeg").send(await frameJpg(f, i, card as any));
+      return reply.type("image/jpeg").send(await clipJpg(f, i, card as any));
     }
     const slide = Math.max(0, Number(qy.slide ?? 0) || 0);
     const type = qy.type === "png" ? "png" : qy.type === "jpg" ? "jpg" : "svg";

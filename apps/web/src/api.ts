@@ -149,3 +149,16 @@ export const km = (m?: number) => (m === undefined ? "" : m < 1000 ? `${m} m` : 
 export function when(iso: string) {
   return new Date(iso).toLocaleString("en-NG", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 }
+
+/** Send a file as the request body (b-roll videos and sound for the video editor); same sign-in as api(). */
+export async function apiUpload<T = any>(path: string, file: Blob, contentType?: string): Promise<T> {
+  const send = () => {
+    const t = loadTokens();
+    return fetch(path, { method: "POST", body: file, headers: { "Content-Type": contentType || file.type || "application/octet-stream", "X-Device-Id": deviceId(), ...(t ? { Authorization: `Bearer ${t.accessToken}` } : {}) } });
+  };
+  let res = await send();
+  if (res.status === 401 && (await refresh())) res = await send();
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new ApiError(data ?? { title: "That upload didn't work", status: res.status });
+  return data as T;
+}

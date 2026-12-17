@@ -146,7 +146,8 @@ export function supportRoutes(app: FastifyInstance, db: Db) {
     company: process.env.LEGAL_ENTITY_NAME ?? null,         // registered company name, e.g. "Hourpay Technologies Ltd"
     rcNumber: process.env.LEGAL_RC_NUMBER ?? null,           // CAC registration number
     address: process.env.LEGAL_ADDRESS ?? null,
-    privacyEmail: process.env.PRIVACY_EMAIL ?? null,         // the data protection contact
+    privacyEmail: process.env.PRIVACY_EMAIL || config.site.email, // the data protection contact (info@ until a privacy address is set)
+    contactEmail: config.site.email,
     updated: process.env.LEGAL_UPDATED ?? null,              // YYYY-MM-DD shown as "Last updated"
     supportWhatsapp: `+${config.whatsapp.supportNumber}`,
     fees: { employerPct: config.fees.employerBps / 100, workerPct: config.fees.workerBps / 100 },

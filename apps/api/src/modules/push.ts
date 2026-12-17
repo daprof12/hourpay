@@ -59,7 +59,7 @@ async function vapidAuth(endpoint: string, keys: { publicKey: string; privateKey
     format: "jwk",
     key: { kty: "EC", crv: "P-256", x: b64u(pub.subarray(1, 33)), y: b64u(pub.subarray(33, 65)), d: keys.privateKey },
   });
-  const jwt = await new SignJWT({ sub: process.env.VAPID_SUBJECT ?? "mailto:support@hourpay.ng" })
+  const jwt = await new SignJWT({ sub: process.env.VAPID_SUBJECT ?? `mailto:${config.site.email}` })
     .setProtectedHeader({ alg: "ES256", typ: "JWT" })
     .setAudience(new URL(endpoint).origin)
     .setExpirationTime("12h")

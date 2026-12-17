@@ -76,11 +76,19 @@ export const KIT_POSTS: KitPost[] = [
     card: {template: "points",ground: "paper",eyebrow: "For employers",title: "The right person, *not just the nearest.*",stamp: {text: "Vetted",kind: "ok"},points: [{label: "Skill match",text: "Only people with your trade"},{label: "Vetted badge",text: "Passed a test in that trade"},{label: "Trust score",text: "Ratings, rehires, finished shifts"},{label: "Close by",text: "Inside their own travel distance"}]},
     short: `The right person, not just the nearest. Hourpay matches by skill, Vetted badge, Trust Score and distance, never by who is cheapest. ${TAG}`,
     long: `The right person, not just the nearest.\n\nHourpay alerts workers in order of fit: their trade, their Vetted badge, their Trust Score from ratings and rehires, and how close they are. Never by who is cheapest.\n\nPost it. Fund it. Pick the best. ${TAG}` },
+  { key: "kit_hire_four_steps", title: "Employers · Hire in four steps", audience: "hirers", language: "en", pillar: "BestPerson",
+    card: {template: "steps",ground: "kola",format: "portrait",eyebrow: "Hire in four steps",title: "Post it. Fund it. *Pick the best.*",steps: ["Post the task, area, hours and rate","Fund it: the money is held, not paid","Compare offers: Vetted, ratings, Trust Score","Approve the hours, and only then they're paid"],money: 1,whatIf: "Want vetted people only? Switch it on when you choose.",button: "Post a job"},
+    short: "Post it. Fund it. Pick the best. The money is held, not paid, until you approve the hours. #EverySkillPays",
+    long: "Hire in four steps:\n1. Post the task, area, hours and rate\n2. Fund it: the money is held, not paid\n3. Compare offers: Vetted, ratings, Trust Score\n4. Approve the hours, and only then they're paid\n\nWant vetted people only? Switch it on when you choose. #EverySkillPays" },
   // DailyGigs (workers)
   { key: "kit_daily_gigs", title: "Workers · Let the gigs find you", audience: "workers", language: "en", pillar: "DailyGigs",
     card: {template: "ad",ground: "kola",eyebrow: "For skilled workers",headline: "Stop searching. *Let the gigs find you.*",body: "New shifts in your skills and your area come straight to your phone, every day.",button: "Turn on alerts",stamps: [{text: "New today",kind: "new"}]},
     short: `Stop searching. Let the gigs find you: new shifts in your skills and your area come straight to your phone. ${TAG}`,
     long: `Stop searching. Let the gigs find you.\n\nYour skills come first in your job feed, alerts arrive by push, chat or WhatsApp, and auto-apply can apply for you within your own rules. ${TAG}` },
+  { key: "kit_daily_gigs_three_ways", title: "Workers · Three ways work reaches you", audience: "workers", language: "en", pillar: "DailyGigs",
+    card: {template: "steps",ground: "paper",format: "portrait",eyebrow: "Your day on Hourpay",title: "Three ways work *reaches you.*",tickets: [{title: "Painter needed, Yaba",meta: "WhatsApp · 1.2 km away",pay: "₦2,500/hr",stamp: {text: "Alert",kind: "new"}},{title: "Ushers for a wedding",meta: "Auto-applied for you · Lekki",pay: "₦1,500/hr",stamp: {text: "Applied",kind: "paid"}},{title: "Tile a kitchen floor",meta: "Starts Sat 9:00 · Surulere",pay: "₦3,000/hr",stamp: {text: "Booked",kind: "ok"}}],steps: ["Your skills come first in your job feed","Alerts by push, chat or WhatsApp","Auto-apply within your own rules"],whatIf: "Sample jobs. Real alerts depend on shifts posted near you."},
+    short: "Three ways work reaches you: your skills first in the feed, alerts by push, chat or WhatsApp, and auto-apply within your own rules. #EverySkillPays",
+    long: "Three ways work reaches you on Hourpay:\n1. Your skills come first in your job feed\n2. Alerts by push, chat or WhatsApp\n3. Auto-apply within your own rules\n\nYou stay in charge: pause alerts any time. #EverySkillPays" },
   // VettedOrNot
   { key: "kit_vetted_or_not", title: "Verified or Vetted?", audience: "workers", language: "en", pillar: "VettedOrNot",
     card: {template: "compare",ground: "paper",title: "Start today. *Get ahead with Vetted.*",columns: ["Verified","Vetted"],rows: [{label: "Who",cells: ["Everyone who checks their NIN","Passed a test in that trade"]},{label: "Take jobs",cells: ["Yes, from day one","Yes, and alerted earlier"]},{label: "Proof",cells: ["Ratings from each shift","Badge and a certificate anyone can check"]},{label: "Vetted-only",cells: ["Not shown","Shown"]},{label: "How",cells: ["Sign up and add your NIN","Online test, practical, or both"]}]},
@@ -92,7 +100,7 @@ export const KIT_POSTS: KitPost[] = [
     short: `Hire by the shift, keep the best. Post a shift, fund it upfront and pay only for approved hours. ${TAG}`,
     long: `Hire by the shift, keep the best.\n\nPost a shift, fund it upfront and pay only for approved hours, then offer a role to the people who proved themselves on real work. ${TAG}` },
   { key: "kit_partner_government", title: "Partners · Government: every hour counted", audience: "government", language: "en", pillar: "PartnerPosts",
-    card: { template: "stat", value: "93%", label: "of employment in Nigeria is informal", source: "NBS Labour Force Survey, Q2 2024" },
+    card: {template: "policy",ground: "ink",format: "link",eyebrow: "For government and agencies",claim: "Every hour worked, *counted and paid.*",body: "Pilot shift work for young people in your state, with verified reports on hours, income and skills by LGA.",stat: {value: "93%",label: "of employment in Nigeria is informal.",source: "NBS Labour Force Survey, Q2 2024"}},
     short: `93% of employment in Nigeria is informal (NBS, Q2 2024). Hourpay makes every hour worked counted and paid. Let's pilot it in your state. ${TAG}`,
     long: `93% of employment in Nigeria is informal (NBS Labour Force Survey, Q2 2024).\n\nHourpay makes every hour worked counted and paid, with verified reports on hours, income and skills by local government area. Let's pilot it in your state. ${TAG}` },
   { key: "kit_partner_students", title: "Partners · Learn what you study, get paid", audience: "students", language: "en", pillar: "PartnerPosts",
@@ -279,10 +287,7 @@ export const KIT_DESIGNS: KitPost[] = [
     short: `Work by the hour, paid like it matters. Pick shifts that fit your day at a fair hourly rate. ${T}`,
     long: `Work by the hour, paid like it matters.\n\nPick shifts that fit your day at a fair hourly rate, with your pay held before you start. On-site shifts near you now; online shifts coming soon. ${T}` },
   { key: "kit_pitch_explainer", title: "Pitch · On-site now, online soon", audience: "everyone", language: "en", pillar: "PitchCard",
-    card: { template: "steps", ground: "paper", format: "portrait", eyebrow: "How it works", title: "Shifts by the hour, *at a fair rate.*",
-      tickets: [{ code: "ON", title: "On-site shifts near you", meta: "Events, homes, shops, sites", stamp: { text: "Now", kind: "ok" } }, { code: "OL", title: "Online shifts", meta: "Data, design, support, tutoring", stamp: { text: "Soon", kind: "new" } }],
-      steps: ["Pick a shift that fits your day", "Pay is *held* before you start", "Paid for the hours approved"], money: 1,
-      whatIf: "Every skill has a minimum hourly rate. You set your own, at or above it." },
+    card: {template: "steps",ground: "paper",format: "portrait",eyebrow: "How shift work works",title: "One skill. *Many shifts.*",tickets: [{code: "ON",title: "On-site shifts",meta: "Painting, cleaning, events, repairs, retail · Near you",stamp: {text: "Now",kind: "ok"}},{code: "OL",title: "Online shifts",meta: "Design, data, tutoring, support · Anywhere",stamp: {text: "Soon",kind: "new"}}],steps: ["Add your skills and your hourly rate","Pick a shift that fits your day","Get paid for the hours approved"],money: 2,whatIf: "Every skill has a minimum hourly rate on Hourpay. You set your own above it."},
     short: `On-site shifts near you now, online shifts coming soon. Paid by the hour, with your pay held before you start. ${T}`,
     long: `Shifts by the hour, at a fair rate.\n\nOn-site shifts near you are open now; online shifts are coming soon. Pay is held before you start and released for the hours approved. Every skill has a minimum hourly rate, and you set your own at or above it. ${T}` },
   // AdPost (kit layout: eyebrow, hook, button, stamps)
@@ -338,6 +343,10 @@ export const KIT_DESIGNS: KitPost[] = [
     card: { template: "steps", ground: "kola", format: "story", eyebrow: "Get vetted", title: "How *vetting* works", steps: ["Pick your trade", "Take the online test", "Hands-on trades: a practical at an approved centre", "Get your badge and certificate"], whatIf: "Not ready yet? Learn with a partner training centre first." },
     short: `How vetting works: pick your trade, take the online test, do a practical for hands-on trades, get your badge. ${T}`,
     long: `How vetting works on Hourpay:\n\n1. Pick your trade\n2. Take the online test\n3. For hands-on trades, a practical at an approved centre\n4. Get your Vetted badge and a certificate anyone can check\n\nNot ready yet? Learn with a partner training centre first. ${T}` },
+  { key: "kit_info_learn_vetted_hired", title: "Infographic · Learn, vetted, hired (square)", audience: "workers", language: "en", pillar: "Infographic",
+    card: {template: "steps",ground: "paper",eyebrow: "Learn · Vetted · Hired",title: "Prove it once. *Get trusted everywhere.*",steps: ["*Learn* · a skill hirers ask for, at a partner centre","*Get vetted* · online test, plus a practical for hands-on trades","*Get hired* · the badge and certificate show on your profile"]},
+    short: "Prove it once. Get trusted everywhere. Learn, get vetted, get hired. #EverySkillPays",
+    long: "Prove it once. Get trusted everywhere.\n\n1. Learn a skill hirers ask for, at a partner centre\n2. Get vetted: an online test, plus a practical for hands-on trades\n3. Get hired: the badge and certificate show on your profile #EverySkillPays" },
   // Comparison (categories only, never brands)
   { key: "kit_compare", title: "Comparison · The old way and ours", audience: "everyone", language: "en", pillar: "Comparison",
     card: { template: "compare", ground: "paper", format: "portrait", title: "Finding work: *the old way and ours*", columns: ["Job boards", "WhatsApp groups", "Hourpay"],
@@ -357,6 +366,18 @@ export const KIT_DESIGNS: KitPost[] = [
       pledge: "I pledge to do honest work, by the hour, and to lift others with me.", ask: "Share your skill card and tag 3 people who should be paid for theirs." },
     short: `I'm not unemployed. I'm skilled. Take the pledge: share your skill card and tag 3 people who should be paid for theirs. ${T}`,
     long: `I'm not unemployed. I'm skilled.\n\nTake the pledge: fill in your skill card, share it, and tag 3 people who should be paid for theirs. Na we dey build am. ${T}` },
+  { key: "kit_countdown_30", title: "Countdown · T-30 (sample)", audience: "everyone", language: "en", pillar: "CountdownCard",
+    card: {template: "launch",use: "sample",ground: "kola",days: 30,eyebrow: "T-30 · Announcement",line: "In 30 days, *every skill pays.*",ask: "Join the waitlist"},
+    short: "In 30 days, every skill pays. #EverySkillPays",
+    long: "In 30 days, every skill pays. #EverySkillPays" },
+  { key: "kit_countdown_19", title: "Countdown · T-19 (sample)", audience: "everyone", language: "en", pillar: "CountdownCard",
+    card: {template: "launch",use: "sample",ground: "paper",days: 19,eyebrow: "T-19 · Data",line: "1 hour of work a week counts as employed. *Is that enough?*",ask: "Follow for launch",source: "NBS Labour Force Survey method"},
+    short: "1 hour of work a week counts as employed. Is that enough? #EverySkillPays",
+    long: "1 hour of work a week counts as employed. Is that enough? #EverySkillPays" },
+  { key: "kit_countdown_1", title: "Countdown · T-1 (sample)", audience: "everyone", language: "en", pillar: "CountdownCard",
+    card: {template: "launch",use: "sample",ground: "ochre",days: 1,eyebrow: "T-1 · Tomorrow",line: "Set your alarm. *8am.*",ask: "Follow for launch"},
+    short: "Set your alarm. 8am. #EverySkillPays",
+    long: "Set your alarm. 8am. #EverySkillPays" },
   // PolicyCard (1200 × 628)
   { key: "kit_policy", title: "Policy · It is hours (link card)", audience: "government", language: "en", pillar: "PolicyCard",
     card: { template: "policy", ground: "paper", format: "link", eyebrow: "For policymakers", claim: "Nigeria's problem is not only jobs. *It is hours.*",
@@ -370,6 +391,10 @@ export const KIT_DESIGNS: KitPost[] = [
       vetted: "An online test, then a practical at an approved centre.", button: "See tiling jobs", stamp: { text: "Paid hourly", kind: "paid" } },
     short: `Skill spotlight: Tiler. Floors, walls, a clean finish. Get vetted with an online test and a practical. ${T}`,
     long: `Skill spotlight: Tiler.\n\nThe work: floor and wall tiling; cutting, levelling and spacing; grouting and a clean finish.\nGet vetted: an online test, then a practical at an approved centre. ${T}` },
+  { key: "kit_spot_bricklayer", title: "Skill spotlight · Bricklayer", audience: "workers", language: "en", pillar: "SkillSpotlight",
+    card: {template: "spotlight",ground: "paper",format: "portrait",code: "BR",skill: "Bricklayer",work: ["Blocks and foundations","Plastering","Clean, level courses"],vetted: "Online test + practical.",button: "See bricklayer jobs",stamp: {text: "Vetted",kind: "ok"}},
+    short: "Skill spotlight: Bricklayer. Blocks, foundations, plastering. Get vetted with an online test and a practical. #EverySkillPays",
+    long: "Skill spotlight: Bricklayer.\n\nThe work: blocks, foundations, plastering.\nGet vetted: an online test, then a practical at an approved centre. #EverySkillPays" },
   { key: "kit_spot_caregiver", title: "Skill spotlight · Caregiver", audience: "workers", language: "en", pillar: "SkillSpotlight",
     card: { template: "spotlight", ground: "kola", format: "portrait", code: "CG", skill: "Caregiver", work: ["Company and daily routines", "Meals and medicines on time", "Safe moving and bathing"],
       vetted: "An online test, a practical, and extra checks for work in homes.", button: "See care jobs", stamp: { text: "Extra checks", kind: "id" } },
@@ -381,7 +406,7 @@ export const KIT_DESIGNS: KitPost[] = [
     short: `Your skill, proven. Get vetted in your trade and earn a Hourpay certificate anyone can check. ${T}`,
     long: `Your skill, proven. Get vetted in your trade (online, at an approved centre, or both) and earn a Hourpay certificate anyone can check. Hirers trust a test, and vetted workers are alerted earlier for new jobs. ${T}` },
   { key: "kit_cert_reasons", title: "Vetted · Why get vetted", audience: "workers", language: "en", pillar: "VettedCertificate",
-    card: { template: "steps", ground: "ink", title: "Why get *vetted?*", steps: ["A badge hirers trust", "A certificate anyone can check", "Earlier alerts for new jobs", "A place in vetted-only searches"], whatIf: "Take the test online, at an approved centre, or both. It lasts 24 months." },
+    card: {template: "steps",ground: "ink",eyebrow: "Why get vetted",title: "Your skill, *proven.*",steps: ["Hirers trust a test, not a promise","You're alerted earlier for new jobs","Share a certificate anyone can check","Ratings plus a badge: your career on record"],whatIf: "Test online, at an approved centre, or both, depending on the trade."},
     short: `Why get vetted? A badge hirers trust, a certificate anyone can check, and earlier alerts for new jobs. ${T}`,
     long: `Why get vetted on Hourpay?\n\n· A badge hirers trust\n· A certificate anyone can check\n· Earlier alerts for new jobs\n· A place in vetted-only searches\n\nTake the test online, at an approved centre, or both. ${T}` },
   // Carousels
@@ -393,6 +418,10 @@ export const KIT_DESIGNS: KitPost[] = [
     card: { template: "carousel", format: "portrait", slides: GS_SLIDES },
     short: `New here? From sign-up to first pay in five steps. Free to join, no CV needed. ${T}`,
     long: `New here? From sign-up to first pay in five steps: sign up with your phone, verify with your NIN, add your skills and rate, turn on alerts, then work, clock out and get paid. Free to join, no CV needed. ${T}` },
+  { key: "kit_carousel_cv", title: "Carousel · Your skill is your CV (5 slides)", audience: "workers", language: "en", pillar: "Carousel",
+    card: {template: "carousel",format: "portrait",slides: [{template: "ad",ground: "kola",eyebrow: "#EverySkillPays",headline: "Your skill is your *CV.*",body: "How hourly work changes everything."},{template: "stat",ground: "paper",value: "93%",label: "of work in Nigeria is informal. No contract, no record, no proof of skill.",source: "NBS Labour Force Survey, Q2 2024"},{template: "steps",ground: "paper",eyebrow: "How it works",title: "Four steps. *No paperwork.*",steps: ["Add your skills and your rate","Pick shifts near you","Clock in, do great work","Get paid for every approved hour"],money: 3},{template: "ad",ground: "ink",eyebrow: "Safe for both sides",headline: "The money is held *before* work starts.",body: "The hirer funds the job. Hourpay holds it. You're paid when the hours are approved.",stamps: [{text: "NIN verified",kind: "id"},{text: "Pay held",kind: "paid"}]},{template: "ad",ground: "ochre",eyebrow: "Your next shift",headline: "Find paid work *near you.*",body: "Free to join. No CV needed.",button: "Get started"}]},
+    short: "Your skill is your CV. Swipe to see how hourly work changes everything. #EverySkillPays",
+    long: "Your skill is your CV.\n\n93% of work in Nigeria is informal: no contract, no record, no proof of skill (NBS Labour Force Survey, Q2 2024). On Hourpay: add your skills and rate, pick shifts near you, do great work, and get paid for every approved hour. The money is held before work starts. #EverySkillPays" },
   // BuildLog (fill in before posting)
   { key: "kit_buildlog", title: "Build log · Friday card (fill in)", audience: "everyone", language: "en", pillar: "BuildLog",
     card: { template: "buildlog", ground: "paper", format: "portrait", title: "Build log", rows: [{ kind: "shipped", text: "[What we shipped]" }, { kind: "broke", text: "[What broke, honestly]" }, { kind: "learnt", text: "[What we learnt]" }, { kind: "next", text: "[What's next]" }] },
@@ -527,6 +556,12 @@ export function buildDesign(type: ContentType, g: GeneratedDesign, i = 0): Recor
       return skill && items.length ? { ...base, template: "spotlight", ground: i % 2 ? "kola" : "paper", format: "portrait", code: initials(skill), skill, work: items.slice(0, 3),
         vetted: body || "An online test; hands-on trades add a practical at an approved centre.", button: clip(g.button, 24) || "See jobs", stamp: { text: "Paid hourly", kind: "paid" } } : null;
     }
+    case "asset": {
+      if (!head) return null;
+      const email = /email/i.test(g.button ?? "");
+      return email ? { ...base, template: "emailhead", ground: "kola", format: "email", use: "email", eyebrow: clip(g.eyebrow, 30) || "Hourpay", headline: clip(head, 50) }
+        : { ...base, template: "banner", ground: "kola", format: "banner", use: "profile", headline: clip(head, 50), body: clip(body, 80) || undefined };
+    }
     default: return null;
   }
 }
@@ -540,7 +575,7 @@ export function remixDesigns(type: ContentType, audience: Audience, language: "e
     const r = remixKit(audience, language, count, seed);
     if (r.length) return r.map((p) => ({ ...p, card: { ...p.card, contentType: type } }));
   }
-  const all = [...KIT_DESIGNS, ...KIT_POSTS].filter((p) => contentTypeOf(p.card, p.pillar) === type && !hasPlaceholder(p.card, p.short, p.long) && ((p.card as any).use ?? "post") === "post");
+  const all = [...KIT_DESIGNS, ...KIT_POSTS].filter((p) => contentTypeOf(p.card, p.pillar) === type && !hasPlaceholder(p.card, p.short, p.long) && (type === "asset" || ((p.card as any).use ?? "post") === "post"));
   const mine = all.filter((p) => p.language === language && (p.audience === audience || p.audience === "everyone" || audience === "everyone"));
   const pool = mine.length ? mine : all;
   const out: Omit<KitPost, "key">[] = [];

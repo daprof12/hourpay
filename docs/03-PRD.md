@@ -83,7 +83,7 @@ Priority: **P0** = MVP, **P1** = V1, **P2** = later.
 - Portfolio: earned, not uploaded. Built automatically from paid jobs on Hourpay: jobs done, hours, earnings (worker can hide), and hirers' ratings and reviews
 - **Job history** (auto-built from completed jobs): category, duration, rating, employer type, rehired flag
 - Public trust panel: Trust Score, verification level, completion rate, on-time rate, response time, rehire count, reviews (per category)
-- Shareable public profile link (`hourpay.ng/@handle`), with privacy controls on what is public
+- Shareable public profile link (`hourpay.live/@handle`), with privacy controls on what is public
 - Optional CV upload (for HR users who want it). Never required
 
 ### 5.3 Job posting (Hirer) (P0)

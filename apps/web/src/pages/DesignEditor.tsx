@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { CanvasEditor } from "./DesignCanvas";
+import { VideoTimeline, type TimelineVideo } from "./VideoTimeline";
 import { useNavigate } from "react-router-dom";
 import { api, apiBlob, ApiError, when } from "../api";
 import { useApp } from "../App";
@@ -11,8 +13,8 @@ import { useApp } from "../App";
  */
 
 export type Card = Record<string, any> & { template: string };
-export type Frame = { text?: string; card?: Card; slide?: number; use?: "design"; seconds: number };
-export type Video = { frames: Frame[]; voiceover?: string | null; seconds?: number; transition?: "cut" | "fade"; audio?: string | null };
+export type Frame = TimelineVideo["frames"][number];
+export type Video = TimelineVideo;
 export type EditorInfo = { grounds: string[]; formats: string[]; elements: string[] } | null;
 export type CustomMedia = { source: string; kind: "image" | "video"; designId: string; at: string; pages: number } | null;
 
@@ -122,6 +124,17 @@ export function DesignEditor({ kind, id, card: start, video: startVideo, info, c
 }) {
   const { toast } = useApp();
   const [card, setCard] = useState<Card>(start);
+  // Undo and redo for design changes; a run of typing in one field (same key, close together) is one step.
+  const [hist, setHist] = useState<{ past: Card[]; future: Card[] }>({ past: [], future: [] });
+  const lastKey = useRef<{ k: string; t: number } | null>(null);
+  const change = (next: Card, key?: string) => {
+    const now = Date.now(), join = !!key && lastKey.current?.k === key && now - lastKey.current.t < 1500;
+    lastKey.current = key ? { k: key, t: now } : null;
+    if (!join) setHist((h) => ({ past: [...h.past.slice(-99), card], future: [] }));
+    setCard(next);
+  };
+  const undo = () => { const p = hist.past[hist.past.length - 1]; if (!p) return; lastKey.current = null; setHist({ past: hist.past.slice(0, -1), future: [card, ...hist.future] }); setCard(p); };
+  const redo = () => { const f = hist.future[0]; if (!f) return; lastKey.current = null; setHist({ past: [...hist.past, card], future: hist.future.slice(1) }); setCard(f); };
   const [video, setVideo] = useState<Video | null>(startVideo);
   const [tab, setTab] = useState<"design" | "video">("design");
   const [slide, setSlide] = useState(0);
@@ -130,7 +143,7 @@ export function DesignEditor({ kind, id, card: start, video: startVideo, info, c
   useEffect(() => { api("GET", "/v1/admin/social/canva").then(setCanva).catch(() => setCanva(null)); }, []);
   const dirty = JSON.stringify(card) !== JSON.stringify(start) || JSON.stringify(video) !== JSON.stringify(startVideo);
   const style = (card.style ?? {}) as { ground?: string; hide?: string[]; photo?: { id: string; strength?: string } | null };
-  const setStyle = (s: Partial<typeof style>) => setCard({ ...card, style: { ...style, ...s } });
+  const setStyle = (s: Partial<typeof style>) => change({ ...card, style: { ...style, ...s } });
   const slides = card.template === "carousel" ? (card.slides?.length ?? 1) : 1;
   const fmt = card.format ?? (card.template === "carousel" ? "portrait" : "square");
   const photoInput = useRef<HTMLInputElement>(null), audioInput = useRef<HTMLInputElement>(null);
@@ -161,9 +174,38 @@ export function DesignEditor({ kind, id, card: start, video: startVideo, info, c
     onChanged();
   });
 
+  // Page tools: what the canvas toolbar shows when nothing is selected (click the background).
+  const hidden = (style.hide ?? []).filter((e) => info?.elements.includes(e));
+  const pageTools = (
+    <>
+      <b className="small">Page</b>
+      {info && info.formats.length > 1 && (
+        <select className="input auto" value={fmt} aria-label="Format" onChange={(e) => change({ ...card, format: e.target.value })}>
+          {info.formats.map((f) => <option key={f} value={f}>{FORMAT_LABEL[f] ?? f}</option>)}
+        </select>
+      )}
+      {info && info.grounds.length > 0 && (
+        <span className="swatches" role="group" aria-label="Background">
+          <button className="swatch-btn as-designed" aria-pressed={!style.ground} title="Background as designed" onClick={() => setStyle({ ground: undefined })}>↺</button>
+          {info.grounds.map((g) => (
+            <button key={g} className="swatch-btn" aria-pressed={style.ground === g} title={`${GROUND_LABEL[g]?.[0] ?? g} background`} style={{ background: GROUND_LABEL[g]?.[1] }} onClick={() => setStyle({ ground: g })} />
+          ))}
+        </span>
+      )}
+      <input ref={photoInput} type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) upload("photo", f); }} />
+      <button className="btn ghost sm" disabled={!!busy} title="Use photos you have the right to post, and only with people's permission" onClick={() => photoInput.current?.click()}>{busy === "photo" ? "Uploading…" : style.photo ? "Change photo" : "Add photo"}</button>
+      {style.photo && <>
+        <select className="input auto" value={style.photo.strength ?? "medium"} onChange={(e) => setStyle({ photo: { ...style.photo!, strength: e.target.value } })} aria-label="Colour over the photo">
+          <option value="light">Light tint</option><option value="medium">Medium tint</option><option value="strong">Strong tint</option>
+        </select>
+        <button className="btn ghost sm" onClick={() => setStyle({ photo: null })}>Remove photo</button>
+      </>}
+      {hidden.map((e) => <button key={e} className="btn ghost sm" onClick={() => setStyle({ hide: (style.hide ?? []).filter((x) => x !== e) })}>Show {(ELEMENT_LABEL[e] ?? e).toLowerCase()}</button>)}
+    </>
+  );
+
   const frames = video?.frames ?? [];
   const total = frames.reduce((t, f) => t + (Number(f.seconds) || 0), 0);
-  const setFrames = (f: Frame[]) => setVideo({ ...(video ?? {}), frames: f });
 
   return (
     <div className="card stack editor">
@@ -188,144 +230,59 @@ export function DesignEditor({ kind, id, card: start, video: startVideo, info, c
         </p>
       )}
 
-      <div className="editor-grid">
-        <div className="stack-sm">
-          {tab === "design" ? <>
-            <LivePreview body={{ card, slide }} alt="Preview of the design" />
-            {slides > 1 && (
-              <span className="row" style={{ gap: 4 }}>
-                <button className="btn sm ghost" disabled={slide === 0} onClick={() => setSlide(slide - 1)} aria-label="Previous slide">‹</button>
-                <span className="small mono">Slide {Math.min(slide, slides - 1) + 1} / {slides}</span>
-                <button className="btn sm ghost" disabled={slide >= slides - 1} onClick={() => setSlide(slide + 1)} aria-label="Next slide">›</button>
-              </span>
-            )}
-          </> : (
-            <div className="kit-frames">{frames.map((f, i) => <LivePreview key={i} className="editor-frame" body={{ card, frame: f, i }} alt={`Frame ${i + 1}`} />)}</div>
-          )}
+      {tab === "design" ? (
+        <div className="stack">
+          <CanvasEditor card={card} change={change} undo={undo} redo={redo} canUndo={hist.past.length > 0} canRedo={hist.future.length > 0}
+            slide={slide} setSlide={setSlide} pageTools={pageTools} />
+          <details className="editor-all">
+            <summary className="small">All fields as a form</summary>
+            <div className="stack-sm" style={{ marginTop: 8 }}>
+              {/* the layout's own texts (card.copy) are edited on the canvas, not here */}
+              <Field name="" value={(({ copy: _c, ...rest }) => rest)(card)} onChange={(v) => change({ ...v, template: card.template, ...(card.copy ? { copy: card.copy } : {}) }, "form")} />
+              <span className="small muted">Put *stars* around the words to highlight.</span>
+            </div>
+          </details>
           <div className="stack-sm">
             <b className="small">Canva</b>
             {!canva?.configured ? <span className="small muted">Canva isn't set up on this server yet (see Channels).</span>
               : !canva.connected ? <span className="small muted">Connect your Canva account in Channels to edit there.</span>
               : <span className="row wrap" style={{ gap: 6 }}>
-                  <button className="btn secondary sm" disabled={!!busy || dirty} title={dirty ? "Save your changes first" : undefined} onClick={() => openCanva(tab === "video" ? "video" : "image")}>
-                    {busy === "canva" ? "Opening…" : tab === "video" ? "Edit the video in Canva" : "Edit in Canva"}
+                  <button className="btn secondary sm" disabled={!!busy || dirty} title={dirty ? "Save your changes first" : undefined} onClick={() => openCanva("image")}>
+                    {busy === "canva" ? "Opening…" : "Edit in Canva"}
                   </button>
-                  <button className="btn ghost sm" disabled={!!busy} onClick={() => bringBack(tab === "video" ? "video" : "image")}>{busy === "sync" ? "Bringing back…" : "Bring back from Canva"}</button>
+                  <button className="btn ghost sm" disabled={!!busy} onClick={() => bringBack("image")}>{busy === "sync" ? "Bringing back…" : "Bring back from Canva"}</button>
                 </span>}
-            {canva?.connected && tab === "video" && <span className="small muted">Canva starts from the first frame; animate it there and it comes back as the MP4.</span>}
           </div>
-        </div>
-
-        <div className="stack">
-          {tab === "design" ? <>
-            {info && info.formats.length > 1 && (
-              <div className="field"><span>Format</span>
-                <div className="seg">{info.formats.map((f) => <button key={f} aria-pressed={fmt === f} onClick={() => setCard({ ...card, format: f })}>{FORMAT_LABEL[f] ?? f}</button>)}</div>
-              </div>
-            )}
-            {info && info.grounds.length > 0 && (
-              <div className="field"><span>Background</span>
-                <div className="row wrap" style={{ gap: 6 }}>
-                  <button className={`btn sm ${!style.ground ? "secondary" : "ghost"}`} onClick={() => setStyle({ ground: undefined })}>As designed</button>
-                  {info.grounds.map((g) => (
-                    <button key={g} className={`btn sm ${style.ground === g ? "secondary" : "ghost"}`} onClick={() => setStyle({ ground: g })}>
-                      <span className="swatch" style={{ background: GROUND_LABEL[g]?.[1] }} />{GROUND_LABEL[g]?.[0] ?? g}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-            {info && info.elements.length > 0 && (
-              <div className="field"><span>Show</span>
-                <div className="row wrap" style={{ gap: 10 }}>
-                  {info.elements.map((e) => (
-                    <label key={e} className="row small" style={{ gap: 4 }}>
-                      <input type="checkbox" checked={!style.hide?.includes(e)} onChange={(ev) => setStyle({ hide: ev.target.checked ? (style.hide ?? []).filter((x) => x !== e) : [...(style.hide ?? []), e] })} />
-                      {ELEMENT_LABEL[e] ?? e}
-                    </label>
-                  ))}
-                </div>
-              </div>
-            )}
-            <div className="field"><span>Photo behind the design</span>
-              <span className="row wrap" style={{ gap: 6 }}>
-                <input ref={photoInput} type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) upload("photo", f); }} />
-                <button className="btn ghost sm" disabled={!!busy} onClick={() => photoInput.current?.click()}>{busy === "photo" ? "Uploading…" : style.photo ? "Change photo" : "Add a photo"}</button>
-                {style.photo && <>
-                  <select className="input auto" value={style.photo.strength ?? "medium"} onChange={(e) => setStyle({ photo: { ...style.photo!, strength: e.target.value } })} aria-label="Colour over the photo">
-                    <option value="light">Light tint</option><option value="medium">Medium tint</option><option value="strong">Strong tint</option>
-                  </select>
-                  <button className="linklike small" onClick={() => setStyle({ photo: null })}>Remove photo</button>
-                </>}
-              </span>
-              <span className="small muted">Use photos you have the right to post, and only with people's permission.</span>
-            </div>
-            <Field name="" value={card} onChange={(v) => setCard({ ...v, template: card.template })} />
-            <span className="small muted">Put *stars* around the words to highlight.</span>
-          </> : <>
-            <div className="row wrap" style={{ gap: 12 }}>
-              <label className="field"><span>Between frames</span>
-                <select className="input auto" value={video?.transition ?? "cut"} onChange={(e) => setVideo({ ...(video ?? { frames: [] }), transition: e.target.value as "cut" | "fade" })}>
-                  <option value="cut">Cut</option><option value="fade">Fade</option>
-                </select>
-              </label>
-              <div className="field"><span>Soundtrack</span>
-                <span className="row wrap" style={{ gap: 6 }}>
-                  <input ref={audioInput} type="file" accept="audio/mpeg,audio/mp4,audio/x-m4a,audio/wav,.mp3,.m4a,.wav" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) upload("audio", f); }} />
-                  <button className="btn ghost sm" disabled={!!busy} onClick={() => audioInput.current?.click()}>{busy === "audio" ? "Uploading…" : video?.audio ? "Change" : "Add music or voice"}</button>
-                  {video?.audio && <>
-                    <audio controls src={`/v1/social/uploads/${video.audio}`} style={{ height: 32 }} />
-                    <button className="linklike small" onClick={() => setVideo({ ...video!, audio: null })}>Remove</button>
-                  </>}
-                </span>
-                <span className="small muted">Only music you have the rights to. Without one the video is silent.</span>
-              </div>
-            </div>
-            <span className={`small mono ${total > 90 ? "err" : "muted"}`}>{frames.length} frames · {Math.round(total * 10) / 10}s{total > 90 ? " (90s at most)" : ""}</span>
-            {frames.map((f, i) => (
-              <div key={i} className="editor-item stack-sm">
-                <div className="row-between small"><b>Frame {i + 1}</b>
-                  <ItemButtons i={i} n={frames.length} onMove={(d) => setFrames(move(frames, i, d))} onRemove={() => setFrames(frames.filter((_, j) => j !== i))} />
-                </div>
-                <div className="row wrap" style={{ gap: 8, alignItems: "flex-end" }}>
-                  <label className="field"><span>Shows</span>
-                    <select className="input auto" value={f.use === "design" ? `design:${f.slide ?? 0}` : f.card ? "card" : "text"}
-                      onChange={(e) => {
-                        const v = e.target.value;
-                        const nf: Frame = v === "text" ? { text: f.text ?? "", seconds: f.seconds } : v === "card" ? { ...f, use: undefined } : { use: "design", slide: Number(v.split(":")[1]), seconds: f.seconds };
-                        setFrames(frames.map((x, j) => (j === i ? nf : x)));
-                      }}>
-                      <option value="text">Big text</option>
-                      {Array.from({ length: slides }, (_, s) => <option key={s} value={`design:${s}`}>{slides > 1 ? `The design, slide ${s + 1}` : "The design"}</option>)}
-                      {f.card && <option value="card">Its own card</option>}
-                    </select>
-                  </label>
-                  <label className="field"><span>Seconds</span>
-                    <input className="input" type="number" min={0.5} max={15} step={0.5} style={{ width: 80 }} value={f.seconds} onChange={(e) => setFrames(frames.map((x, j) => (j === i ? { ...x, seconds: Number(e.target.value) } : x)))} />
-                  </label>
-                </div>
-                {f.use !== "design" && !f.card && <label className="field"><span>Text</span><input className="input" maxLength={200} value={f.text ?? ""} onChange={(e) => setFrames(frames.map((x, j) => (j === i ? { ...x, text: e.target.value } : x)))} /></label>}
-                {f.card && f.use !== "design" && <Field name="Card" value={f.card} onChange={(v) => setFrames(frames.map((x, j) => (j === i ? { ...x, card: { ...v, template: f.card!.template } } : x)))} />}
-              </div>
-            ))}
-            {frames.length < 20 && <span className="row wrap" style={{ gap: 6 }}>
-              <button className="btn ghost sm" onClick={() => setFrames([...frames, { text: "", seconds: 2.5 }])}>+ Text frame</button>
-              <button className="btn ghost sm" onClick={() => setFrames([...frames, { use: "design", slide: 0, seconds: 3 }])}>+ The design</button>
-            </span>}
-            <label className="field"><span>Voice-over script (for whoever records it)</span>
-              <textarea className="input" rows={3} maxLength={3000} value={video?.voiceover ?? ""} onChange={(e) => setVideo({ ...(video ?? { frames: [] }), voiceover: e.target.value })} />
-            </label>
-            {!video && <span className="small muted">No video yet: add a frame to make one.</span>}
-          </>}
           {extra}
           <div className="row wrap">
-            <button className="btn primary" disabled={!!busy || !(dirty || extraDirty || saveLabel) || total > 90} onClick={() => run("save", async () => {
+            <button className="btn primary" disabled={!!busy || !(dirty || extraDirty || saveLabel) || total > 180} onClick={() => run("save", async () => {
               await onSave(card, video && video.frames.length ? { ...video, seconds: total } : null);
             })}>{busy === "save" ? "Saving…" : saveLabel ?? "Save design"}</button>
-            <button className="btn ghost" disabled={!!busy || !dirty} onClick={() => { setCard(start); setVideo(startVideo); }}>Undo changes</button>
+            <button className="btn ghost" disabled={!!busy || !dirty} onClick={() => { change(start); setVideo(startVideo); }}>Undo all changes</button>
           </div>
         </div>
+      ) : (
+      <div className="stack">
+        <VideoTimeline card={card} slides={slides} video={video as TimelineVideo | null} onChange={(v) => setVideo(v as Video | null)} />
+        <div className="stack-sm">
+          <b className="small">Canva</b>
+          {!canva?.configured ? <span className="small muted">Canva isn't set up on this server yet (see Channels).</span>
+            : !canva.connected ? <span className="small muted">Connect your Canva account in Channels to edit there.</span>
+            : <span className="row wrap" style={{ gap: 6 }}>
+                <button className="btn secondary sm" disabled={!!busy || dirty} title={dirty ? "Save your changes first" : undefined} onClick={() => openCanva("video")}>{busy === "canva" ? "Opening…" : "Edit the video in Canva"}</button>
+                <button className="btn ghost sm" disabled={!!busy} onClick={() => bringBack("video")}>{busy === "sync" ? "Bringing back…" : "Bring back from Canva"}</button>
+              </span>}
+        </div>
+        <span className="small muted">Use only music, footage and voices you have the rights to.</span>
+        {extra}
+        <div className="row wrap">
+          <button className="btn primary" disabled={!!busy || !(dirty || extraDirty || saveLabel) || total > 180} onClick={() => run("save", async () => {
+            await onSave(card, video && video.frames.length ? { ...video, seconds: total } : null);
+          })}>{busy === "save" ? "Saving…" : saveLabel ?? "Save design"}</button>
+          <button className="btn ghost" disabled={!!busy || !dirty} onClick={() => { change(start); setVideo(startVideo); }}>Undo all changes</button>
+        </div>
       </div>
+      )}
     </div>
   );
 }

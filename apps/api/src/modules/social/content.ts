@@ -46,11 +46,13 @@ export async function openJobs(q: Q, limit = 40, category?: string): Promise<Pub
       WHERE j.status='live' AND j.filled < j.headcount AND j.starts_at > now() - interval '12 hours' AND j.removed_reason IS NULL
         AND ($2::text IS NULL OR j.category=$2)
       ORDER BY j.starts_at, j.rate_kobo DESC LIMIT $1`, [limit, category ?? null]);
-  return rows.map((j) => ({
-    id: j.id, title: clean(j.title), skill: j.skill, area: clean(j.area), city: clean(j.state ?? j.city ?? ""), lat: Number(j.lat), lng: Number(j.lng), rateKobo: Number(j.rate_kobo), payType: j.pay_type,
-    hoursPerDay: Number(j.hours_per_day), days: Number(j.days), startsAt: new Date(j.starts_at), spots: Number(j.spots),
-  }));
+  return rows.map(publicJob);
 }
+/** A jobs row as it may go out in public (see PublicJob). */
+export const publicJob = (j: any): PublicJob => ({
+  id: j.id, title: clean(j.title), skill: j.skill, area: clean(j.area), city: clean(j.state ?? j.city ?? ""), lat: Number(j.lat), lng: Number(j.lng), rateKobo: Number(j.rate_kobo), payType: j.pay_type,
+  hoursPerDay: Number(j.hours_per_day), days: Number(j.days), startsAt: new Date(j.starts_at), spots: Number(j.spots),
+});
 /** Hirer-written text goes out in public: strip contact details and links. */
 const clean = (s: string) => redact(String(s)).replace(/https?:\/\/\S+|www\.\S+/gi, "").replace(/\s+/g, " ").trim().slice(0, 70);
 
@@ -153,7 +155,29 @@ export function countdownPost(p: Platform, daysLeft: number) {
   if (!c) return null;
   const link = trackedLink(p, "countdown");
   const caption = fit(p, c.caption, [], () => (daysLeft === 0 ? (p === "instagram" || p === "tiktok" ? "Download: link in bio." : `Download: ${link}`) : p === "instagram" || p === "tiktok" ? "Join the waitlist: link in bio." : `Join the waitlist: ${link}`));
-  return { caption, link, card: { template: "countdown", days: daysLeft, headline: c.headline, sub: c.sub, theme: c.theme } };
+  return { caption, link, card: launchCard(daysLeft, c) };
+}
+
+/**
+ * The social kit's CountdownCard: "T-N · Theme", the days as a giant numeral, one line with its last phrase
+ * highlighted, and the ask (join the waitlist early in the month, follow for launch at the end). Grounds through the
+ * month: kola for announcements and movement, paper for data and how-to, ink for trust, ochre only for T-1 and launch.
+ */
+export function launchCard(daysLeft: number, c: { theme: string; headline: string; sub: string }) {
+  const theme = c.theme.toLowerCase();
+  const ground = daysLeft <= 1 ? "ochre"
+    : /trust|safe|pay|money|protect/.test(theme) ? "ink"
+    : /data|truth|stat|how|problem|step|hours/.test(theme) ? "paper" : "kola";
+  let line = daysLeft === 1 ? "Set your alarm. *8am.*" : c.sub.includes("*") ? c.sub : highlightLast(c.sub);
+  if (daysLeft === 0) line = c.sub.includes("*") ? c.sub : highlightLast(c.sub || c.headline);
+  const source = /93%|informal|counts as employed|underemploy/i.test(c.sub) ? "NBS Labour Force Survey" : undefined;
+  return { template: "launch", ground, days: daysLeft, eyebrow: `T-${daysLeft} · ${c.theme}`, line, ...(source ? { source } : {}), ask: daysLeft === 0 ? "Join free today" : daysLeft >= 21 ? "Join the waitlist" : "Follow for launch" };
+}
+/** Highlight the last clause of a line: "In 30 days, every skill pays." → "In 30 days, *every skill pays.*" */
+function highlightLast(t: string) {
+  const s = t.trim();
+  const m = /^(.*[,.?:;] )([^,.?:;]+[.?!]?)$/.exec(s);
+  return m ? `${m[1]}*${m[2]}*` : s.split(" ").length > 3 ? s.replace(/(\S+ \S+[.?!]?)$/, "*$1*") : `*${s}*`;
 }
 
 /** Ready-to-queue posts from the plan (docs/19 §9, §13). Short is for X and Threads. */

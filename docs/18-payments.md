@@ -33,7 +33,7 @@ POST /v1/webhooks/paystack | /v1/webhooks/flutterwave        (provider → us)
 - **Webhooks are checked.** Paystack's must carry `x-paystack-signature`, an HMAC-SHA512 of the raw body with the secret key. Flutterwave's must carry `verif-hash`, equal to `FLUTTERWAVE_WEBHOOK_HASH`. Anything else gets 401. Even a valid webhook is re-checked with the provider's API before money moves.
 - **Missed webhooks.** A sweep (every minute, `reconcilePayments`) asks the provider about deposits still pending after 2 minutes. After 2 days, an unfinished checkout is marked failed.
 - **Slow transfers.** A bank transfer can take a minute or two. The return page keeps checking for about 2 minutes and tells the user they can leave: the money lands as soon as it's confirmed.
-- **What the user's bank sees.** Providers require an email address, but users only have phones, so we send `u<id>@customers.hourpay.ng`. We never send their phone number as the email.
+- **What the user's bank sees.** Providers require an email address, but users only have phones, so we send `u<id>@customers.hourpay.live`. We never send their phone number as the email.
 - **Owed commission comes first.** Money added pays off any commission owed from cash or transfer jobs before anything else (same as before).
 - **Fees.** Provider charges, such as Paystack's 1.5% (capped), are absorbed by Hourpay. The user gets the full amount they paid. Revisit this in the business model if volumes grow.
 
