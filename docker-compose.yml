@@ -16,7 +16,7 @@ services:
     environment:
       DATABASE_URL: postgres://hourpay:${POSTGRES_PASSWORD}@db:5432/hourpay
       TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-1}
-    volumes: [media:/data/social]
+    volumes: [media:/data/social, evidence:/data/media]
     depends_on: { db: { condition: service_healthy } }
     restart: unless-stopped
   web:
@@ -28,3 +28,4 @@ services:
 volumes:
   pgdata:
   media:
+  evidence:

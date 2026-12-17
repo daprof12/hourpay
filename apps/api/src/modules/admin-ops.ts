@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { Db } from "../db.js";
 import { config } from "../config.js";
 import { bad, conflict, forbidden, notFound } from "../lib/util.js";
+import { mediaFor } from "./media.js";
 import { requireAdmin } from "./auth.js";
 import { balance, jobEscrow, platform, post, userAvail, verifyBalances } from "./ledger.js";
 import { maybeCompleteEngagement, releaseShift, shiftAmounts } from "./work.js";
@@ -198,7 +199,8 @@ export function adminOpsRoutes(app: FastifyInstance, db: Db) {
     const { status } = z.object({ status: z.enum(["open", "decided"]).default("open") }).parse(req.query ?? {});
     const rows = await db.query(
       `SELECT sh.id, sh.status, sh.day_index, sh.clock_in_at, sh.clock_out_at, sh.billable_minutes, sh.clock_in_proof,
-              e.id AS engagement_id, e.rate_kobo, e.hours_per_day, e.pay_type, e.days AS eng_days, j.title, j.area, j.payment_method, sh.pay_problem_at, ${JOB_FEES},
+              e.id AS engagement_id, e.rate_kobo, e.hours_per_day, e.pay_type, e.days AS eng_days, j.id AS job_id, j.title, j.description, j.area, j.payment_method, j.proof_required, j.work_mode,
+              sh.pay_problem_at, sh.work_log, sh.work_links, ${JOB_FEES},
               w.id AS worker_id, w.name AS worker, w.phone AS worker_phone, h.id AS hirer_id, h.name AS hirer, h.phone AS hirer_phone,
               (SELECT l.detail->>'reason' FROM audit_log l WHERE l.target=sh.id::text AND l.action='shift.dispute' ORDER BY l.id DESC LIMIT 1) AS reason,
               (SELECT l.actor_id FROM audit_log l WHERE l.target=sh.id::text AND l.action='shift.dispute' ORDER BY l.id DESC LIMIT 1) AS raised_by,
@@ -210,7 +212,17 @@ export function adminOpsRoutes(app: FastifyInstance, db: Db) {
         WHERE ${status === "open" ? "sh.status='disputed'" : "d.id IS NOT NULL"}
         ORDER BY ${status === "open" ? "raised_at ASC NULLS LAST" : "d.created_at DESC"} LIMIT 100`,
     );
+    const roles: Record<string, string> = {};
+    for (const r of rows) Object.assign(roles, { [r.worker_id]: "worker", [r.hirer_id]: "hirer" });
+    const [jobMedia, dayMedia] = await Promise.all([mediaFor(db, "job", rows.map((r) => r.job_id), roles), mediaFor(db, "shift", rows.map((r) => r.id), roles)]);
     return rows.map((r) => ({
+      evidence: {
+        job: jobMedia.get(r.job_id) ?? [], description: r.description, proofRequired: !!r.proof_required && r.work_mode !== "remote",
+        before: (dayMedia.get(r.id) ?? []).filter((m) => m.stage === "before"),
+        after: (dayMedia.get(r.id) ?? []).filter((m) => m.stage === "after"),
+        issue: (dayMedia.get(r.id) ?? []).filter((m) => m.stage === "issue"),
+        workLog: r.work_log ?? null, workLinks: r.work_links ?? [],
+      },
       shiftId: r.id, status: r.status, day: r.day_index + 1, title: r.title, area: r.area, clockInAt: r.clock_in_at, clockOutAt: r.clock_out_at,
       billableMinutes: r.billable_minutes ?? 0, maxMinutes: Math.round(Number(r.hours_per_day) * 60), clockInProof: r.clock_in_proof,
       rateKobo: n(r.rate_kobo), payType: r.pay_type, paymentMethod: r.payment_method, notPaid: !!r.pay_problem_at, amounts: shiftAmounts(n(r.rate_kobo), r.billable_minutes ?? 0, r.pay_type, r.eng_days, feesOf(r)), workerFeeBps: feesOf(r).workerBps,

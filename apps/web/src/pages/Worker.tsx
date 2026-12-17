@@ -10,9 +10,12 @@ import { Countdown, TrustChip, type TrustChipData } from "../Trust";
 import { SkillPicker, type SkillOption } from "../Skills";
 import { MessageButton } from "./Messages";
 import { PausedBanner } from "../Availability";
+import { MediaGrid, type MediaItem } from "../Media";
 
 export interface Job {
   id: string;
+  /** The hirer's photos, videos or plans of the work; proof: after photos needed to clock out. */
+  media?: MediaItem[]; proofRequired?: boolean;
   title: string;
   description: string;
   category: string;
@@ -294,6 +297,8 @@ export function JobDetail() {
       <div className="card stack">
         <div className="row-between"><h2>About the job</h2>{job.aiDrafted && <span className="chip">AI-assisted post</span>}</div>
         <p className="prewrap">{job.description}</p>
+        {!!job.media?.length && <MediaGrid items={job.media} />}
+        {job.proofRequired && <p className="small muted">The hirer asks for photos or a video of the finished work before you clock out.</p>}
         <dl className="kv">
           <dt>Starts</dt><dd>{when(job.startsAt)}</dd>
           <dt>Location</dt><dd>{job.address ?? `${job.area}. Exact address shown after you're confirmed`}</dd>

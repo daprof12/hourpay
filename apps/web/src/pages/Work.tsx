@@ -289,7 +289,7 @@ function ShiftRow({ s, e, onChange, now }: { s: Shift; e: Engagement; onChange: 
         <span className={`stamp ${s.status === "approved" ? "approved" : ["disputed", "handshake_failed", "cancelled", "no_show"].includes(s.status) ? "danger" : "pending"}`}>{STATUS_LABEL[s.status] ?? s.status}</span>
       </div>
       {s.status === "scheduled" && s.reschedule && <RescheduleNotice r={s.reschedule} other={e.counterparty.name.split(" ")[0]} onChange={onChange} toast={toast} compact />}
-      {s.status !== "approved" && <Link className="small" to={`/shift/${s.id}`}>{s.status === "in_progress" ? "Open live shift: timer, earnings, safety →" : s.status === "scheduled" ? (e.role === "hirer" ? "Details, change time, cancel or report a no-show →" : "Details, change time or cancel →") : "Shift details →"}</Link>}
+      {s.status !== "approved" && <Link className="small" to={`/shift/${s.id}`}>{s.status === "in_progress" ? "Open live shift: timer, earnings, safety →" : s.status === "scheduled" ? (e.role === "hirer" ? "Details, change time, cancel or report a no-show →" : "Details, change time or cancel →") : ["awaiting_approval", "disputed"].includes(s.status) ? "Before and after photos, report a problem with evidence →" : "Shift details →"}</Link>}
       {s.billableMinutes != null && <p className="small mono">{(s.billableMinutes / 60).toFixed(2)} h billable{s.autoApproveAt && s.status === "awaiting_approval" ? (e.paymentMethod && e.paymentMethod !== "wallet" ? ` · closes as paid ${when(s.autoApproveAt)}` : ` · auto-pays ${when(s.autoApproveAt)}`) : ""}</p>}
 
       {e.role === "worker" && s.status === "scheduled" && now < opensAt(s, e) && (
@@ -343,7 +343,7 @@ function ShiftRow({ s, e, onChange, now }: { s: Shift; e: Engagement; onChange: 
       )}
       {disputing && e.role === "hirer" && s.status === "awaiting_approval" && (
         <div className="stack-sm">
-          <span className="small">What's wrong? Payment is held while support looks into it.</span>
+          <span className="small">What's wrong? Payment is held while support looks into it. <Link to={`/shift/${s.id}`}>Add photos or a video of the problem</Link> so support can see it.</span>
           <div className="row wrap">{DISPUTE_REASONS.map((r) => <button key={r} className="btn ghost sm" disabled={busy} onClick={() => act(() => api("POST", `/v1/shifts/${s.id}/dispute`, { reason: r }), "Payment on hold. Support will contact you").then(() => setDisputing(false))}>{r}</button>)}</div>
         </div>
       )}

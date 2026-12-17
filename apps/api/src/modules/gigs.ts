@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { Db } from "../db.js";
 import { ApiError, bad, conflict, haversineM, notFound } from "../lib/util.js";
 import { nearestPlace } from "../lib/ngLocations.js";
+import { mediaFor } from "./media.js";
 import { requireAdmin, requireUser } from "./auth.js";
 import { avatarUrl } from "./avatars.js";
 import { trustFor } from "./trust.js";
@@ -89,7 +90,7 @@ export function gigRoutes(app: FastifyInstance, db: Db) {
       `INSERT INTO gig_listings (worker_id, category, title, description, work_mode, pay_type, price_kobo, hours, delivery_days)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
       [req.user!.id, b.category, b.title, b.description, b.workMode, b.payType, b.priceKobo, b.hours, b.deliveryDays]);
-    return gigView(await db.one(`${GIG_SELECT} WHERE g.id=$1`, [g.id]));
+    return gigView(await db.one(`${GIG_SELECT} WHERE g.id=$1`, [g.id]), { media: [] });
   });
 
   app.put("/v1/gigs/:id", { preHandler: requireUser }, async (req) => {
@@ -112,8 +113,11 @@ export function gigRoutes(app: FastifyInstance, db: Db) {
     return { ok: true };
   });
 
-  app.get("/v1/gigs/mine", { preHandler: requireUser }, async (req) =>
-    (await db.query(`${GIG_SELECT} WHERE g.worker_id=$1 ORDER BY g.active DESC, g.created_at DESC`, [req.user!.id])).map((g) => gigView(g)));
+  app.get("/v1/gigs/mine", { preHandler: requireUser }, async (req) => {
+    const rows = await db.query(`${GIG_SELECT} WHERE g.worker_id=$1 ORDER BY g.active DESC, g.created_at DESC`, [req.user!.id]);
+    const media = await mediaFor(db, "gig", rows.map((g: any) => g.id));
+    return rows.map((g: any) => gigView(g, { media: media.get(g.id) ?? [] }));
+  });
 
   // ---- Hirers: browse and buy ----
   // Best first: trust, vetted in that skill, reviews and finished jobs; on-site gigs only within 50 km of the hirer.
@@ -149,15 +153,17 @@ export function gigRoutes(app: FastifyInstance, db: Db) {
       return { g, d, score: Math.round(score), reasons: reasons.slice(0, 3), trust: t };
     });
     scored.sort(qs.sort === "price" ? (a, b) => Number(a.g.price_kobo) - Number(b.g.price_kobo) || b.score - a.score : (a, b) => b.score - a.score);
-    return scored.slice(0, 60).map(({ g, d, score, reasons, trust: t }) =>
-      gigView(g, { distanceM: d !== undefined ? Math.round(d / 100) * 100 : undefined, rank: { score, reasons }, trust: t }));
+    const top = scored.slice(0, 60);
+    const media = await mediaFor(db, "gig", top.map(({ g }) => g.id));
+    return top.map(({ g, d, score, reasons, trust: t }) =>
+      gigView(g, { distanceM: d !== undefined ? Math.round(d / 100) * 100 : undefined, rank: { score, reasons }, trust: t, media: media.get(g.id) ?? [] }));
   });
 
   app.get("/v1/gigs/:id", { preHandler: requireUser }, async (req) => {
     const g = await db.one(`${GIG_SELECT} WHERE g.id=$1`, [(req.params as any).id]);
     if (!g || (g.worker_id !== req.user!.id && (!g.active || g.admin_hidden))) throw notFound("Gig");
     const t = (await trustFor(db, [g.worker_id], "worker")).get(g.worker_id);
-    return gigView(g, { trust: t?.score ?? 0, mine: g.worker_id === req.user!.id });
+    return gigView(g, { trust: t?.score ?? 0, mine: g.worker_id === req.user!.id, media: (await mediaFor(db, "gig", [g.id], { [g.worker_id]: "worker" })).get(g.id) ?? [] });
   });
 
   // Buy: a funded direct-hire job for this worker at the gig's price. The worker then accepts (or counters).

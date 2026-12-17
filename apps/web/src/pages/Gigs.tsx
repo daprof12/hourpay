@@ -8,6 +8,7 @@ import { Avatar } from "../Avatar";
 import { Stars } from "../Stars";
 import { SkillPicker, catOptions } from "../Skills";
 import { pctText, useFees } from "../fees";
+import { AddMedia, MediaGrid, removeMedia, type MediaItem } from "../Media";
 
 /**
  * Gig listings: a worker's ready-made offer ("I'll design your logo: ₦25,000 in 3 days"). Hirers browse and book in
@@ -18,6 +19,8 @@ export interface Gig {
   workMode: "onsite" | "remote"; payType: "fixed" | "hourly"; priceKobo: number; hours: number; deliveryDays: number;
   active: boolean; hidden: boolean; sold: number; distanceM?: number; trust?: number; mine?: boolean;
   rank?: { score: number; reasons: string[] };
+  /** Photos and videos of the worker's own work. */
+  media?: MediaItem[];
   worker?: { id: string; name: string; avatarUrl: string | null; kycLevel: number; vetted: boolean; rating: number | null; reviews: number; jobsDone: number; handle: string | null; city: string | null };
 }
 interface Category { slug: string; name: string; group: string; highSafety: boolean; rateFloorKobo: number; remoteOk?: boolean }
@@ -31,6 +34,7 @@ const km = (m: number) => (m < 1000 ? "under 1 km" : `${(m / 1000).toFixed(1)} k
 function GigCard({ g }: { g: Gig }) {
   return (
     <Link to={`/gigs/${g.id}`} className="gig-card">
+      {(() => { const cover = g.media?.find((m) => m.kind !== "file"); return cover ? <img className="gig-cover" src={cover.thumbUrl!} alt="" loading="lazy" /> : null; })()}
       <div className="row wrap small">
         <span className="chip">{g.categoryName}</span>
         {g.workMode === "remote" ? <span className="chip remote">Remote</span> : <span className="chip">On-site{g.worker?.city ? ` · ${g.worker.city}` : ""}</span>}
@@ -138,6 +142,7 @@ export function GigDetail() {
         <h1>{g.title}</h1>
         <div className="price mono strong">{gigPrice(g)}{g.payType === "fixed" ? " fixed" : ""}</div>
         <p className="muted">{gigTerms(g)}</p>
+        {!!g.media?.length && <MediaGrid items={g.media} />}
         <p style={{ whiteSpace: "pre-wrap" }}>{g.description}</p>
         {g.worker && (
           <div className="row">
@@ -252,6 +257,13 @@ export function MyGigs() {
               <b>{g.title}</b>
               <p className="muted small">{g.categoryName} · {g.workMode === "remote" ? "Remote" : "On-site"} · <span className="mono">{gigPrice(g)}</span> · {g.sold} booked</p>
               {g.hidden && <p className="small err">Paused by Hourpay. Contact support on WhatsApp.</p>}
+              <details className="job-files">
+                <summary className="small">Photos and videos of your work ({g.media?.length ?? 0})</summary>
+                <div className="stack-sm">
+                  <MediaGrid items={g.media ?? []} empty="Hirers book gigs with photos far more often. Add a few of your best work." onRemove={(m) => window.confirm("Remove this file?") && removeMedia(m).then(load)} />
+                  {(g.media?.length ?? 0) < 8 && <AddMedia target="gig" id={g.id} label="Add photos or a video" onAdded={() => { toast("Added to your gig"); load(); }} />}
+                </div>
+              </details>
             </div>
             <span className="row">
               <span className={`stamp ${g.active ? "approved" : "pending"}`}>{g.active ? "Live" : "Paused"}</span>

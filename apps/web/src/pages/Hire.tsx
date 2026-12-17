@@ -14,6 +14,7 @@ import { MessageButton } from "./Messages";
 import { Avatar } from "../Avatar";
 import { GigsBrowse } from "./Gigs";
 import { pctText, useFees } from "../fees";
+import { AddMedia, MediaGrid, removeMedia, uploadMedia, type MediaItem } from "../Media";
 
 interface HireCard { id: string; name: string; avatarUrl: string | null; kycLevel: number; acceptsCash: boolean;
   skills: { category: string; categoryName: string; rateKobo: number; vetted: boolean; highSafety: boolean; needsVerifiedPlus: boolean }[] }
@@ -37,7 +38,10 @@ export function PostJob() {
     payType: "hourly" as PayType,
     paymentMethod: "wallet" as "wallet" | "cash" | "transfer",
     workMode: (params.get("work") === "remote" ? "remote" : "onsite") as "onsite" | "remote",
+    proofRequired: false,
   });
+  // Photos, videos or a plan of the work: uploaded once the job is saved.
+  const [files, setFiles] = useState<File[]>([]);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => { api<Category[]>("GET", "/v1/categories").then(setCats); }, []);
@@ -119,6 +123,12 @@ export function PostJob() {
     try {
       const pin = pos.real ? { lat: pos.lat, lng: pos.lng } : {}; // no GPS: server uses the chosen city's centre (remote: reports only)
       const job = await api<Job>("POST", "/v1/jobs", { ...f, ...pin, inviteWorkerId: hw?.id, customSkill: isCustom ? f.customSkill : undefined, vettedOnly: f.vettedOnly && !isCustom, state: f.state || undefined, city: f.city || undefined, startsAt: new Date(f.startsAt).toISOString() });
+      // Before funding, so workers who get the alert see the files.
+      const failed: string[] = [];
+      for (const file of files) {
+        await uploadMedia(`/v1/media?${new URLSearchParams({ target: "job", id: job.id, name: file.name.slice(0, 120) })}`, file).catch(() => failed.push(file.name));
+      }
+      if (failed.length) toast(`${failed.join(", ")} couldn't be added. Add ${failed.length > 1 ? "them" : "it"} from My jobs`);
       try {
         await api("POST", `/v1/jobs/${job.id}/fund`);
         toast(hw ? `Sent to ${endSentence(hw.name)} They have 24 hours to accept, counter or decline` : remote ? "Job funded and live. Workers with this skill across Nigeria are being notified" : f.paymentMethod === "wallet" ? "Job funded and live. Workers nearby are being notified" : "Job live. Workers who take cash and transfer jobs are being notified");
@@ -186,6 +196,16 @@ export function PostJob() {
           <label className="field"><span>Description {f.aiDrafted && <span className="chip">AI draft · please review</span>}</span>
             <textarea className="input" rows={8} value={f.description} onChange={(e) => set("description", e.target.value)} />
           </label>
+          <div className="field">
+            <span>Photos, videos or a plan of the work (optional)</span>
+            <p className="small muted">Show the broken part, the space or what you want. Workers price it better and fewer things go wrong. The location is taken out of photos.</p>
+            {files.length > 0 && <ul className="file-list small">{files.map((x, i) => <li key={i}><span>{x.name}</span><span className="muted">{(x.size / 1_000_000).toFixed(1)} MB</span><button type="button" className="linklike" onClick={() => setFiles((l) => l.filter((_, j) => j !== i))}>Remove</button></li>)}</ul>}
+            {files.length < 10 && <label className="btn secondary">Add photos, videos or a PDF<input type="file" hidden multiple accept="image/*,video/*,application/pdf" onChange={(e) => { const add = [...(e.target.files ?? [])]; setFiles((l) => [...l, ...add].slice(0, 10)); e.target.value = ""; }} /></label>}
+          </div>
+          {!remote && <label className="check">
+            <input type="checkbox" checked={f.proofRequired} onChange={(e) => setF((x) => ({ ...x, proofRequired: e.target.checked }))} />
+            <span><b>Ask for before and after photos</b><br /><span className="muted small">The worker adds photos or a video of the finished work before clocking out. If there's a problem, support compares them with yours.</span></span>
+          </label>}
           <button className="btn primary lg" disabled={f.title.length < 5 || f.description.length < 20 || (isCustom && f.customSkill.trim().length < 3) || (remote && !canRemote)} onClick={() => setStep(2)}>Next: {remote ? "when" : "when & where"}</button>
         </div>
       )}
@@ -298,6 +318,30 @@ type MyJob = Job & { pendingOffers: number; offersWaiting: number; offersTotal: 
   directHire: { workerId: string; workerName: string } | null; invite: { status: string; turn: "worker" | "hirer" | null } | null;
   closed?: { at: string; reason: string | null } | null };
 
+/** The hirer's photos, videos and plans on a job, and whether proof is asked: change them while the job is open. */
+function JobFiles({ jobId, remote }: { jobId: string; remote: boolean }) {
+  const { toast } = useApp();
+  const [open, setOpen] = useState(false);
+  const [d, setD] = useState<{ media: MediaItem[]; proofRequired: boolean } | null>(null);
+  const load = () => api<Job>("GET", `/v1/jobs/${jobId}`).then((j) => setD({ media: j.media ?? [], proofRequired: !!j.proofRequired }));
+  useEffect(() => { if (open && !d) load(); }, [open]);
+  return (
+    <details className="job-files" onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
+      <summary className="small">Photos, videos and proof</summary>
+      {d && (
+        <div className="stack-sm">
+          <MediaGrid items={d.media} empty="No files yet." onRemove={(m) => window.confirm("Remove this file?") && removeMedia(m).then(load)} />
+          {d.media.length < 10 && <AddMedia target="job" id={jobId} label="Add photos, videos or a PDF" onAdded={() => { toast("Added. Workers see it with the job"); load(); }} />}
+          {!remote && <label className="check small">
+            <input type="checkbox" checked={d.proofRequired} onChange={(e) => api("PATCH", `/v1/jobs/${jobId}/proof`, { required: e.target.checked }).then(load, (x) => toast((x as ApiError).problem?.title ?? "Couldn't change it"))} />
+            <span>Ask for before and after photos (the worker adds them before clocking out)</span>
+          </label>}
+        </div>
+      )}
+    </details>
+  );
+}
+
 export function MyJobs() {
   const { toast } = useApp();
   const [params, setParams] = useSearchParams();
@@ -360,6 +404,7 @@ export function MyJobs() {
               <span className={`stamp ${j.status === "draft" ? "pending" : j.status === "live" ? "funded" : "approved"}`}>{j.status === "live" ? "Funded" : j.status}</span>
             </div>
             <p className="mono">{price(j.rateKobo, j.payType)} · {j.hoursPerDay} h × {j.days} d · {j.filled}/{j.headcount} hired</p>
+            {["draft", "live", "filled"].includes(j.status) && <JobFiles jobId={j.id} remote={j.workMode === "remote"} />}
             {j.status === "draft" && <button className="btn accent" onClick={() => fund(j.id)}>Fund {naira(j.payment?.inAppKobo ?? j.cost.totalKobo)}</button>}
             {short?.jobId === j.id && (
               <div className="card stack-sm">

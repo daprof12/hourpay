@@ -6,6 +6,7 @@ import { useApp, usePosition } from "../App";
 import { contactsLine, HoldSos } from "../Safety";
 import { CantMakeIt, RescheduleNotice, type RescheduleInfo } from "../Reschedule";
 import { SettleCash, type DirectPay } from "../SettleCash";
+import { AddMedia, BeforeAfter, MediaGrid, removeMedia, type MediaItem } from "../Media";
 
 interface Day { id: string; dayIndex: number; scheduledStart: string; status: string; clockInAt: string | null; clockOutAt: string | null; billableMinutes: number | null }
 interface ShiftDetail {
@@ -22,6 +23,43 @@ interface ShiftDetail {
   sharing: { contacts: { name: string; relation: string | null }[]; live: boolean; lastSeenAt: string | null } | null;
   timeline: Day[];
   payment: { method: "wallet" } | DirectPay;
+  proofRequired: boolean;
+  media: { job: MediaItem[]; day: MediaItem[]; locked: boolean; canAdd: ("before" | "after" | "issue")[] };
+}
+
+/**
+ * Photos and videos of the work: what the hirer showed in the job, how it was before, how the worker left it, and any
+ * problem either side wants support to see. Easy to compare, and kept for the record once there's a dispute.
+ */
+function WorkProof({ s, onChange, toast }: { s: ShiftDetail; onChange: () => void; toast: (t: string) => void }) {
+  const worker = s.role === "worker";
+  const m = s.media;
+  const of = (stage: string) => m.day.filter((x) => x.stage === stage);
+  const [before, after, issue] = [of("before"), of("after"), of("issue")];
+  const mine = (x: MediaItem) => !m.locked && x.by.role === s.role;
+  const remove = (x: MediaItem) => window.confirm("Remove this file?") && removeMedia(x).then(onChange, () => toast("Couldn't remove it"));
+  const needAfter = worker && s.proofRequired && s.status === "in_progress" && !after.some((x) => x.by.role === "worker" && x.kind !== "file");
+  if (!m.job.length && !m.day.length && !m.canAdd.length) return null;
+  return (
+    <div className="card stack" aria-label="Photos and proof">
+      <div className="row-between"><b>Photos and proof</b>{m.locked && <span className="stamp pending">Kept for the record</span>}</div>
+      {s.proofRequired && <p className={`banner ${needAfter ? "warn" : "info"} small`}>{worker
+        ? "This hirer asked for proof: add at least one photo or video of the finished work before you clock out."
+        : "You asked for proof: the worker adds photos or a video of the finished work before clocking out."}</p>}
+      {m.job.length > 0 && <div className="stack-sm"><span className="small muted">From the job post</span><MediaGrid items={m.job} /></div>}
+      <BeforeAfter before={before} after={after} showWho onRemove={(x) => mine(x) && remove(x)} />
+      {m.canAdd.includes("before") && <AddMedia target="shift" id={s.id} stage="before" capture label={worker ? "Add before photos or video" : "Add photos of how it is now"} caption="Note (optional), e.g. Crack on the left wall" onAdded={() => { toast("Added"); onChange(); }} />}
+      {m.canAdd.includes("after") && <AddMedia target="shift" id={s.id} stage="after" capture label="Add after photos or video" caption="Note (optional), e.g. New pipe fitted, no leak" onAdded={() => { toast("Added"); onChange(); }} />}
+      {(issue.length > 0 || m.canAdd.includes("issue")) && (
+        <div className="stack-sm">
+          <b className="small">Issues</b>
+          <MediaGrid items={issue} showWho onRemove={(x) => mine(x) && remove(x)} empty="Nothing reported." />
+          {m.canAdd.includes("issue") && <AddMedia target="shift" id={s.id} stage="issue" capture label={s.status === "disputed" ? "Add evidence for support" : "Show a problem"} caption="What does it show? e.g. Tap still drips" onAdded={() => { toast("Added. Support sees it with the dispute"); onChange(); }} />}
+          {m.canAdd.includes("issue") && <p className="small muted">{s.status === "disputed" ? "Support decides using everything here: the job post, before, after and both sides' evidence." : "If something isn't right, add photos or a video first, then dispute. Support sees all of it."}</p>}
+        </div>
+      )}
+    </div>
+  );
 }
 
 const isDev = import.meta.env.DEV;
@@ -177,6 +215,8 @@ export function ShiftPage() {
           })}
         </div>
       )}
+
+      <WorkProof s={s} onChange={load} toast={toast} />
 
       {worker && s.status === "in_progress" && (
         <div className="stack">

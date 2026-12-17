@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { Db, Q } from "../db.js";
 import { config } from "../config.js";
 import { bad, conflict, forbidden, normalizeNgPhone, notFound, randomToken } from "../lib/util.js";
+import { mediaFor } from "./media.js";
 import { requireUser } from "./auth.js";
 import { shortName } from "./locations.js";
 import { sendSms } from "./messaging.js";
@@ -117,7 +118,7 @@ export function safetyRoutes(app: FastifyInstance, db: Db) {
     if (!/^[0-9a-f-]{36}$/i.test(id)) throw notFound("Shift");
     const s = await db.one(
       `SELECT s.*, e.worker_id, e.hirer_id, e.rate_kobo, e.hours_per_day, e.pay_type, e.days AS eng_days, e.id AS eng_id, j.title, j.payment_method, j.area, j.city, j.address, ${JOB_FEES},
-              CASE WHEN j.category='custom' THEN j.custom_skill ELSE c.name END AS skill, c.high_safety,
+              CASE WHEN j.category='custom' THEN j.custom_skill ELSE c.name END AS skill, c.high_safety, j.id AS job_id, j.proof_required, j.work_mode,
               w.name AS worker_name, h.name AS hirer_name
          FROM shifts s JOIN engagements e ON e.id=s.engagement_id JOIN jobs j ON j.id=e.job_id JOIN categories c ON c.slug=j.category
          JOIN users w ON w.id=e.worker_id JOIN users h ON h.id=e.hirer_id WHERE s.id=$1`,
@@ -157,6 +158,21 @@ export function safetyRoutes(app: FastifyInstance, db: Db) {
       reschedulesLeft: Math.max(0, RESCHEDULE.maxPerShift - Number(s.reschedules)),
       canReportNoShow: role === "hirer" && s.status === "scheduled" && move?.status !== "pending" && Date.now() > new Date(s.scheduled_start).getTime() + NO_SHOW_REPORT_MIN * 60_000,
       sharing: role === "worker" ? { contacts: contacts.map((c: any) => ({ name: c.name, relation: c.relation })), live: !!s.track_token && s.status === "in_progress", lastSeenAt: s.last_seen_at } : null,
+      proofRequired: !!s.proof_required && s.work_mode !== "remote",
+      media: await (async () => {
+        const roles = { [s.worker_id]: "worker", [s.hirer_id]: "hirer" };
+        const [job, day] = await Promise.all([mediaFor(db, "job", [s.job_id], roles), mediaFor(db, "shift", [s.id], roles)]);
+        const locked = ["disputed", "approved", "voided"].includes(s.status);
+        return {
+          job: job.get(s.job_id) ?? [], day: day.get(s.id) ?? [], locked,
+          // What this person can add now (the server checks again on upload).
+          canAdd: [
+            ...(["scheduled", "arrived", "in_progress"].includes(s.status) ? ["before"] : []),
+            ...(role === "worker" && ["in_progress", "awaiting_approval"].includes(s.status) ? ["after"] : []),
+            ...(["awaiting_approval", "disputed"].includes(s.status) ? ["issue"] : []),
+          ],
+        };
+      })(),
       timeline: days.map((d: any) => ({
         id: d.id, dayIndex: d.day_index, scheduledStart: d.scheduled_start, status: d.status,
         clockInAt: d.clock_in_at, clockOutAt: d.clock_out_at, billableMinutes: d.billable_minutes,

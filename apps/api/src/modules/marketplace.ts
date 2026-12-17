@@ -6,6 +6,7 @@ import { config } from "../config.js";
 import { reviewable } from "./reviews.js";
 import { rescheduleView } from "./reschedule.js";
 import { ApiError, bad, bps, conflict, forbidden, haversineM, naira, notFound } from "../lib/util.js";
+import { mediaFor } from "./media.js";
 import { requireUser } from "./auth.js";
 import { assure } from "./liveness/policy.js";
 import { acceptRisk } from "./liveness/risk.js";
@@ -89,7 +90,7 @@ function jobView(j: any, opts: { revealAddress: boolean; distanceM?: number; hir
     payment: paymentView(j),
     id: j.id, hirerId: j.hirer_id, category: j.category, categoryName: j.category_name, highSafety: j.high_safety,
     custom: j.category === "custom", // a skill that isn't on Hourpay's list yet; categoryName is the hirer's wording
-    title: j.title, description: j.description, aiDrafted: j.ai_drafted, area: j.area, ...placeOf(j),
+    title: j.title, description: j.description, aiDrafted: j.ai_drafted, area: j.area, ...placeOf(j), proofRequired: !!j.proof_required,
     address: opts.revealAddress ? j.address : null, lat: opts.revealAddress ? j.lat : null, lng: opts.revealAddress ? j.lng : null,
     distanceM: opts.distanceM !== undefined && j.work_mode !== "remote" ? Math.round(opts.distanceM / 100) * 100 : undefined, // ±100 m public precision
     workMode: j.work_mode ?? "onsite", // "remote": done online, so no address, distance or door checks
@@ -255,9 +256,12 @@ export function marketplaceRoutes(app: FastifyInstance, db: Db) {
         paymentMethod: z.enum(["wallet", "cash", "transfer"]).default("wallet"),
         inviteWorkerId: z.string().uuid().optional(), // direct hire from Nearby workers: only this worker sees it
         workMode: z.enum(["onsite", "remote"]).default("onsite"),
+        proofRequired: z.boolean().default(false), // the worker adds an after photo or video before clocking out
       })
       .parse(req.body);
-    return createJob(db, req.user!, b);
+    const job = await createJob(db, req.user!, b);
+    if (b.proofRequired && b.workMode !== "remote") await db.query(`UPDATE jobs SET proof_required=true WHERE id=$1`, [job.id]);
+    return { ...job, proofRequired: b.proofRequired && b.workMode !== "remote", media: [] };
   });
 
   // Fund escrow from the wallet; the job only becomes visible to workers once funded.
@@ -438,6 +442,16 @@ export async function fundJob(db: Db, userId: string, id: string) {
 function moreMarketplaceRoutes(app: FastifyInstance, db: Db) {
 
   // Direct hire the worker declined or let lapse: list it for everyone (it then works like any job).
+  app.patch("/v1/jobs/:id/proof", { preHandler: requireUser }, async (req) => {
+    const { required } = z.object({ required: z.boolean() }).parse(req.body);
+    const j = await db.one(`SELECT hirer_id, status, work_mode FROM jobs WHERE id=$1`, [(req.params as any).id]);
+    if (!j || j.hirer_id !== req.user!.id) throw notFound("Job");
+    if (j.work_mode === "remote") throw bad("Remote work is checked by its work log and links");
+    if (!["draft", "live", "filled"].includes(j.status)) throw conflict("bad_state", "This job is closed");
+    await db.query(`UPDATE jobs SET proof_required=$2 WHERE id=$1`, [(req.params as any).id, required]);
+    return { proofRequired: required };
+  });
+
   app.post("/v1/jobs/:id/open", { preHandler: requireUser }, async (req) => {
     const j = await db.one(`SELECT hirer_id, status, invited_worker_id, filled, gig_id FROM jobs WHERE id=$1`, [(req.params as any).id]);
     if (!j) throw notFound("Job");
@@ -522,6 +536,7 @@ function moreMarketplaceRoutes(app: FastifyInstance, db: Db) {
       // For a worker deciding whether to apply: are they booked then already?
       scheduleClash: j.hirer_id !== req.user!.id && !engaged && !myOffer && j.status === "live" ? await clashMessage(db, req.user!.id, jobBlocks(j)) : null,
       rateGuide: j.pay_type === "fixed" ? null : await rateGuide(db, j.category, placeOf(j).state), // guidance is per hour
+      media: (await mediaFor(db, "job", [j.id], { [j.hirer_id]: "hirer" })).get(j.id) ?? [],
     };
   });
 
