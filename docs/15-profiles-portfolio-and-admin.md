@@ -123,17 +123,22 @@ Every admin change is written to `audit_log`.
 ## 6a. Taking vetting back, and holding centres to account
 
 **Badges to review** (Admin → Vetting). A sweep opens a review when a vetted worker gets `complaintsForReview` (2) or more problems in that skill since they were vetted (or since the last review): upheld disputes (refund or part pay), no-shows, open disputes, and 1-2 star hirer ratings. Staff see the evidence and decide:
-- **Keep**: the badge stays; only new complaints can reopen it.
+- **Pause badge** (optional, while you look into it): hirers stop seeing Vetted, the certificate page says "Under review", and the worker can't buy a new assessment in that skill. The worker is told why.
+- **Keep**: the badge stays (a paused one comes back with its old expiry date); only new complaints can reopen it.
 - **Revoke**: the badge and certificate go (the public certificate link says revoked). Staff choose the wait before re-assessment (default 30 days), whether the retake must be at a different centre, and whether Hourpay pays for it. Ticking **The centre got it wrong** also voids the centre's result, so the centre loses its share (or repays it).
 
 Remove badge in Vetting has the same options. Every decision needs a reason, is logged, and the worker is told.
 
 **Centres** (Admin → Centres & audits → open a centre):
-- **Void a result** (audit queue): the badge comes off; a held share is forfeited, a paid share is taken back from the owner's wallet. Anything the wallet can't cover is owed (the `clawback_due` account).
+- **Void a result** (audit queue): the badge comes off; a held share is forfeited, a paid share is taken back from the owner's wallet. Anything the wallet can't cover is owed (the `clawback_due` account), and the centre's next shares pay it off first as they're released.
 - **Re-check its passes**: for false accreditation, every pass in a date range (optionally one assessor's). *Review each* puts still-vetted workers in the badge queue; *Void all* voids them in one go, each worker getting a free retake at another centre.
 - **Bar from assessing**: the person can't check in or record results at any centre, and centres can't add them. Lifting the bar needs a note.
 - **Suspend**: no new candidates; held shares freeze (the payout sweep skips suspended centres); booked candidates are told and can book elsewhere or cancel for a refund. Staff set the conditions for coming back.
 - **Reinstate**: only when staff have marked every condition met and nothing is owed (the owner repays from Business). The centre then works on probation: its next `probationResults` (20) results are all audited before it's paid.
+
+Revoking a badge staff granted by hand (no assessment) still sets the wait; granting it again clears it.
+
+The sidebar and Overview flag open badge reviews, pending audits, and suspended centres that have replied about a condition since staff last looked.
 
 Owners see the conditions, what they owe and what's frozen on their Business page, and can say what they did for each condition.
 

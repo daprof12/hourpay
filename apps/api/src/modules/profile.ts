@@ -24,7 +24,9 @@ export function profileRoutes(app: FastifyInstance, db: Db) {
     const u = await db.one(`SELECT * FROM users WHERE id=$1`, [req.user!.id]);
     const skills = await db.query(
       `SELECT s.category, c.name, s.rate_kobo AS "rateKobo", s.radius_km AS "radiusKm", s.lat, s.lng,
-              s.vetted_until AS "vettedUntil", (s.vetted_until > now()) IS TRUE AS vetted
+              s.vetted_until AS "vettedUntil", (s.vetted_until > now()) IS TRUE AS vetted,
+              CASE WHEN s.reassess_after > now() THEN s.reassess_after END AS "reassessAfter",
+              EXISTS (SELECT 1 FROM vetting_reviews v WHERE v.user_id=s.user_id AND v.category=s.category AND v.status='open' AND v.paused_at IS NOT NULL) AS "badgePaused"
          FROM worker_skills s JOIN categories c ON c.slug = s.category WHERE s.user_id=$1`,
       [u.id],
     );

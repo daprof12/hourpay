@@ -246,6 +246,9 @@ export async function revokeVetting(q: Q, o: { userId: string; category: string;
   await q.query(`UPDATE worker_skills SET vetted_until=NULL WHERE user_id=$1 AND category=$2`, [o.userId, o.category]);
   await revokeCertificate(q, { userId: o.userId, category: o.category });
   const a = ws?.vetted_assessment_id ? await q.one(`SELECT * FROM assessments WHERE id=$1`, [ws.vetted_assessment_id]) : null;
+  // A badge staff granted has no assessment to carry the wait, so it's kept on the skill.
+  await q.query(`UPDATE worker_skills SET reassess_after = CASE WHEN $3::int > 0 AND $4 THEN now() + make_interval(days => $3::int) ELSE NULL END WHERE user_id=$1 AND category=$2`,
+    [o.userId, o.category, o.waitDays, !a]);
   if (a) {
     await q.query(`UPDATE assessments SET revoked_at=now() WHERE id=$1`, [a.id]);
     await markRetake(q, a, { waitDays: o.waitDays, excludeCentre: o.excludeCentre && a.center_id ? a.center_id : null, freeRetake: o.freeRetake, note: o.reason, actorId: o.actorId });
@@ -297,6 +300,16 @@ export async function releaseCentreShares(db: Db) {
     await db.tx(async (q) => {
       await payFee(q, a, a.centre_owner);
       await q.query(`UPDATE assessments SET centre_paid_at=now() WHERE id=$1`, [a.id]);
+      // A centre that owes Hourpay (shares taken back from voided results) repays it from new shares first.
+      const owed = -(await balance(q, "user", a.centre_owner, "clawback_due"));
+      if (owed > 0) {
+        const share = Math.round(((Number(a.fee_kobo) + Number(a.subsidy_kobo ?? 0)) * config.vetting.centreShareBps) / 10_000);
+        const take = Math.min(owed, share, Math.max(await balance(q, "user", a.centre_owner, "available"), 0));
+        if (take > 0) await post(q, {
+          kind: "clawback_repay", idempotencyKey: `claw-auto:${a.id}`, refType: "assessment", refId: a.id, memo: "Owed shares repaid from a new centre share",
+          lines: [{ account: userAvail(a.centre_owner), amountKobo: -take }, { account: clawbackDue(a.centre_owner), amountKobo: take }],
+        });
+      }
     });
   }
   return due.length;
@@ -425,8 +438,14 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
 
     const cat = await db.one(`SELECT * FROM categories WHERE slug=$1`, [category]);
     if (!cat) throw bad("Unknown trade");
-    const skill = await db.one(`SELECT vetted_until FROM worker_skills WHERE user_id=$1 AND category=$2`, [u.id, category]);
+    const skill = await db.one(`SELECT vetted_until, reassess_after FROM worker_skills WHERE user_id=$1 AND category=$2`, [u.id, category]);
     if (!skill) throw bad("Add this trade to your skills first, with your hourly rate");
+    if (await db.one(`SELECT 1 FROM vetting_reviews WHERE user_id=$1 AND category=$2 AND status='open' AND paused_at IS NOT NULL`, [u.id, category])) {
+      throw conflict("under_review", "Your badge in this trade is paused while Hourpay reviews it. You'll hear from us soon");
+    }
+    if (skill.reassess_after && new Date(skill.reassess_after) > new Date()) {
+      throw conflict("retake_cooldown", `You can be assessed in this trade again from ${new Date(skill.reassess_after).toDateString()}`, { retakeAt: new Date(skill.reassess_after).toISOString() });
+    }
     if (skill.vetted_until && new Date(skill.vetted_until).getTime() - Date.now() > 60 * 86_400_000) {
       throw conflict("already_vetted", "You're already vetted in this trade. You can renew in the last 60 days before it expires");
     }

@@ -86,7 +86,7 @@ export interface MeData {
   ninVerified: boolean;
   shieldKobo: number;
   extraSafety: boolean;
-  skills: { category: string; name: string; rateKobo: number; radiusKm: number; lat: number; lng: number; vetted: boolean; vettedUntil: string | null }[];
+  skills: { category: string; name: string; rateKobo: number; radiusKm: number; lat: number; lng: number; vetted: boolean; vettedUntil: string | null; reassessAfter?: string | null; badgePaused?: boolean }[];
   lastFaceCheckAt: string | null;
   avatarUrl?: string | null;
 }

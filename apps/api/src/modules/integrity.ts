@@ -85,13 +85,35 @@ export async function integrityRoutes(app: FastifyInstance, db: Db) {
          LEFT JOIN worker_skills ws ON ws.user_id=v.user_id AND ws.category=v.category LEFT JOIN users d ON d.id=v.decided_by
         WHERE v.status=$1 ORDER BY v.created_at ${status === "open" ? "ASC" : "DESC"} LIMIT 100`, [status]);
     return Promise.all(rows.map(async (r: any) => ({
-      id: r.id, status: r.status, source: r.source, reason: r.reason, createdAt: r.created_at,
+      id: r.id, status: r.status, source: r.source, reason: r.reason, createdAt: r.created_at, paused: !!r.paused_at && r.status === "open",
       worker: { id: r.user_id, name: fullName(r), phone: r.phone }, category: r.category, categoryName: r.category_name,
-      stillVetted: !!r.vetted_until && new Date(r.vetted_until) > new Date(),
+      stillVetted: (!!r.vetted_until && new Date(r.vetted_until) > new Date()) || (!!r.paused_until && new Date(r.paused_until) > new Date()),
       vettedVia: r.assessment_id ? { assessmentId: r.assessment_id, centreId: r.centre_id, centre: r.centre_name, assessor: r.assessor_name, practicalScore: r.practical_score, onlineScore: r.online_score, at: r.assessed_at } : null,
       evidence: await complaintsFor(db, r.user_id, r.category, r.vetted_at ?? r.created_at),
       decision: r.decided_at ? { by: r.decided_by_name, at: r.decided_at, note: r.decision_note } : null,
     })));
+  });
+
+  /** While staff look into it: hirers stop seeing the badge and the certificate shows "under review". Keep restores it. */
+  app.post("/v1/admin/vetting/reviews/:id/pause", { preHandler: requireAdmin }, async (req) => {
+    const { note } = z.object({ note: z.string().trim().min(10, "Say why, in at least 10 characters (the worker sees it)").max(400) }).parse(req.body);
+    const v = await db.one(`SELECT v.*, c.name AS category_name FROM vetting_reviews v JOIN categories c ON c.slug=v.category WHERE v.id=$1`, [(req.params as any).id]);
+    if (!v) throw notFound("Review");
+    if (v.status !== "open") throw conflict("bad_state", "This review is already decided");
+    if (v.paused_at) return { paused: true };
+    await db.tx(async (q) => {
+      const ws = await q.one(`SELECT vetted_until FROM worker_skills WHERE user_id=$1 AND category=$2 AND vetted_until > now() FOR UPDATE`, [v.user_id, v.category]);
+      if (!ws) throw conflict("not_vetted", "This worker isn't vetted in this skill any more");
+      await q.query(`UPDATE vetting_reviews SET paused_at=now(), paused_until=$2 WHERE id=$1`, [v.id, ws.vetted_until]);
+      await q.query(`UPDATE worker_skills SET vetted_until=NULL WHERE user_id=$1 AND category=$2`, [v.user_id, v.category]);
+      await q.query(`UPDATE certificates SET paused_at=now() WHERE user_id=$1 AND category=$2 AND revoked_at IS NULL`, [v.user_id, v.category]);
+      await q.query(`INSERT INTO audit_log (actor_id, action, target, detail) VALUES ($1,'vetting.review_pause',$2,$3)`, [req.user!.id, v.id, JSON.stringify({ note })]);
+    });
+    await notify(db, v.user_id, {
+      kind: "safety", title: `Your ${v.category_name} badge is paused for review`, chat: true, outside: "always", link: "/me?tab=skills", ref: `vetting-pause:${v.id}`,
+      body: `${note} Hirers won't see the Vetted badge until Hourpay decides. If you have something to tell us, reply on WhatsApp support.`,
+    });
+    return { paused: true };
   });
 
   app.post("/v1/admin/vetting/reviews/:id", { preHandler: requireAdmin }, async (req) => {
@@ -107,6 +129,12 @@ export async function integrityRoutes(app: FastifyInstance, db: Db) {
     if (v.status !== "open") throw conflict("bad_state", "This review is already decided");
     if (b.decision === "keep") {
       await db.query(`UPDATE vetting_reviews SET status='kept', decided_by=$2, decided_at=now(), decision_note=$3 WHERE id=$1`, [v.id, req.user!.id, b.note]);
+      if (v.paused_at) {
+        await db.query(`UPDATE worker_skills SET vetted_until=$3 WHERE user_id=$1 AND category=$2 AND vetted_until IS NULL AND $3::timestamptz > now()`, [v.user_id, v.category, v.paused_until]);
+        await db.query(`UPDATE certificates SET paused_at=NULL WHERE user_id=$1 AND category=$2`, [v.user_id, v.category]);
+        const cat = (await db.one(`SELECT name FROM categories WHERE slug=$1`, [v.category]))?.name ?? v.category;
+        await notify(db, v.user_id, { kind: "payment", title: `Your ${cat} badge is back`, body: "Hourpay reviewed the complaints and kept your Vetted badge.", chat: true, outside: "always", link: "/me?tab=skills", ref: `vetting-unpause:${v.id}` });
+      }
       await db.query(`INSERT INTO audit_log (actor_id, action, target, detail) VALUES ($1,'vetting.review_keep',$2,$3)`, [req.user!.id, v.id, JSON.stringify({ note: b.note })]);
       return { status: "kept" };
     }
@@ -225,7 +253,7 @@ export async function integrityRoutes(app: FastifyInstance, db: Db) {
     const list = condView(b.reinstate_conditions);
     const c = list.find((x) => x.id === p.cid);
     if (!c) throw notFound("Condition");
-    Object.assign(c, { met, staffNote: note, metAt: met ? new Date().toISOString() : null });
+    Object.assign(c, { met, staffNote: note, metAt: met ? new Date().toISOString() : null, staffAt: new Date().toISOString() });
     await db.query(`UPDATE businesses SET reinstate_conditions=$2::jsonb WHERE id=$1`, [b.id, JSON.stringify(list)]);
     await db.query(`INSERT INTO audit_log (actor_id, action, target, detail) VALUES ($1,'business.condition_check',$2,$3)`, [req.user!.id, b.id, JSON.stringify({ condition: c.text, met, note })]);
     return { conditions: list };

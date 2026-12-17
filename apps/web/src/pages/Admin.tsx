@@ -28,6 +28,9 @@ export function AdminOverview() {
     [c.tickets_open, `WhatsApp support tickets open${c.tickets_urgent ? ` (${c.tickets_urgent} urgent)` : ""}`, "/admin/support", c.tickets_urgent > 0],
     [c.businesses_pending, "businesses waiting for CAC review", "/admin/businesses"],
     [c.payouts_processing, "payouts not yet confirmed by the bank", "/admin/payouts"],
+    [c.vetting_reviews, "vetted workers with hirer complaints waiting for a badge decision", "/admin/vetting", true],
+    [c.centre_audits, "practical results waiting for a Hourpay audit (centre not paid yet)", "/admin/centres"],
+    [c.centre_replies, "suspended centres that replied about a reinstatement condition", "/admin/centres", true],
     [c.assessments_open, "skill assessments in progress", "/admin/vetting"],
     [c.custom_skills, "skills hirers asked for that aren't on the list", "/admin/custom-requests"],
     [c.training_attention, "training enrolments with a learner's problem or overdue for completion (fee held)", "/admin/training?filter=attention", true],
@@ -332,7 +335,7 @@ const REVOKE_DEFAULT: RevokeOpts = { waitDays: 30, excludeCentre: false, freeRet
 function VettingReviews({ onDecided }: { onDecided: () => void }) {
   const { toast } = useApp();
   const [list, setList] = useState<any[] | null>(null);
-  const [pick, setPick] = useState<{ r: any; decision: "keep" | "revoke" } | null>(null);
+  const [pick, setPick] = useState<{ r: any; decision: "keep" | "revoke" | "pause" } | null>(null);
   const [note, setNote] = useState("");
   const [opts, setOpts] = useState<RevokeOpts>(REVOKE_DEFAULT);
   const [busy, setBusy] = useState(false);
@@ -341,6 +344,12 @@ function VettingReviews({ onDecided }: { onDecided: () => void }) {
   async function decide() {
     setBusy(true);
     try {
+      if (pick!.decision === "pause") {
+        await api("POST", `/v1/admin/vetting/reviews/${pick!.r.id}/pause`, { note });
+        toast("Badge paused; the worker was told");
+        setPick(null); setNote(""); load(); onDecided();
+        return;
+      }
       const r = await api<any>("POST", `/v1/admin/vetting/reviews/${pick!.r.id}`, { decision: pick!.decision, note, ...(pick!.decision === "revoke" ? opts : {}) });
       toast(r.status === "kept" ? "Badge kept" : `Badge removed${r.centreResultVoided ? `, centre result voided${r.clawedBackKobo ? ` and ${naira(r.clawedBackKobo)} taken back` : ""}` : ""}`);
       setPick(null); setNote(""); setOpts(REVOKE_DEFAULT); load(); onDecided();
@@ -360,6 +369,7 @@ function VettingReviews({ onDecided }: { onDecided: () => void }) {
                 <span className="small muted">{r.categoryName} · {r.vettedVia ? `vetted at ${r.vettedVia.centre} by ${r.vettedVia.assessor ?? "?"} (practical ${r.vettedVia.practicalScore ?? "–"}%)` : "badge granted by staff"} · {r.source === "complaints" ? "from complaints" : "centre re-check"}</span>
               </div>
               <span className="row">
+                {r.paused ? <span className="stamp pending">Paused</span> : r.stillVetted && <button className="btn ghost sm" onClick={() => setPick({ r, decision: "pause" })}>Pause badge</button>}
                 <button className="btn secondary sm" onClick={() => setPick({ r, decision: "keep" })}>Keep</button>
                 <button className="btn ghost sm danger-text" onClick={() => { setOpts({ ...REVOKE_DEFAULT, blameCentre: r.source === "centre_recheck" && !!r.vettedVia }); setPick({ r, decision: "revoke" }); }}>Revoke</button>
               </span>
@@ -376,13 +386,14 @@ function VettingReviews({ onDecided }: { onDecided: () => void }) {
       </ul>
       {pick && (
         <div className="scrim" onClick={(e) => e.target === e.currentTarget && setPick(null)}>
-          <div className="sheet stack" role="dialog" aria-label={pick.decision === "keep" ? "Keep badge" : "Revoke badge"}>
+          <div className="sheet stack" role="dialog" aria-label={{ keep: "Keep badge", revoke: "Revoke badge", pause: "Pause badge" }[pick.decision]}>
             <div className="handle" />
-            <h2>{pick.decision === "keep" ? "Keep" : "Revoke"} {pick.r.worker.name}'s {pick.r.categoryName} badge</h2>
+            <h2>{{ keep: "Keep", revoke: "Revoke", pause: "Pause" }[pick.decision]} {pick.r.worker.name}'s {pick.r.categoryName} badge</h2>
+            {pick.decision === "pause" && <p className="muted small">While you look into it, hirers stop seeing the badge and the certificate page says "Under review". Keep puts it back as it was; Revoke removes it.</p>}
             {pick.decision === "revoke" && <RevokeOptions o={opts} set={setOpts} centre={pick.r.vettedVia?.centre} />}
-            <label className="field"><span>{pick.decision === "revoke" ? "Reason (the worker sees it)" : "Reason (kept in the audit log)"}</span>
-              <textarea className="input" rows={3} value={note} onChange={(e) => setNote(e.target.value)} placeholder={pick.decision === "keep" ? "e.g. Called both hirers: the jobs were mis-described" : "e.g. Three hirers found the work far below a vetted painter"} /></label>
-            <button className={`btn lg ${pick.decision === "revoke" ? "danger" : "primary"}`} disabled={busy || note.trim().length < 10} onClick={decide}>{busy ? "Saving…" : pick.decision === "keep" ? "Keep badge" : "Revoke badge"}</button>
+            <label className="field"><span>{pick.decision === "keep" ? "Reason (kept in the audit log)" : "Reason (the worker sees it)"}</span>
+              <textarea className="input" rows={3} value={note} onChange={(e) => setNote(e.target.value)} placeholder={{ keep: "e.g. Called both hirers: the jobs were mis-described", revoke: "e.g. Three hirers found the work far below a vetted painter", pause: "e.g. Two hirers complained; we're calling them this week" }[pick.decision]} /></label>
+            <button className={`btn lg ${pick.decision === "revoke" ? "danger" : "primary"}`} disabled={busy || note.trim().length < 10} onClick={decide}>{busy ? "Saving…" : { keep: "Keep badge", revoke: "Revoke badge", pause: "Pause badge" }[pick.decision]}</button>
           </div>
         </div>
       )}

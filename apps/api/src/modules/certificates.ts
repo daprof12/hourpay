@@ -18,9 +18,9 @@ const NUMBER = /^HP-[A-Z]{3}-[0-9A-Z]{5}$/;
 export const tradeCode = (category: string) => (category.replace(/[^a-z]/gi, "") + "xxx").slice(0, 3).toUpperCase();
 const newNumber = (category: string) => `HP-${tradeCode(category)}-${Array.from({ length: 5 }, () => ALPHABET[randomInt(ALPHABET.length)]).join("")}`;
 
-export type CertStatus = "valid" | "expired" | "revoked";
-export const certStatus = (c: { revoked_at: unknown; valid_until: string | Date }): CertStatus =>
-  c.revoked_at ? "revoked" : new Date(c.valid_until).getTime() < Date.now() ? "expired" : "valid";
+export type CertStatus = "valid" | "expired" | "revoked" | "paused";
+export const certStatus = (c: { revoked_at: unknown; valid_until: string | Date; paused_at?: unknown }): CertStatus =>
+  c.revoked_at ? "revoked" : new Date(c.valid_until).getTime() < Date.now() ? "expired" : c.paused_at ? "paused" : "valid";
 
 /** Issue (or renew) the certificate when a badge is given. Same number on renewal; a revoked one comes back to life. */
 export async function issueCertificate(q: Q, userId: string, category: string, validUntil: string | Date, via: { assessment?: any } = {}) {
@@ -47,8 +47,8 @@ export async function issueCertificate(q: Q, userId: string, category: string, v
 }
 
 export async function revokeCertificate(q: Q, where: { assessmentId?: string; userId?: string; category?: string }) {
-  if (where.assessmentId) await q.query(`UPDATE certificates SET revoked_at=now() WHERE assessment_id=$1 AND revoked_at IS NULL`, [where.assessmentId]);
-  else await q.query(`UPDATE certificates SET revoked_at=now() WHERE user_id=$1 AND category=$2 AND revoked_at IS NULL`, [where.userId, where.category]);
+  if (where.assessmentId) await q.query(`UPDATE certificates SET revoked_at=now(), paused_at=NULL WHERE assessment_id=$1 AND revoked_at IS NULL`, [where.assessmentId]);
+  else await q.query(`UPDATE certificates SET revoked_at=now(), paused_at=NULL WHERE user_id=$1 AND category=$2 AND revoked_at IS NULL`, [where.userId, where.category]);
 }
 
 const SELECT = `SELECT c.*, k.name AS category_name, u.name AS holder, u.kyc_level, u.handle, u.profile_public,

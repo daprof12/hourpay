@@ -10,13 +10,13 @@ import { Logo } from "../Logo";
 export interface Certificate {
   number: string; holder: string; category: string; skill: string; method: string; methodLabel: string;
   centre: { id: string; name: string; city: string; state: string } | null;
-  firstIssuedAt: string; issuedAt: string; validUntil: string; status: "valid" | "expired" | "revoked"; revokedAt: string | null;
+  firstIssuedAt: string; issuedAt: string; validUntil: string; status: "valid" | "expired" | "revoked" | "paused"; revokedAt: string | null;
   verifiedPlus: boolean; idVerified: boolean; profilePath: string | null;
   scores: { onlineScore: number | null; practicalScore: number | null } | null;
   verifyPath: string; sharePath: string; showScore?: boolean;
 }
 const day = (d: string) => new Date(d).toLocaleDateString("en-NG", { day: "numeric", month: "long", year: "numeric" });
-const STATUS = { valid: { label: "Valid", stamp: "verified" }, expired: { label: "Expired", stamp: "pending" }, revoked: { label: "Revoked", stamp: "danger" } } as const;
+const STATUS = { valid: { label: "Valid", stamp: "verified" }, expired: { label: "Expired", stamp: "pending" }, revoked: { label: "Revoked", stamp: "danger" }, paused: { label: "Under review", stamp: "pending" } } as const;
 
 /** Share link: opens a page with a link preview, then the verify page. */
 const shareUrl = (c: Certificate) => `${location.origin}${c.sharePath}`;
@@ -105,10 +105,11 @@ export function CertificatePage() {
   const say = (m: string) => { setMsg(m); setTimeout(() => setMsg(""), 3000); };
   return (
     <PublicFrame cta="Hire on Hourpay">
-      <div className={`banner ${c.status === "valid" ? "ok" : c.status === "expired" ? "warn" : "danger"} no-print`} role="status">
+      <div className={`banner ${c.status === "valid" ? "ok" : c.status === "revoked" ? "danger" : "warn"} no-print`} role="status">
         {c.status === "valid" && <><b>Genuine and valid.</b> {c.holder} is vetted as a {c.skill.toLowerCase()} on Hourpay, until {day(c.validUntil)}.</>}
         {c.status === "expired" && <><b>Expired on {day(c.validUntil)}.</b> This was a genuine certificate, but {c.holder} hasn't renewed it. Ask them to get re-assessed.</>}
         {c.status === "revoked" && <><b>Revoked{c.revokedAt ? ` on ${day(c.revokedAt)}` : ""}.</b> Hourpay withdrew this certificate. Don't rely on it.</>}
+        {c.status === "paused" && <><b>Under review.</b> Hourpay is looking into complaints about {c.holder}'s work, so this certificate is paused until we decide. Don't rely on it for now.</>}
       </div>
       <CertificateDoc c={c} />
       <div className="receipt-actions no-print">
@@ -151,9 +152,9 @@ export function MyCertificates() {
                   <span className="mono small">{c.number}</span>
                 </div>
                 <span className="small muted">
-                  {c.methodLabel}{c.centre ? ` · ${c.centre.name}` : ""} · {c.status === "expired" ? "Expired" : c.status === "revoked" ? "Revoked" : "Valid until"} {day(c.status === "revoked" && c.revokedAt ? c.revokedAt : c.validUntil)}
+                  {c.methodLabel}{c.centre ? ` · ${c.centre.name}` : ""} · {c.status === "expired" ? "Expired" : c.status === "revoked" ? "Revoked" : c.status === "paused" ? "Under review · valid until" : "Valid until"} {day(c.status === "revoked" && c.revokedAt ? c.revokedAt : c.validUntil)}
                 </span>
-                {c.status !== "valid" && <span className="small">{c.status === "expired" ? <Link to="/grow">Renew: get re-assessed</Link> : "Hourpay withdrew this certificate. Contact support if you think that's wrong."}</span>}
+                {c.status !== "valid" && <span className="small">{c.status === "expired" ? <Link to="/grow">Renew: get re-assessed</Link> : c.status === "paused" ? "Paused while Hourpay reviews complaints. You'll be told the outcome." : "Hourpay withdrew this certificate. Contact support if you think that's wrong."}</span>}
                 {c.scores && (
                   <label className="check small"><input type="checkbox" checked={!!c.showScore} onChange={(e) => setShowScore(c, e.target.checked)} />
                     <span>Show my scores ({[c.scores.onlineScore != null && `test ${c.scores.onlineScore}%`, c.scores.practicalScore != null && `practical ${c.scores.practicalScore}%`].filter(Boolean).join(", ")})</span></label>

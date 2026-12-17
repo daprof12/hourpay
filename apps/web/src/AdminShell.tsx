@@ -47,8 +47,8 @@ export const ADMIN_NAV: { title: string; items: Item[] }[] = [
     { to: "/admin/safety", label: "Safety alerts", icon: I.safety, badge: (c) => c.safety_open, urgent: (c) => c.safety_urgent > 0 },
     { to: "/admin/chat-reports", label: "Chat reports", icon: I.chat, badge: (c) => c.chat_reports_open, urgent: (c) => c.chat_reports_open > 0 },
     { to: "/admin/support", label: "Support inbox", icon: I.support, badge: (c) => c.tickets_open, urgent: (c) => c.tickets_urgent > 0 },
-    { to: "/admin/vetting", label: "Vetting", icon: I.vetting, badge: (c) => c.assessments_open },
-    { to: "/admin/centres", label: "Centres & audits", icon: I.vetting, badge: (c) => c.centre_audits, urgent: (c) => c.centre_audits > 0 },
+    { to: "/admin/vetting", label: "Vetting", icon: I.vetting, badge: (c) => c.vetting_reviews || c.assessments_open, urgent: (c) => c.vetting_reviews > 0 },
+    { to: "/admin/centres", label: "Centres & audits", icon: I.vetting, badge: (c) => c.centre_audits + (c.centre_replies ?? 0), urgent: (c) => c.centre_audits + (c.centre_replies ?? 0) > 0 },
   ] },
   { title: "Skills & learning", items: [
     { to: "/admin/skills", label: "Skills", icon: I.skills },

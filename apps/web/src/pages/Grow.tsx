@@ -307,6 +307,8 @@ function Vetting() {
               {s.vetted && s.vettedUntil && <p className="small">Valid until {new Date(s.vettedUntil).toLocaleDateString("en-NG", { month: "long", year: "numeric" })}</p>}
               {(() => {
                 if (open) return <Link className="btn primary" to={`/grow/assessments/${open.id}`}>Continue</Link>;
+                if (s.badgePaused) return <p className="banner warn small"><b>Badge paused.</b> Hourpay is reviewing complaints about your {s.name.toLowerCase()} work. Hirers won't see the badge until we decide. Your notifications say why.</p>;
+                if (s.reassessAfter) return <p className="small muted">Hourpay removed your badge. You can be assessed again from <b>{new Date(s.reassessAfter).toLocaleDateString("en-NG", { day: "numeric", month: "long", year: "numeric" })}</b>.</p>;
                 const last = list?.find((a) => a.category === s.category && a.status !== "cancelled");
                 if (!s.vetted && last?.retake) return (
                   <div className="stack-sm">

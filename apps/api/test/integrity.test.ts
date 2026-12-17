@@ -146,11 +146,38 @@ describe("taking back vetting and holding centres to account", () => {
     await complain(w2);
     await runSweeps(db);
     const r = (await call(admin, "GET", "/v1/admin/vetting/reviews")).body.find((x: any) => x.worker.id === w2.id);
+    expect((await call(admin, "GET", "/v1/admin/overview")).body.counts.vetting_reviews).toBe(1);
+
+    // Paused while staff look: hirers and the certificate page stop showing it as valid, and it can't be re-bought.
+    const skill = async () => (await call(w2, "GET", "/v1/me")).body.skills.find((s: any) => s.category === "painter");
+    expect((await call(admin, "POST", `/v1/admin/vetting/reviews/${r.id}/pause`, { note: "Two hirers complained; we're calling them." })).body.paused).toBe(true);
+    expect(await skill()).toMatchObject({ vetted: false, badgePaused: true });
+    const certNo = (await db.one(`SELECT number FROM certificates WHERE user_id=$1 AND category='painter'`, [w2.id])).number;
+    expect((await call(null, "GET", `/v1/public/certificates/${certNo}`)).body.status).toBe("paused");
+    expect((await call(w2, "POST", "/v1/assessments", { category: "painter" }, idem())).body.code).toBe("under_review");
+    expect((await call(admin, "GET", "/v1/admin/vetting/reviews")).body.find((x: any) => x.id === r.id)).toMatchObject({ paused: true, stillVetted: true });
+
     expect((await call(admin, "POST", `/v1/admin/vetting/reviews/${r.id}`, { decision: "keep", note: "Hirer later said the job was mis-described." })).body.status).toBe("kept");
+    expect(await skill()).toMatchObject({ vetted: true, badgePaused: false });
+    expect((await call(null, "GET", `/v1/public/certificates/${certNo}`)).body.status).toBe("valid");
     await runSweeps(db);
     expect((await call(admin, "GET", "/v1/admin/vetting/reviews")).body.filter((x: any) => x.worker.id === w2.id)).toEqual([]);
     expect((await call(admin, "GET", "/v1/admin/vetting/reviews?status=kept")).body[0].decision.note).toMatch(/mis-described/);
     expect((await call(w2, "GET", "/v1/me")).body.skills.find((s: any) => s.category === "painter").vetted).toBe(true);
+  });
+
+  it("revoking a badge staff granted still makes the worker wait", async () => {
+    await call(hirer, "PUT", "/v1/me/skills/tiler", { rateKobo: 300000, ...LEKKI });
+    await call(admin, "POST", "/v1/admin/vetted", { userId: hirer.id, category: "tiler", action: "grant", reason: "City & Guilds tiling certificate checked by phone." });
+    await call(admin, "POST", "/v1/admin/vetted", { userId: hirer.id, category: "tiler", action: "revoke", reason: "The certificate turned out to be forged.", waitDays: 90 });
+    const s = (await call(hirer, "GET", "/v1/me")).body.skills.find((x: any) => x.category === "tiler");
+    expect(s.vetted).toBe(false);
+    expect(new Date(s.reassessAfter).getTime()).toBeGreaterThan(Date.now() + 89 * 86_400_000);
+    await call(hirer, "POST", "/v1/wallet/dev-fund", { amountKobo: 50_000_00 });
+    expect((await call(hirer, "POST", "/v1/assessments", { category: "tiler" }, idem())).body.code).toBe("retake_cooldown");
+    // Granting again clears the wait.
+    await call(admin, "POST", "/v1/admin/vetted", { userId: hirer.id, category: "tiler", action: "grant", reason: "Real certificate now checked with the issuer." });
+    expect((await call(hirer, "GET", "/v1/me")).body.skills.find((x: any) => x.category === "tiler").reassessAfter).toBeNull();
   });
 
   it("false accreditation: void every pass a centre gave in a window, take paid shares back, and bar the assessor", async () => {
@@ -186,6 +213,12 @@ describe("taking back vetting and holding centres to account", () => {
     const centre = (await call(admin, "GET", `/v1/admin/centres/${centreId}`)).body;
     expect(centre.people.find((p: any) => p.userId === assessor.id)).toMatchObject({ role: "assessor", passes: 3, voided: 3, banned: { reason: "Passed painters who failed basic checks." } });
     expect((await call(owner, "POST", `/v1/businesses/${centreId}/assessors`, { phone: "08037790002" })).body.code).toBe("assessor_banned");
+
+    // A new share pays the debt down before it reaches the wallet.
+    const w4 = await onboard("08037790008", "Ngozi Uba");
+    await endHold(await passAt(w4, owner));
+    expect((await call(owner, "GET", `/v1/businesses/${centreId}/standing`)).body.owedKobo).toBe(SHARE);
+    expect(await avail(owner)).toBe(0);
     expect(await verifyBalances(db)).toEqual([]);
   });
 
@@ -210,7 +243,7 @@ describe("taking back vetting and holding centres to account", () => {
     expect(await avail(owner)).toBe(before); // frozen
 
     const blocked = await call(admin, "POST", `/v1/admin/businesses/${centreId}/review`, { decision: "approve" });
-    expect(blocked.body).toMatchObject({ code: "conditions_open", owedKobo: 2 * SHARE });
+    expect(blocked.body).toMatchObject({ code: "conditions_open", owedKobo: SHARE });
     expect(blocked.body.open).toHaveLength(2);
 
     const conds = (await call(owner, "GET", `/v1/businesses/${centreId}/standing`)).body.conditions;
@@ -219,8 +252,8 @@ describe("taking back vetting and holding centres to account", () => {
     expect((await call(admin, "POST", `/v1/admin/businesses/${centreId}/review`, { decision: "approve" })).body.code).toBe("conditions_open"); // still owes
 
     expect((await call(owner, "POST", `/v1/businesses/${centreId}/repay`)).body.code).toBe("insufficient_funds");
-    await call(owner, "POST", "/v1/wallet/dev-fund", { amountKobo: 2 * SHARE });
-    expect((await call(owner, "POST", `/v1/businesses/${centreId}/repay`)).body).toEqual({ paidKobo: 2 * SHARE, owedKobo: 0 });
+    await call(owner, "POST", "/v1/wallet/dev-fund", { amountKobo: SHARE });
+    expect((await call(owner, "POST", `/v1/businesses/${centreId}/repay`)).body).toEqual({ paidKobo: SHARE, owedKobo: 0 });
 
     const back = await call(admin, "POST", `/v1/admin/businesses/${centreId}/review`, { decision: "approve", note: "Conditions met." });
     expect(back.body).toMatchObject({ status: "approved", probationLeft: config.vetting.probationResults, suspendedAt: null });

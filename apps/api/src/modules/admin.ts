@@ -45,6 +45,10 @@ export function adminRoutes(app: FastifyInstance, db: Db) {
              (SELECT count(*)::int FROM businesses WHERE status='approved') AS businesses_approved,
              (SELECT count(*)::int FROM assessments WHERE status IN ('paid','online_in_progress','online_passed','booked','checked_in')) AS assessments_open,
              (SELECT count(*)::int FROM assessments WHERE audit_status='pending') AS centre_audits,
+             (SELECT count(*)::int FROM vetting_reviews WHERE status='open') AS vetting_reviews,
+             (SELECT count(*)::int FROM businesses b WHERE b.status='suspended' AND EXISTS (
+                SELECT 1 FROM jsonb_array_elements(b.reinstate_conditions) x WHERE NOT (x->>'met')::boolean AND x->>'ownerNote' IS NOT NULL
+                  AND (x->>'ownerAt') > COALESCE(x->>'staffAt', ''))) AS centre_replies,
              (SELECT count(*)::int FROM assessments WHERE status='passed') AS assessments_passed,
              (SELECT count(*)::int FROM assessments WHERE status IN ('failed','online_failed')) AS assessments_failed,
              (SELECT count(*)::int FROM training_enrollments WHERE status='enrolled') AS learners_active,
@@ -192,7 +196,7 @@ export function adminRoutes(app: FastifyInstance, db: Db) {
     }
     await db.tx(async (q) => {
       if (b.action === "grant") {
-        const s = await q.one(`UPDATE worker_skills SET vetted_at=now(), vetted_until=now() + make_interval(months => $3), vetted_assessment_id=NULL WHERE user_id=$1 AND category=$2 RETURNING vetted_until`, [b.userId, b.category, b.months]);
+        const s = await q.one(`UPDATE worker_skills SET vetted_at=now(), vetted_until=now() + make_interval(months => $3), vetted_assessment_id=NULL, reassess_after=NULL WHERE user_id=$1 AND category=$2 RETURNING vetted_until`, [b.userId, b.category, b.months]);
         await issueCertificate(q, b.userId, b.category, s.vetted_until);
       } else {
         await q.query(`UPDATE worker_skills SET vetted_until=NULL WHERE user_id=$1 AND category=$2`, [b.userId, b.category]);
