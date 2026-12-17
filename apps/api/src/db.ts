@@ -58,7 +58,18 @@ function fromPg(pool: pg.Pool): Db {
 
 export async function openDb(opts: { memory?: boolean } = {}): Promise<Db> {
   let db: Db;
-  if (config.databaseUrl && !opts.memory) {
+  // Tests only: TEST_DATABASE_URL runs a "memory" database on a real Postgres server instead, one fresh database per call.
+  const testUrl = opts.memory && process.env.NODE_ENV !== "production" ? process.env.TEST_DATABASE_URL : undefined;
+  if (testUrl) {
+    const name = `hp_t_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    const admin = new pg.Client({ connectionString: testUrl });
+    await admin.connect();
+    await admin.query(`CREATE DATABASE ${name}`);
+    await admin.end();
+    const u = new URL(testUrl);
+    u.pathname = "/" + name;
+    db = fromPg(new pg.Pool({ connectionString: u.toString(), max: 10 }));
+  } else if (config.databaseUrl && !opts.memory) {
     db = fromPg(new pg.Pool({ connectionString: config.databaseUrl, max: 20 }));
   } else {
     if (!opts.memory) mkdirSync(config.pgliteDir, { recursive: true });

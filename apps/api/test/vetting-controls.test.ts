@@ -6,6 +6,18 @@ import { balance, verifyBalances } from "../src/modules/ledger.js";
 import { config } from "../src/config.js";
 import { runSweeps } from "../src/modules/work.js";
 import { setQuestionGenerator, type GeneratedQuestion, type TestBrief } from "../src/modules/ai.js";
+import sharp from "sharp";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const mediaDir = mkdtempSync(join(tmpdir(), "hp-practical-"));
+const savedMediaDir = config.media.dir;
+const workPhoto = () => sharp({ create: { width: 800, height: 600, channels: 3, background: "#b8a27a" } }).jpeg().toBuffer();
+async function upload(s: S, query: string, file: Buffer) {
+  const res = await app.inject({ method: "POST", url: `/v1/media?${query}`, payload: file, headers: { authorization: `Bearer ${s.token}`, "x-device-id": s.device, "content-type": "application/octet-stream" } });
+  return { status: res.statusCode, body: JSON.parse(res.body) };
+}
 
 let db: Db;
 let app: FastifyInstance;
@@ -50,6 +62,8 @@ function fakeQuestions(b: TestBrief): GeneratedQuestion[] {
 
 beforeAll(async () => {
   config.vetting.auditSampleBps = 0;
+  config.vetting.practicalEvidence = false; // on for the evidence test below
+  config.media.dir = mediaDir;
   setQuestionGenerator(async (b) => fakeQuestions(b));
   db = await openDb({ memory: true });
   app = await buildApp(db);
@@ -58,6 +72,9 @@ beforeAll(async () => {
 });
 afterAll(async () => {
   setQuestionGenerator(null);
+  config.media.dir = savedMediaDir;
+  config.vetting.practicalEvidence = true;
+  rmSync(mediaDir, { recursive: true, force: true });
   await app.close();
   await db.close();
 });
@@ -111,6 +128,13 @@ describe("AI-written online tests", () => {
     const bank = (await call(worker, "GET", `/v1/assessments/${a.id}/review`)).body.online;
     expect(bank.questions[0]).toMatchObject({ correct: false, rightAnswer: null, explanation: null });
     expect(bank.answersShown).toBe(false);
+    // Staff see every answer, the shared bank's too, to check a result.
+    const staff = await onboard("08000000000", "ctl-review-admin", "Hourpay Admin");
+    expect((await call(worker, "GET", `/v1/admin/assessments/${a.id}/review`)).status).toBe(403);
+    const seen = (await call(staff, "GET", `/v1/admin/assessments/${a.id}/review`)).body;
+    expect(seen.online).toMatchObject({ answersShown: true, right: 0, total: config.vetting.onlineQuestions });
+    expect(seen.online.questions[0].options[seen.online.questions[0].rightAnswer]).toBe("Right way");
+    expect(seen).toMatchObject({ candidate: { id: worker.id }, assessor: null, practical: null, evidence: [] });
     await db.query(`UPDATE assessment_questions SET source='ai' WHERE assessment_id=$1`, [a.id]);
 
     // When the countdown ends: the retake opens and the candidate is told, once.
@@ -279,7 +303,31 @@ describe("assessment centre fraud controls", () => {
     expect(early.body.code).toBe("finish_check_needed");
     await face(cand, "assessment_finish");
     await call(cand, "POST", `/v1/assessments/${id}/finish`);
+
+    // Evidence: a result needs a photo or video of the finished work, added by an assessor (not the candidate).
+    config.vetting.practicalEvidence = true;
+    const q = (stage: string) => `target=assessment&id=${id}&stage=${stage}`;
+    expect((await call(assessor, "POST", `/v1/centre/assessments/${id}/result`, { passed: true, score: 80, notes: "Clean edges, even coats." })).body.code).toBe("evidence_needed");
+    expect((await upload(cand, q("after"), await workPhoto())).status).toBe(403);
+    expect((await upload(assessor, q("issue"), await workPhoto())).status).toBe(400);
+    await upload(assessor, q("before"), await workPhoto());
+    expect((await call(assessor, "POST", `/v1/centre/assessments/${id}/result`, { passed: true, score: 80, notes: "Clean edges, even coats." })).body.code).toBe("evidence_needed"); // before isn't the finished work
+    const shot = await upload(assessor, q("after") + "&caption=Second%20coat%2C%20cut-in%20at%20the%20ceiling", await workPhoto());
+    expect(shot.body).toMatchObject({ kind: "photo", stage: "after", caption: "Second coat, cut-in at the ceiling", by: { role: "assessor" } });
+    const listed = (await call(assessor, "GET", "/v1/centre/assessments")).body.find((x: any) => x.id === id);
+    expect(listed.evidence.map((m: any) => m.stage)).toEqual(["before", "after"]);
     expect((await call(assessor, "POST", `/v1/centre/assessments/${id}/result`, { passed: true, score: 80, notes: "Clean edges, even coats." })).body.status).toBe("passed");
+    // Kept for the record once the result is in.
+    expect((await call(assessor, "DELETE", `/v1/media/${shot.body.id}`)).body.code).toBe("evidence_locked");
+    expect((await upload(assessor, q("after"), await workPhoto())).body.code).toBe("evidence_locked");
+    config.vetting.practicalEvidence = false;
+    // The candidate sees the evidence of their own work; staff see it with every answer and who assessed it.
+    expect((await call(cand, "GET", `/v1/assessments/${id}/review`)).body.evidence).toHaveLength(2);
+    expect((await call(assessor, "GET", `/v1/admin/assessments/${id}/review`)).status).toBe(403);
+    const full = (await call(admin, "GET", `/v1/admin/assessments/${id}/review`)).body;
+    expect(full).toMatchObject({ candidate: { id: cand.id }, assessor: { id: assessor.id }, practical: { score: 80, notes: "Clean edges, even coats." } });
+    expect(full.evidence.map((m: any) => m.stage)).toEqual(["before", "after"]);
+    expect((await app.inject({ method: "GET", url: full.evidence[1].url })).statusCode).toBe(200);
     expect((await call(cand, "GET", "/v1/me")).body.skills.find((s: any) => s.category === "painter").vetted).toBe(true);
     expect(await balance(db, "user", owner.id, "available")).toBe(0); // held
 

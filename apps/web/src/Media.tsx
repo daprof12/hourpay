@@ -5,9 +5,9 @@ import { apiUpload, api, ApiError } from "./api";
 export interface MediaItem {
   id: string; kind: "photo" | "video" | "file"; stage: "brief" | "before" | "after" | "issue"; name: string | null; caption: string | null;
   url: string; thumbUrl: string | null; seconds: number | null; width: number | null; height: number | null; bytes: number; at: string;
-  by: { id: string; role: "worker" | "hirer" | null };
+  by: { id: string; role: "worker" | "hirer" | "assessor" | null };
 }
-export type MediaTarget = "job" | "gig" | "shift";
+export type MediaTarget = "job" | "gig" | "shift" | "assessment";
 export const STAGE_LABEL: Record<MediaItem["stage"], string> = { brief: "The job", before: "Before", after: "After", issue: "Issue" };
 const ACCEPT = "image/*,video/*,application/pdf";
 const when = (at: string) => new Date(at).toLocaleString("en-NG", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });

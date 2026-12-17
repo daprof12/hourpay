@@ -74,6 +74,9 @@ API process. Before adding a second instance, move them to a single worker (docs
 
 ## 4. Before opening to the public
 
+0. **Run the API tests on real Postgres** (production's database), not only the built-in one. With any empty
+   Postgres 17 server you can create databases on: `TEST_DATABASE_URL=postgres://user@host:port/postgres npm test`
+   in `apps/api`. Each test file gets its own fresh database. Do this after every new migration.
 1. **Test mode end to end** with sandbox keys (Termii test sender, Dojah sandbox, Paystack test keys with `test-bank`):
    sign up, NIN, face check, Level 2 bank check, post and fund a job, clock in and out, approve, withdraw, transfer into
    a pay-in account. Check Admin → Payouts & ledger shows "Ledger balanced".

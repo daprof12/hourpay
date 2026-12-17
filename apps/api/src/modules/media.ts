@@ -11,6 +11,7 @@ import { config } from "../config.js";
 import { ApiError, bad, conflict, forbidden, hmacHex, notFound } from "../lib/util.js";
 import { requireUser } from "./auth.js";
 import { hasFfmpeg } from "./social/cards.js";
+import { qualifiedFor } from "./assessments.js";
 
 /**
  * Photos, videos and documents on jobs, gigs and work days.
@@ -26,10 +27,10 @@ import { hasFfmpeg } from "./social/cards.js";
  * Videos become H.264 MP4 (at most 720 px, 2 minutes) for the same reason. Files are served from signed links that
  * expire, so only people shown them in the app can open them.
  */
-export type Target = "job" | "gig" | "shift";
+export type Target = "job" | "gig" | "shift" | "assessment";
 export type Stage = "brief" | "before" | "after" | "issue";
 const LIMITS = { photo: 15_000_000, video: 80_000_000, file: 10_000_000 };
-const PER_TARGET: Record<Target, number> = { job: 10, gig: 8, shift: 40 };
+const PER_TARGET: Record<Target, number> = { job: 10, gig: 8, shift: 40, assessment: 12 };
 const PER_STAGE = 12; // one person, one stage of one day
 const exec = promisify(execFile);
 const dir = () => resolve(config.media.dir);
@@ -92,6 +93,15 @@ async function checkAdd(db: Db, userId: string, target: Target, id: string, stag
     if (!g) throw notFound("Gig");
     if (g.worker_id !== userId) throw forbidden("Only the worker can add files to their gig");
     return { roles: { [g.worker_id]: "worker" } };
+  }
+  if (target === "assessment") {
+    // The practical's evidence: an assessor qualified for this trade at the centre, while the candidate is there.
+    if (stage !== "before" && stage !== "after") throw bad("Practical evidence is before or after (the finished work)");
+    const a = await db.one(`SELECT user_id, center_id, category, status FROM assessments WHERE id=$1`, [id]);
+    if (!a?.center_id) throw notFound("Assessment");
+    if (a.user_id === userId || !(await qualifiedFor(db, userId, a.center_id, a.category))) throw forbidden("Only an assessor for this trade at the centre can add evidence");
+    if (a.status !== "checked_in") throw conflict("evidence_locked", "Evidence is added during the practical. Once the result is in, it's kept for the record");
+    return { roles: { [userId]: "assessor" } };
   }
   const s = await db.one(`SELECT s.status, e.worker_id, e.hirer_id FROM shifts s JOIN engagements e ON e.id=s.engagement_id WHERE s.id=$1`, [id]);
   if (!s) throw notFound("Work day");
@@ -165,7 +175,7 @@ export function mediaRoutes(app: FastifyInstance, db: Db) {
   // The file is the request body (application/octet-stream); what it is comes from its first bytes, not its name.
   app.post("/v1/media", { preHandler: requireUser, bodyLimit: 90_000_000 }, async (req) => {
     const q = z.object({
-      target: z.enum(["job", "gig", "shift"]), id: z.string().uuid(), stage: z.enum(["brief", "before", "after", "issue"]).default("brief"),
+      target: z.enum(["job", "gig", "shift", "assessment"]), id: z.string().uuid(), stage: z.enum(["brief", "before", "after", "issue"]).default("brief"),
       name: z.string().trim().max(120).optional(), caption: z.string().trim().max(300).optional(),
     }).parse(req.query);
     const raw = req.body as Buffer;
@@ -203,6 +213,10 @@ export function mediaRoutes(app: FastifyInstance, db: Db) {
       const s = await db.one(`SELECT status FROM shifts WHERE id=$1`, [a.target_id]);
       if (["disputed", "approved", "voided"].includes(s?.status)) throw conflict("evidence_locked", "This day is in dispute or paid, so its files are kept for the record");
     }
+    if (a.target === "assessment") {
+      const s = await db.one(`SELECT status FROM assessments WHERE id=$1`, [a.target_id]);
+      if (s?.status !== "checked_in") throw conflict("evidence_locked", "The result is in, so the practical's evidence is kept for the record");
+    }
     await db.query(`UPDATE attachments SET removed_at=now() WHERE id=$1`, [a.id]);
     return { removed: true };
   });
@@ -222,6 +236,11 @@ export function mediaRoutes(app: FastifyInstance, db: Db) {
       return send(reply, file, type, req.headers.range, variant === "full" && a.kind === "file" ? a.name : null);
     });
   }
+}
+
+/** For a practical result: is there at least one photo or video of the finished work? */
+export async function hasPracticalEvidence(db: Db, assessmentId: string) {
+  return !!(await db.one(`SELECT 1 FROM attachments WHERE target='assessment' AND target_id=$1 AND stage='after' AND kind IN ('photo','video') AND removed_at IS NULL LIMIT 1`, [assessmentId]));
 }
 
 /** For clock-out: has the worker added at least one after photo or video for this day? */

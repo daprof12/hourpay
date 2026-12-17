@@ -112,9 +112,13 @@ export function certificateRoutes(app: FastifyInstance, db: Db) {
     let title = "Hourpay certificate", desc = "Check a Hourpay Vetted certificate.";
     if (c) {
       const s = certStatus(c);
-      title = `${c.holder}: Vetted ${c.category_name}`;
+      // Only a valid certificate says "Vetted" in the preview that chat apps show for the link.
+      title = s === "valid" ? `${c.holder}: Vetted ${c.category_name}`
+        : `${c.holder}: ${c.category_name} certificate ${{ expired: "expired", revoked: "revoked", paused: "under review" }[s]}`;
       desc = s === "valid" ? `Certificate ${c.number} · Valid until ${day(c.valid_until)}. Tap to check it on Hourpay.`
-        : s === "expired" ? `Certificate ${c.number} · Expired ${day(c.valid_until)}.` : `Certificate ${c.number} · Revoked.`;
+        : s === "expired" ? `Certificate ${c.number} · Expired ${day(c.valid_until)}. Not currently vetted.`
+        : s === "paused" ? `Certificate ${c.number} · Paused while Hourpay reviews complaints. Don't rely on it for now.`
+        : `Certificate ${c.number} · Revoked by Hourpay. Don't rely on it.`;
     }
     const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${esc(title)} | Hourpay</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">

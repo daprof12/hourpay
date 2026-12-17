@@ -90,7 +90,7 @@ export function CertificatePage() {
   useEffect(() => { api<Certificate>("GET", `/v1/public/certificates/${encodeURIComponent(number)}`).then(setC).catch(() => setMissing(true)); }, [number]);
   useEffect(() => {
     if (!c) return;
-    document.title = `${c.holder}: Vetted ${c.skill} (${c.number}) | Hourpay`;
+    document.title = `${c.status === "valid" ? `${c.holder}: Vetted ${c.skill}` : `${c.holder}: ${c.skill} certificate ${STATUS[c.status].label.toLowerCase()}`} (${c.number}) | Hourpay`;
     if (params.get("print") === "1") setTimeout(() => window.print(), 300);
     return () => { document.title = "Hourpay"; };
   }, [c]);
@@ -161,7 +161,7 @@ export function MyCertificates() {
                 )}
                 <div className="receipt-actions">
                   <Link className="btn secondary sm" to={c.verifyPath}>View</Link>
-                  <button className="btn secondary sm" disabled={c.status === "revoked"} onClick={() => shareLink(shareUrl(c), shareTitle(c), toast)}>Share</button>
+                  <button className="btn secondary sm" disabled={c.status === "revoked" || c.status === "paused"} onClick={() => shareLink(shareUrl(c), shareTitle(c), toast)}>Share</button>
                   <Link className="btn secondary sm" to={`${c.verifyPath}?print=1`}>Save PDF</Link>
                 </div>
               </li>

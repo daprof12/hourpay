@@ -77,7 +77,10 @@ describe("vetted-skill certificates", () => {
 
     await grant("revoke");
     expect((await call(null, "GET", `/v1/public/certificates/${number}`)).body.status).toBe("revoked");
-    expect((await call(null, "GET", `/c/${number}`)).body).toMatch(/Revoked/);
+    const shared = (await call(null, "GET", `/c/${number}`)).body;
+    expect(shared).toMatch(/Revoked/);
+    expect(shared).toContain(`og:title" content="Amaka Nwosu: Plumber certificate revoked"`);
+    expect(shared).not.toContain("Vetted Plumber");
 
     await grant("grant"); // re-vetted later: the same certificate is valid again
     expect((await call(null, "GET", `/v1/public/certificates/${number}`)).body.status).toBe("valid");

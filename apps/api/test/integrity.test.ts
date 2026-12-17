@@ -76,6 +76,7 @@ async function complain(w: S) {
 
 beforeAll(async () => {
   config.vetting.auditSampleBps = 0;
+  config.vetting.practicalEvidence = false; // evidence is tested in vetting-controls
   config.otpLimits.perIp10Min = 100;
   db = await openDb({ memory: true });
   app = await buildApp(db);
@@ -154,6 +155,7 @@ describe("taking back vetting and holding centres to account", () => {
     expect(await skill()).toMatchObject({ vetted: false, badgePaused: true });
     const certNo = (await db.one(`SELECT number FROM certificates WHERE user_id=$1 AND category='painter'`, [w2.id])).number;
     expect((await call(null, "GET", `/v1/public/certificates/${certNo}`)).body.status).toBe("paused");
+    expect((await app.inject({ method: "GET", url: `/c/${certNo}` })).body).toContain("Painter certificate under review");
     expect((await call(w2, "POST", "/v1/assessments", { category: "painter" }, idem())).body.code).toBe("under_review");
     expect((await call(admin, "GET", "/v1/admin/vetting/reviews")).body.find((x: any) => x.id === r.id)).toMatchObject({ paused: true, stillVetted: true });
 

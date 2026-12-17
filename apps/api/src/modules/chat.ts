@@ -105,7 +105,7 @@ export function chatRoutes(app: FastifyInstance, db: Db) {
     const { after } = z.object({ after: z.string().datetime({ offset: true }).optional() }).parse(req.query ?? {});
     const c = await loadConversation(db, (req.params as any).id, me);
     const msgs = await db.query(
-      `SELECT * FROM (SELECT id, sender_id, body, masked, link, created_at FROM messages WHERE conversation_id=$1 ${after ? "AND created_at > $2" : ""}
+      `SELECT * FROM (SELECT id, sender_id, body, masked, link, created_at FROM messages WHERE conversation_id=$1 ${after ? "AND date_trunc('milliseconds', created_at) > $2" : ""}
          ORDER BY created_at DESC LIMIT 200) x ORDER BY created_at`, after ? [c.id, after] : [c.id]);
     const other = otherOf(c, me);
     const read = await db.one(`SELECT last_read_at FROM conversation_reads WHERE conversation_id=$1 AND user_id=$2`, [c.id, other.id ?? "00000000-0000-0000-0000-000000000000"]);

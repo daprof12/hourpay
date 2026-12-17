@@ -7,6 +7,7 @@ import { useStates } from "../Location";
 import { SkillPicker, useCategories } from "../Skills";
 import { shareLink } from "./Profile";
 import { pctText, useFees } from "../fees";
+import { AddMedia, MediaGrid, removeMedia, type MediaItem } from "../Media";
 
 interface Category { slug: string; name: string; group: string }
 interface Program { id: string; category: string; categoryName: string; title: string; mode: string; durationWeeks: number; priceKobo: number; seats: number | null; enrolled?: number; active: boolean; adminPaused: boolean; adminNote: string | null;
@@ -25,6 +26,8 @@ interface CentreItem {
   finished?: boolean; centrePaidAt?: string | null; centreReleaseAt?: string | null; auditStatus?: string | null;
   /** Qualified in this trade at this centre (owner, or named for it). */
   canAssess?: boolean;
+  /** Photos and videos of the practical so far (while the candidate is checked in). */
+  evidence?: MediaItem[] | null; evidenceNeeded?: boolean;
 }
 
 const BIZ_STATUS = { pending: "Under review", approved: "Approved", rejected: "Not approved", suspended: "Suspended" } as const;
@@ -510,11 +513,30 @@ function Centre() {
               <button aria-pressed={result.passed} onClick={() => setResult({ ...result, passed: true })}>Passed</button>
               <button aria-pressed={!result.passed} onClick={() => setResult({ ...result, passed: false })}>Not passed</button>
             </div>
+            {(() => {
+              const it = items.find((x) => x.id === result.id);
+              const ev = it?.evidence ?? [];
+              const put = (list: MediaItem[]) => setItems((all) => all.map((x) => (x.id === result.id ? { ...x, evidence: list } : x)));
+              const finished = ev.some((m) => m.stage === "after" && m.kind !== "file");
+              return (
+                <div className="stack-sm">
+                  <span className="lbl">Evidence of the work</span>
+                  <p className="small muted">Take photos or a short video of the finished piece{ev.some((m) => m.stage === "before") ? "" : " (and the starting point, if useful)"}. Hourpay checks them when it audits results. Location data is removed.</p>
+                  {ev.length > 0 && <MediaGrid items={ev} onRemove={async (m) => { try { await removeMedia(m); put(ev.filter((x) => x.id !== m.id)); } catch (e) { setErr(errOf(e, "Couldn't remove it")); } }} />}
+                  <div className="row wrap" style={{ alignItems: "flex-end" }}>
+                    <AddMedia target="assessment" id={result.id} stage="after" label="Add finished work" capture caption="What it shows (optional)" onAdded={(m) => put([...ev, m])} />
+                    <AddMedia target="assessment" id={result.id} stage="before" label="Add before" capture onAdded={(m) => put([...ev, m])} />
+                  </div>
+                  {it?.evidenceNeeded && !finished && <p className="small danger-text">Add at least one photo or video of the finished work to sign the result.</p>}
+                </div>
+              );
+            })()}
             <label className="field"><span>Score (0–100)</span><input className="input mono" inputMode="numeric" value={result.score} onChange={(e) => setResult({ ...result, score: e.target.value.replace(/\D/g, "").slice(0, 3) })} /></label>
             <label className="field"><span>Notes for the candidate</span><textarea className="input" rows={4} value={result.notes} onChange={(e) => setResult({ ...result, notes: e.target.value })} placeholder="What they did well, what to improve" /></label>
             <p className="muted small">{result.passed && !items.find((x) => x.id === result.id)?.finished ? "To record a pass, the candidate first taps Finish on their own phone (a face check). " : ""}You'll do a quick face check to sign this result. It's recorded against your name, and Hourpay audits a share of passes.</p>
             {err && <p className="err">{err}</p>}
-            <button className="btn primary lg" disabled={result.score === "" || Number(result.score) > 100 || result.notes.trim().length < 10} onClick={record}>Sign result</button>
+            <button className="btn primary lg" disabled={result.score === "" || Number(result.score) > 100 || result.notes.trim().length < 10
+              || (() => { const it = items.find((x) => x.id === result.id); return !!it?.evidenceNeeded && !(it.evidence ?? []).some((m) => m.stage === "after" && m.kind !== "file"); })()} onClick={record}>Sign result</button>
           </div>
         </div>
       )}

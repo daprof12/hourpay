@@ -136,6 +136,15 @@ Remove badge in Vetting has the same options. Every decision needs a reason, is 
 - **Suspend**: no new candidates; held shares freeze (the payout sweep skips suspended centres); booked candidates are told and can book elsewhere or cancel for a refund. Staff set the conditions for coming back.
 - **Reinstate**: only when staff have marked every condition met and nothing is owed (the owner repays from Business). The centre then works on probation: its next `probationResults` (20) results are all audited before it's paid.
 
+**Practical evidence.** The assessor adds photos or videos of the candidate's work in the result sheet (the finished
+piece, and the starting point if useful); a result can't be signed without at least one photo or video of the
+finished work (`practicalEvidence`). Only an assessor qualified for that trade at the centre can add them, only
+while the candidate is checked in, and they're kept once the result is in. Location data is removed.
+
+**Answers & evidence** (Admin → Vetting, the badge queue and the audit queue) opens one attempt in full: every online
+question with the worker's answer and the right one (shared-bank questions too, which workers don't see), the
+practical's score and notes, and its photos and videos. The worker sees their own evidence on their result page.
+
 Revoking a badge staff granted by hand (no assessment) still sets the wait; granting it again clears it.
 
 The sidebar and Overview flag open badge reviews, pending audits, and suspended centres that have replied about a condition since staff last looked.

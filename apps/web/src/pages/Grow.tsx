@@ -5,6 +5,7 @@ import { api, ApiError, naira, when } from "../api";
 import { useApp } from "../App";
 import { SkillPicker } from "../Skills";
 import { WalletCheck } from "../PayIn";
+import { MediaGrid, type MediaItem } from "../Media";
 
 interface CatalogItem { category: string; name: string; group: string; mode: "online" | "physical" | "both"; feeKobo: number; passMark: number; validityMonths: number; onlineQuestions?: number; onlineMinutes?: number; aiWritten?: boolean }
 export interface Assessment {
@@ -28,7 +29,8 @@ export interface Assessment {
 /** Hourpay staff made the next attempt free or cheaper (and maybe opened it early). */
 interface RetakeOffer { discountPct: number; free: boolean; priceKobo: number; fullPriceKobo: number; openedEarly: boolean; note: string | null; until: string | null }
 
-interface Review extends Assessment {
+export interface Review extends Assessment {
+  evidence?: MediaItem[];
   online: {
     score: number; passMark: number; answersSaved: boolean; right: number | null; total: number; answersShown: boolean; startedAt: string | null;
     topics: { topic: string; right: number; total: number }[];
@@ -113,6 +115,78 @@ export function TrainingPicks({ a }: { a: Pick<Assessment, "category" | "categor
   );
 }
 
+
+type OnlineResult = NonNullable<Review["online"]>;
+/** Each online question with the answer given and, where it may be shown, the right one. Staff always see it. */
+export function OnlineReview({ o, staff }: { o: OnlineResult; staff?: boolean }) {
+  const [only, setOnly] = useState<"all" | "wrong">("all");
+  const shown = o.questions.filter((q) => only === "all" || q.correct === false);
+  const weak = o.topics.filter((t) => t.right < t.total);
+  return (
+    <div className="card stack">
+      <div className="row-between">
+        <b>Online test</b>
+        <span className={`stamp ${o.score >= o.passMark ? "approved" : "danger"}`}>{o.score >= o.passMark ? "Passed" : "Not passed"}</span>
+      </div>
+      <p><span className="mono huge">{o.score}%</span> <span className="muted">· pass mark {o.passMark}%{o.right !== null ? ` · ${o.right} of ${o.total} right` : ""}</span></p>
+      {!o.answersSaved && <p className="banner info small">Answers weren't saved for tests taken before this review was added, so only the questions are shown.</p>}
+      {weak.length > 0 && (
+        <div className="stack-sm">
+          <span className="lbl">What to practise</span>
+          <ul className="topic-bars">{weak.map((t) => (
+            <li key={t.topic}><span>{t.topic}</span><span className="meter" aria-hidden><i style={{ width: `${(t.right / t.total) * 100}%` }} /></span><span className="mono small">{t.right}/{t.total}</span></li>
+          ))}</ul>
+        </div>
+      )}
+      {!o.answersShown && o.answersSaved && !staff && <p className="small muted">Some questions come from Hourpay's shared question bank, so for those we show only whether you got them right, not the answer.</p>}
+      {o.answersSaved && (
+        <div className="seg nocap" role="group" aria-label="Show">
+          <button aria-pressed={only === "all"} onClick={() => setOnly("all")}>All {o.total}</button>
+          <button aria-pressed={only === "wrong"} onClick={() => setOnly("wrong")}>Missed {o.total - (o.right ?? 0)}</button>
+        </div>
+      )}
+      <ol className="review-list">
+        {shown.map((q) => (
+          <li key={q.n} className={`review-q ${q.correct === true ? "right" : q.correct === false ? "wrong" : ""}`}>
+            <div className="row-between small"><span className="muted">Question {q.n}{q.topic ? ` · ${q.topic}` : ""}</span>
+              {q.correct !== null && <b className={q.correct ? "ok-text" : "danger-text"}>{q.correct ? "✓ Right" : "✗ Missed"}</b>}</div>
+            <p>{q.question}</p>
+            <ul className="review-options">
+              {q.options.map((opt, i) => {
+                const yours = q.yourAnswer === i, right = q.rightAnswer === i;
+                return (
+                  <li key={i} className={`${right ? "is-right" : ""} ${yours && !q.correct ? "is-yours-wrong" : ""} ${yours && q.correct ? "is-right" : ""}`}>
+                    <span>{opt}</span>
+                    <span className="small">{yours ? (staff ? "Their answer" : "Your answer") : ""}{right && !yours ? "Right answer" : ""}{right && yours ? " · right" : ""}</span>
+                  </li>
+                );
+              })}
+            </ul>
+            {q.yourAnswer === null && q.correct === false && <p className="small danger-text">Not answered</p>}
+            {q.explanation && <p className="small muted"><b>Why:</b> {q.explanation}</p>}
+          </li>
+        ))}
+        {only === "wrong" && shown.length === 0 && <li className="muted">Nothing missed.</li>}
+      </ol>
+    </div>
+  );
+}
+
+/** The practical's score, the assessor's notes, and the photos and videos kept from it. */
+export function PracticalReview({ p, evidence, staff }: { p: NonNullable<Review["practical"]>; evidence: MediaItem[]; staff?: boolean }) {
+  return (
+    <div className="card stack">
+      <div className="row-between"><b>Practical</b><span className={`stamp ${p.passed ? "approved" : "danger"}`}>{p.passed ? "Passed" : "Not passed"}</span></div>
+      <p><span className="mono huge">{p.score}%</span> <span className="muted">· pass mark {p.passMark}%</span></p>
+      <p className="small muted">{p.centre ? `${p.centre.name}, ${p.centre.city}` : ""}{p.at ? ` · ${when(p.at)}` : ""}</p>
+      {p.notes && <div className="stack-sm"><span className="lbl">What the assessor said</span><p className="quote">{p.notes}</p></div>}
+      {evidence.length > 0 && <div className="stack-sm"><span className="lbl">Photos and videos from the practical</span><MediaGrid items={evidence} /></div>}
+      {staff && evidence.length === 0 && <p className="banner warn small">No photos or videos were kept for this practical (results before evidence was required have none).</p>}
+      {!p.passed && !staff && <p className="small">Practise what the assessor pointed out before your retake. Training providers in the <Link to="/grow?tab=learn">Learn</Link> tab can help.</p>}
+    </div>
+  );
+}
+
 /**
  * Go through a finished assessment: every online question with your answer and the right one (when the test was
  * written for you), a score per topic so you know what to practise, and the practical's score and assessor's notes.
@@ -121,12 +195,9 @@ export function ReviewPage() {
   const { id } = useParams();
   const [r, setR] = useState<Review | null>(null);
   const [err, setErr] = useState("");
-  const [only, setOnly] = useState<"all" | "wrong">("all");
   useEffect(() => { api<Review>("GET", `/v1/assessments/${id}/review`).then(setR).catch((e) => setErr((e as ApiError).problem?.title ?? "Couldn't load your result")); }, [id]);
   if (!r) return <section><BackButton to={`/grow/assessments/${id}`} label="Assessment" /><p className={err ? "err" : "muted"}>{err || "Loading…"}</p></section>;
   const o = r.online, p = r.practical;
-  const shown = o ? o.questions.filter((q) => only === "all" || q.correct === false) : [];
-  const weak = o?.topics.filter((t) => t.right < t.total) ?? [];
   return (
     <section className="stack">
       <BackButton to={`/grow/assessments/${r.id}`} label="Assessment" />
@@ -134,64 +205,8 @@ export function ReviewPage() {
       <RetakeBox a={r} />
       <TrainingPicks a={r} />
 
-      {o && (
-        <div className="card stack">
-          <div className="row-between">
-            <b>Online test</b>
-            <span className={`stamp ${o.score >= o.passMark ? "approved" : "danger"}`}>{o.score >= o.passMark ? "Passed" : "Not passed"}</span>
-          </div>
-          <p><span className="mono huge">{o.score}%</span> <span className="muted">· pass mark {o.passMark}%{o.right !== null ? ` · ${o.right} of ${o.total} right` : ""}</span></p>
-          {!o.answersSaved && <p className="banner info small">Answers weren't saved for tests taken before this review was added, so only the questions are shown.</p>}
-          {weak.length > 0 && (
-            <div className="stack-sm">
-              <span className="lbl">What to practise</span>
-              <ul className="topic-bars">{weak.map((t) => (
-                <li key={t.topic}><span>{t.topic}</span><span className="meter" aria-hidden><i style={{ width: `${(t.right / t.total) * 100}%` }} /></span><span className="mono small">{t.right}/{t.total}</span></li>
-              ))}</ul>
-            </div>
-          )}
-          {!o.answersShown && o.answersSaved && <p className="small muted">Some questions come from Hourpay's shared question bank, so for those we show only whether you got them right, not the answer.</p>}
-          {o.answersSaved && (
-            <div className="seg nocap" role="group" aria-label="Show">
-              <button aria-pressed={only === "all"} onClick={() => setOnly("all")}>All {o.total}</button>
-              <button aria-pressed={only === "wrong"} onClick={() => setOnly("wrong")}>Missed {o.total - (o.right ?? 0)}</button>
-            </div>
-          )}
-          <ol className="review-list">
-            {shown.map((q) => (
-              <li key={q.n} className={`review-q ${q.correct === true ? "right" : q.correct === false ? "wrong" : ""}`}>
-                <div className="row-between small"><span className="muted">Question {q.n}{q.topic ? ` · ${q.topic}` : ""}</span>
-                  {q.correct !== null && <b className={q.correct ? "ok-text" : "danger-text"}>{q.correct ? "✓ Right" : "✗ Missed"}</b>}</div>
-                <p>{q.question}</p>
-                <ul className="review-options">
-                  {q.options.map((opt, i) => {
-                    const yours = q.yourAnswer === i, right = q.rightAnswer === i;
-                    return (
-                      <li key={i} className={`${right ? "is-right" : ""} ${yours && !q.correct ? "is-yours-wrong" : ""} ${yours && q.correct ? "is-right" : ""}`}>
-                        <span>{opt}</span>
-                        <span className="small">{yours ? "Your answer" : ""}{right && !yours ? "Right answer" : ""}{right && yours ? " · right" : ""}</span>
-                      </li>
-                    );
-                  })}
-                </ul>
-                {q.yourAnswer === null && q.correct === false && <p className="small danger-text">Not answered</p>}
-                {q.explanation && <p className="small muted"><b>Why:</b> {q.explanation}</p>}
-              </li>
-            ))}
-            {only === "wrong" && shown.length === 0 && <li className="muted">Nothing missed.</li>}
-          </ol>
-        </div>
-      )}
-
-      {p && (
-        <div className="card stack">
-          <div className="row-between"><b>Practical</b><span className={`stamp ${p.passed ? "approved" : "danger"}`}>{p.passed ? "Passed" : "Not passed"}</span></div>
-          <p><span className="mono huge">{p.score}%</span> <span className="muted">· pass mark {p.passMark}%</span></p>
-          <p className="small muted">{p.centre ? `${p.centre.name}, ${p.centre.city}` : ""}{p.at ? ` · ${when(p.at)}` : ""}</p>
-          {p.notes && <div className="stack-sm"><span className="lbl">What the assessor said</span><p className="quote">{p.notes}</p></div>}
-          {!p.passed && <p className="small">Practise what the assessor pointed out before your retake. Training providers in the <Link to="/grow?tab=learn">Learn</Link> tab can help.</p>}
-        </div>
-      )}
+      {o && <OnlineReview o={o} />}
+      {p && <PracticalReview p={p} evidence={r.evidence ?? []} />}
       {!o && !p && <p className="muted">There's nothing to review for this assessment yet.</p>}
     </section>
   );

@@ -12,6 +12,7 @@ import { canGenerateTests, cleanQuestions, generateTest } from "./ai.js";
 import { issueCertificate, revokeCertificate } from "./certificates.js";
 import { notify } from "./notify.js";
 import { programView, programsFor } from "./businesses.js";
+import { hasPracticalEvidence, mediaFor } from "./media.js";
 
 /**
  * Skill vetting. A worker pays a fee per trade, proves it's them with a face check, then passes an online
@@ -316,7 +317,7 @@ export async function releaseCentreShares(db: Db) {
 }
 
 /** Owner (for any trade the centre lists) or a named assessor for that trade. */
-async function qualifiedFor(q: Q, userId: string, centreId: string, category: string): Promise<boolean> {
+export async function qualifiedFor(q: Q, userId: string, centreId: string, category: string): Promise<boolean> {
   const r = await q.one(
     `SELECT 1 FROM businesses b WHERE b.id=$1 AND $3 = ANY(b.assessment_categories)
         AND (b.owner_id=$2 OR EXISTS (SELECT 1 FROM centre_assessors ca WHERE ca.business_id=b.id AND ca.user_id=$2 AND ca.status='active' AND $3 = ANY(ca.categories)))
@@ -345,6 +346,51 @@ export async function linked(q: Q, assessorId: string, candidateId: string): Pro
     [assessorId, candidateId]);
   if (trained) return "This candidate trained with your business";
   return null;
+}
+
+
+/**
+ * Each online question with the candidate's answer and whether it was right, and a score by topic. Questions written
+ * for this candidate show the right answer and why; shared-bank questions only show right or wrong (so the bank's
+ * answers don't spread), except to staff.
+ */
+async function onlineReview(q: Q, a: any, staff: boolean) {
+  if (a.online_score === null || !a.online_question_ids?.length) return null;
+  const rows = await q.query(`SELECT id, question, options, answer_index, topic, explanation, source FROM assessment_questions WHERE id = ANY($1::uuid[])`, [a.online_question_ids]);
+  const order = new Map<string, number>((a.online_question_ids as string[]).map((id, i) => [id, i]));
+  rows.sort((x: any, y: any) => order.get(x.id)! - order.get(y.id)!);
+  const answers: Record<string, number> | null = a.online_answers ?? null;
+  const questions = rows.map((r: any, i: number) => {
+    const mineOnly = staff || r.source === "ai"; // written for this attempt (or staff asking): safe to show the answer
+    const yours = answers ? (answers[r.id] ?? null) : null;
+    return {
+      n: i + 1, question: r.question, options: r.options, topic: r.topic ?? null,
+      yourAnswer: yours, correct: answers ? yours === r.answer_index : null,
+      rightAnswer: mineOnly ? r.answer_index : null, explanation: mineOnly ? r.explanation ?? null : null,
+    };
+  });
+  const topics = new Map<string, { topic: string; right: number; total: number }>();
+  for (const q of questions) {
+    const t = topics.get(q.topic ?? "General") ?? { topic: q.topic ?? "General", right: 0, total: 0 };
+    t.total++; if (q.correct) t.right++;
+    topics.set(t.topic, t);
+  }
+  return {
+    carriedFrom: a.online_carried_from ?? null,
+    score: a.online_score, passMark: a.pass_mark, answersSaved: !!answers, questions,
+    right: answers ? questions.filter((q: any) => q.correct).length : null, total: questions.length,
+    topics: answers ? [...topics.values()].sort((x, y) => x.right / x.total - y.right / y.total) : [],
+    startedAt: a.online_started_at, answersShown: staff || rows.every((r: any) => r.source === "ai"),
+  };
+}
+
+/** The practical's score and the assessor's notes. */
+function practicalReview(a: any) {
+  return a.practical_score !== null ? {
+    score: a.practical_score, passMark: a.pass_mark, passed: a.status === "passed", notes: a.assessor_notes,
+    centre: a.center_id ? { name: a.centre_name, city: a.centre_city, state: a.centre_state } : null,
+    at: a.decided_at, slotAt: a.slot_at,
+  } : null;
 }
 
 export function assessmentRoutes(app: FastifyInstance, db: Db) {
@@ -386,43 +432,12 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
   app.get("/v1/assessments/:id/review", { preHandler: requireUser }, async (req) => {
     const a = await mine((req.params as any).id, req.user!.id);
     if (a.status === "online_in_progress") throw conflict("bad_state", "Finish and submit the test first");
-    let online = null;
-    if (a.online_score !== null && a.online_question_ids?.length) {
-      const rows = await db.query(`SELECT id, question, options, answer_index, topic, explanation, source FROM assessment_questions WHERE id = ANY($1::uuid[])`, [a.online_question_ids]);
-      const order = new Map<string, number>((a.online_question_ids as string[]).map((id, i) => [id, i]));
-      rows.sort((x: any, y: any) => order.get(x.id)! - order.get(y.id)!);
-      const answers: Record<string, number> | null = a.online_answers ?? null;
-      const questions = rows.map((r: any, i: number) => {
-        const mineOnly = r.source === "ai"; // written for this attempt: safe to show the answer
-        const yours = answers ? (answers[r.id] ?? null) : null;
-        return {
-          n: i + 1, question: r.question, options: r.options, topic: r.topic ?? null,
-          yourAnswer: yours, correct: answers ? yours === r.answer_index : null,
-          rightAnswer: mineOnly ? r.answer_index : null, explanation: mineOnly ? r.explanation ?? null : null,
-        };
-      });
-      const topics = new Map<string, { topic: string; right: number; total: number }>();
-      for (const q of questions) {
-        const t = topics.get(q.topic ?? "General") ?? { topic: q.topic ?? "General", right: 0, total: 0 };
-        t.total++; if (q.correct) t.right++;
-        topics.set(t.topic, t);
-      }
-      online = {
-        carriedFrom: a.online_carried_from ?? null,
-        score: a.online_score, passMark: a.pass_mark, answersSaved: !!answers, questions,
-        right: answers ? questions.filter((q: any) => q.correct).length : null, total: questions.length,
-        topics: answers ? [...topics.values()].sort((x, y) => x.right / x.total - y.right / y.total) : [],
-        startedAt: a.online_started_at, answersShown: rows.every((r: any) => r.source === "ai"),
-      };
-    }
-    const practical = a.practical_score !== null ? {
-      score: a.practical_score, passMark: a.pass_mark, passed: a.status === "passed", notes: a.assessor_notes,
-      centre: a.center_id ? { name: a.centre_name, city: a.centre_city, state: a.centre_state } : null,
-      at: a.decided_at, slotAt: a.slot_at,
-    } : null;
-    const newer = await db.one(`SELECT 1 FROM assessments WHERE user_id=$1 AND category=$2 AND created_at > $3 AND status <> 'cancelled' LIMIT 1`, [a.user_id, a.category, a.created_at]);
+    const online = await onlineReview(db, a, false);
+    const practical = practicalReview(a);
+    const newer = await db.one(`SELECT 1 FROM assessments WHERE user_id=$1 AND category=$2 AND id <> $3 AND status <> 'cancelled' AND created_at > (SELECT created_at FROM assessments WHERE id=$3) LIMIT 1`, [a.user_id, a.category, a.id]);
     const v = view(a, !newer);
-    return { ...v, online, practical, training: v.retake ? await trainingFor(a, req.user!.id) : [] };
+    const evidence = (await mediaFor(db, "assessment", [a.id])).get(a.id)!;
+    return { ...v, online, practical, evidence, training: v.retake ? await trainingFor(a, req.user!.id) : [] };
   });
 
   // Pay for an attempt. Money waits in escrow until the result.
@@ -853,10 +868,12 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
       [ids],
     );
     const out = [];
+    const evidence = await mediaFor(db, "assessment", rows.filter((r: any) => r.status === "checked_in").map((r: any) => r.id));
     for (const r of rows) {
       out.push({
         ...view(r), candidate: { name: r.candidate_name, kycLevel: r.candidate_kyc }, centrePaidAt: r.centre_paid_at, centreReleaseAt: r.centre_release_at, auditStatus: r.audit_status,
         canAssess: await qualifiedFor(db, req.user!.id, r.center_id, r.category), // qualified in this trade at this centre
+        evidence: evidence.get(r.id) ?? null, evidenceNeeded: config.vetting.practicalEvidence,
       });
     }
     return out;
@@ -901,6 +918,9 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
     }
     const tie = await linked(db, req.user!.id, a.user_id);
     if (tie) throw forbidden(`${tie}, so another assessor must take this one`);
+    if (config.vetting.practicalEvidence && !(await hasPracticalEvidence(db, a.id))) {
+      throw conflict("evidence_needed", "Add at least one photo or video of the candidate's finished work first. Hourpay checks it when it audits results");
+    }
     const inFace = await db.one(`SELECT device_id FROM liveness_checks WHERE id=$1`, [a.candidate_check_id]);
     if (inFace?.device_id === req.user!.deviceId) throw forbidden("The candidate must check in on their own phone, not the assessor's");
     if (b.passed) {
@@ -985,7 +1005,7 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
     const a = await db.one(`${SELECT} WHERE a.id=$1`, [(req.params as any).id]);
     if (!a) throw notFound("Assessment");
     if (!FAILED.includes(a.status) && !undone(a)) throw conflict("bad_state", "Only a failed attempt, or one whose vetting was taken back, can get a retake offer");
-    const newer = await db.one(`SELECT 1 FROM assessments WHERE user_id=$1 AND category=$2 AND created_at > $3 AND status <> 'cancelled' LIMIT 1`, [a.user_id, a.category, a.created_at]);
+    const newer = await db.one(`SELECT 1 FROM assessments WHERE user_id=$1 AND category=$2 AND id <> $3 AND status <> 'cancelled' AND created_at > (SELECT created_at FROM assessments WHERE id=$3) LIMIT 1`, [a.user_id, a.category, a.id]);
     if (newer || a.retake_offer_used_by) throw conflict("already_retaken", "The candidate has already started another attempt");
     if (b.kind === "discount" && !b.discountPct) throw bad("Choose the discount");
     if (b.programId) {
@@ -1010,6 +1030,24 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
       body: `${b.note}${b.openNow ? " You can retake now." : ""}${pct < 100 ? ` It's ₦${(price / 100).toLocaleString("en-NG")} instead of ₦${(Number(a.category_fee_kobo) / 100).toLocaleString("en-NG")}.` : ""}${b.programId ? " We've also picked a course that can help you prepare." : ""}`,
     });
     return { offer: view({ ...a, ...r }).retake?.offer ?? null };
+  });
+
+  /**
+   * Staff: one attempt in full. Every online question with the candidate's answer and the right one (shared-bank
+   * answers too), the practical's score and notes, the photos and videos of the practical, and who did what.
+   */
+  app.get("/v1/admin/assessments/:id/review", { preHandler: requireAdmin }, async (req) => {
+    const a = await db.one(
+      `${SELECT.replace("SELECT a.*", "SELECT a.*, u.name AS candidate_name, u.phone AS candidate_phone, s.name AS assessor_name, s.phone AS assessor_phone")}
+         JOIN users u ON u.id=a.user_id LEFT JOIN users s ON s.id=a.assessor_id WHERE a.id=$1`, [(req.params as any).id]);
+    if (!a) throw notFound("Assessment");
+    const evidence = (await mediaFor(db, "assessment", [a.id], a.assessor_id ? { [a.assessor_id]: "assessor" } : {})).get(a.id)!;
+    return {
+      ...view(a), online: await onlineReview(db, a, true), practical: practicalReview(a), evidence,
+      candidate: { id: a.user_id, name: a.candidate_name, phone: a.candidate_phone },
+      assessor: a.assessor_id ? { id: a.assessor_id, name: a.assessor_name, phone: a.assessor_phone } : null,
+      auditStatus: a.audit_status, centrePaidAt: a.centre_paid_at,
+    };
   });
 
   app.get("/v1/admin/assessments/audits", { preHandler: requireAdmin }, async () => {

@@ -80,6 +80,7 @@ export const config = {
     complaintsForReview: 2,      // upheld disputes, no-shows and 1-2 star hirer ratings (in the vetted skill) that put a badge up for review
     probationResults: 20,        // after a suspension, this many of the centre's results are all audited
     causeRetakeWaitDays: 30,     // default wait before re-assessment when staff revoke vetting for cause
+    practicalEvidence: true,     // a practical result needs at least one photo or video of the finished work
   },
   training: { commissionBps: 1500, cancelWindowHours: 48, overdueGraceDays: 14 }, // overdue = course length + grace, still not marked complete // 15% to Hourpay
   geofenceM: 150,

@@ -38,6 +38,7 @@ const LEKKI = { lat: 6.4474, lng: 3.4723 };
 
 beforeAll(async () => {
   config.vetting.auditSampleBps = 0; // audits are tested on their own below
+  config.vetting.practicalEvidence = false; // evidence is tested in vetting-controls
   db = await openDb({ memory: true });
   app = await buildApp(db);
 });

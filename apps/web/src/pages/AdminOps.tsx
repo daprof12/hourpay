@@ -10,6 +10,7 @@ import { StarRow } from "../Stars";
 import { SkillPicker, refreshCategories, useCategories } from "../Skills";
 import { refreshFees } from "../fees";
 import { BeforeAfter, MediaGrid, type MediaItem } from "../Media";
+import { AssessmentSheet } from "./AdminAssessment";
 import { auditLink, entryLabel, HistoryList, LedgerList, PLACE_SOURCE, PlaceFilter, placeText, RowLink, SAFETY_LABEL, SHIFT_LABEL } from "./adminLinks";
 
 const errOf = (e: unknown, d: string) => (e as ApiError).problem?.title ?? d;
@@ -1130,6 +1131,7 @@ export function AdminCentres() {
   const [q, setQ] = useState<{ networkPassPct: number; centres: CentreQ[] } | null>(null);
   const [audits, setAudits] = useState<any[] | null>(null);
   const [act, setAct] = useState<{ id: string; name: string; decision: "clear" | "void" } | null>(null);
+  const [see, setSee] = useState<string | null>(null); // assessment whose answers and evidence are open
   const [freeRetake, setFreeRetake] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   const load = () => {
@@ -1140,6 +1142,7 @@ export function AdminCentres() {
 
   return (
     <AdminPage title="Centres & audits" sub="Assessment centres' records, and practicals picked for a Hourpay audit before the centre is paid.">
+      {see && <AssessmentSheet id={see} onClose={() => setSee(null)} />}
       <div className="card stack">
         <h3>Audit queue {audits && <span className="muted">({audits.length})</span>}</h3>
         <p className="muted small">About 1 in 10 practical passes is picked at random, plus any you flag. Re-test the worker (a call, a short online check or a mystery visit). <b>Clear</b> pays the centre when its 14-day hold ends. <b>Void</b> removes the Vetted badge and the centre loses its share.</p>
@@ -1151,6 +1154,7 @@ export function AdminCentres() {
                 <span className="small muted">{a.centre?.name} · assessed by {a.assessor ?? "?"} · {a.decidedAt && when(a.decidedAt)} · practical {a.practicalScore}%</span>
                 {a.assessorNotes && <><br /><span className="small">"{a.assessorNotes}"</span></>}</span>
               <span className="row">
+                <button className="btn ghost sm" onClick={() => setSee(a.id)}>Answers & evidence</button>
                 <button className="btn secondary sm" onClick={() => setAct({ id: a.id, name: a.candidate.name, decision: "clear" })}>Clear</button>
                 <button className="btn ghost sm danger-text" onClick={() => setAct({ id: a.id, name: a.candidate.name, decision: "void" })}>Void</button>
               </span>

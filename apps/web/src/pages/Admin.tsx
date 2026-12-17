@@ -6,6 +6,7 @@ import { SkillPicker, refreshCategories } from "../Skills";
 import { useAdminCounts } from "../AdminShell";
 import { AdminPage, ReasonSheet, UserLink } from "./AdminOps";
 import { pctText, useFees } from "../fees";
+import { AssessmentSheet } from "./AdminAssessment";
 
 const MODE = { online: "Online", physical: "Practical", both: "Online + practical" } as const;
 const errOf = (e: unknown, d: string) => (e as ApiError).problem?.title ?? d;
@@ -336,6 +337,7 @@ function VettingReviews({ onDecided }: { onDecided: () => void }) {
   const { toast } = useApp();
   const [list, setList] = useState<any[] | null>(null);
   const [pick, setPick] = useState<{ r: any; decision: "keep" | "revoke" | "pause" } | null>(null);
+  const [see, setSee] = useState<string | null>(null); // assessment whose answers and evidence are open
   const [note, setNote] = useState("");
   const [opts, setOpts] = useState<RevokeOpts>(REVOKE_DEFAULT);
   const [busy, setBusy] = useState(false);
@@ -358,6 +360,7 @@ function VettingReviews({ onDecided }: { onDecided: () => void }) {
   if (!list?.length) return null;
   return (
     <div className="card stack">
+      {see && <AssessmentSheet id={see} onClose={() => setSee(null)} />}
       <h3>Badges to review <span className="muted small">({list.length})</span></h3>
       <p className="muted small">Vetted workers with 2 or more upheld disputes, no-shows or 1-2 star ratings in that skill since they were vetted, and workers put in doubt by a centre re-check.</p>
       <ul className="ledger">
@@ -369,6 +372,7 @@ function VettingReviews({ onDecided }: { onDecided: () => void }) {
                 <span className="small muted">{r.categoryName} · {r.vettedVia ? `vetted at ${r.vettedVia.centre} by ${r.vettedVia.assessor ?? "?"} (practical ${r.vettedVia.practicalScore ?? "–"}%)` : "badge granted by staff"} · {r.source === "complaints" ? "from complaints" : "centre re-check"}</span>
               </div>
               <span className="row">
+                {r.vettedVia?.assessmentId && <button className="btn ghost sm" onClick={() => setSee(r.vettedVia.assessmentId)}>Answers & evidence</button>}
                 {r.paused ? <span className="stamp pending">Paused</span> : r.stillVetted && <button className="btn ghost sm" onClick={() => setPick({ r, decision: "pause" })}>Pause badge</button>}
                 <button className="btn secondary sm" onClick={() => setPick({ r, decision: "keep" })}>Keep</button>
                 <button className="btn ghost sm danger-text" onClick={() => { setOpts({ ...REVOKE_DEFAULT, blameCentre: r.source === "centre_recheck" && !!r.vettedVia }); setPick({ r, decision: "revoke" }); }}>Revoke</button>
@@ -406,6 +410,7 @@ export function AdminVetting() {
   const cats = useAllSkills();
   const [category, setCategory] = useState("");
   const [status, setStatus] = useState("");
+  const [see, setSee] = useState<string | null>(null); // assessment whose answers and evidence are open
   const [list, setList] = useState<any[] | null>(null);
   const [vetted, setVetted] = useState<any[]>([]);
   const [search, setSearch] = useState("");
@@ -440,6 +445,7 @@ export function AdminVetting() {
 
   return (
     <AdminPage title="Vetting" sub="Skill assessments, Vetted badges, and staff grants or removals.">
+      {see && <AssessmentSheet id={see} onClose={() => setSee(null)} />}
       <VettingReviews onDecided={load} />
       {offerFor && <RetakeOfferSheet a={offerFor} onClose={() => setOfferFor(null)} onDone={() => { setOfferFor(null); load(); }} />}
       <div className="grid2">
@@ -489,6 +495,7 @@ export function AdminVetting() {
                 <span className="small muted">{a.categoryName} · {MODE[a.mode as keyof typeof MODE]} · {naira(a.feeKobo)}{a.centre ? ` · ${a.centre}` : ""} · {when(a.createdAt)}</span>
                 {(a.onlineScore !== null || a.practicalScore !== null) && <span className="small">Online {a.onlineScore !== null ? `${a.onlineScore}%` : "–"} · Practical {a.practicalScore !== null ? `${a.practicalScore}%` : "–"}</span>}
                 {a.assessorNotes && <span className="small muted">"{a.assessorNotes}"</span>}
+                {(a.onlineScore !== null || a.practicalScore !== null) && <span><button className="btn ghost sm" onClick={() => setSee(a.id)}>Answers & evidence</button></span>}
                 {a.retakeOffer && (
                   <span className="small">
                     <span className="stamp approved">{a.retakeOffer.discountPct === 100 ? "Free retake" : `${a.retakeOffer.discountPct}% off retake`}</span>

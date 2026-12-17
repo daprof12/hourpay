@@ -418,7 +418,7 @@ export function adminOpsRoutes(app: FastifyInstance, db: Db) {
               count(*)::int AS jobs, count(*) FILTER (WHERE j.status='live')::int AS live, count(DISTINCT j.hirer_id)::int AS hirers,
               round(avg(j.rate_kobo))::bigint AS avg_rate, max(j.rate_kobo) AS top_rate, max(j.created_at) AS latest,
               (array_agg(DISTINCT coalesce(j.city, j.area)))[1:4] AS places,
-              (SELECT count(*)::int FROM offers o JOIN jobs jj ON jj.id=o.job_id WHERE jj.category='custom' AND lower(jj.custom_skill)=lower(j.custom_skill)) AS offers
+              (SELECT count(*)::int FROM offers o JOIN jobs jj ON jj.id=o.job_id WHERE jj.category='custom' AND lower(jj.custom_skill)=lower(min(j.custom_skill))) AS offers
          FROM jobs j WHERE j.category='custom' AND j.status <> 'draft'
         GROUP BY lower(j.custom_skill) ORDER BY count(*) DESC, max(j.created_at) DESC LIMIT 200`,
     );

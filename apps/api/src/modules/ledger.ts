@@ -24,15 +24,22 @@ export interface Line {
 
 const PLATFORM_NEGATIVE_OK = new Set<AccountKind>(["psp_clearing", "assessment_promos"]);
 
+/**
+ * Find (or open) an account without locking it: post() locks every account of an entry later, in id order, so two
+ * entries touching the same accounts can't deadlock. (An upsert with DO UPDATE would lock rows in line order.)
+ */
 export async function accountId(q: Q, ownerType: OwnerType, ownerId: string, kind: AccountKind): Promise<string> {
-  const row = await q.one<{ id: string }>(
+  const find = () => q.one<{ id: string }>(`SELECT id FROM ledger_accounts WHERE owner_type=$1 AND owner_id=$2 AND kind=$3`, [ownerType, ownerId, kind]);
+  const found = await find();
+  if (found) return found.id;
+  const made = await q.one<{ id: string }>(
     `INSERT INTO ledger_accounts (owner_type, owner_id, kind, allow_negative)
      VALUES ($1,$2,$3,$4)
-     ON CONFLICT (owner_type, owner_id, kind) DO UPDATE SET kind = EXCLUDED.kind
+     ON CONFLICT (owner_type, owner_id, kind) DO NOTHING
      RETURNING id`,
     [ownerType, ownerId, kind, (ownerType === "platform" && PLATFORM_NEGATIVE_OK.has(kind)) || (ownerType === "user" && (kind === "commission_due" || kind === "clawback_due"))],
   );
-  return row!.id;
+  return made?.id ?? (await find())!.id;
 }
 
 export async function balance(q: Q, ownerType: OwnerType, ownerId: string, kind: AccountKind): Promise<number> {
@@ -61,9 +68,9 @@ export async function post(
   if (lines.length === 0) throw new Error("Empty journal entry");
 
   // Resolve accounts, then lock in a fixed order (sorted ids) to avoid deadlocks.
-  const resolved = await Promise.all(
-    lines.map(async (l) => ({ ...l, id: await accountId(q, l.account.ownerType, l.account.ownerId, l.account.kind) })),
-  );
+  // One at a time: a transaction runs on one connection, which takes one query at a time.
+  const resolved: (Line & { id: string })[] = [];
+  for (const l of lines) resolved.push({ ...l, id: await accountId(q, l.account.ownerType, l.account.ownerId, l.account.kind) });
   const ids = [...new Set(resolved.map((r) => r.id))].sort();
   const locked = await q.query<{ id: string; balance_kobo: number; allow_negative: boolean }>(
     `SELECT id, balance_kobo, allow_negative FROM ledger_accounts WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE`,
