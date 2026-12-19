@@ -14,7 +14,7 @@ same list at start-up in production.
 | **Dojah** | NIN lookup, selfie matched to NIN photo | App ID, secret key (sandbox and live), wallet funded | Sandbox test NIN: `70123456789`. Each check costs money: keep the wallet topped up (an empty wallet pauses NIN checks). |
 | **Paystack** | Add money, payouts, **pay-in accounts** | Live secret + public keys, webhook URL set, **Dedicated Virtual Accounts enabled** | DVA needs a separate approval from Paystack. |
 | **Flutterwave** (optional) | Second payment rail | Live keys and the webhook "secret hash" | |
-| **Meta WhatsApp Cloud API** | Alerts, support inbox | Verified business, permanent token, phone number ID, app secret | Submit the three templates (text in `.env.example`). |
+| **Meta WhatsApp Cloud API** | Sign-in codes (if chosen), alerts, support inbox | Verified business, permanent token, phone number ID, app secret | Submit the four templates (text in `.env.example`). `hourpay_code` is category **Authentication** with a **Copy code** button; until it's approved, codes asked for on WhatsApp go by SMS. |
 | **Anthropic** | Claude-written skill tests, job drafts, insights | API key | Without it, tests need 5+ bank questions per skill. |
 | **Resend** | Partner and CRM email | API key, verified sending domain | |
 | **Hosting** | API, web, database | See §3 | |

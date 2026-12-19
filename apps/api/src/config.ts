@@ -168,8 +168,11 @@ export const config = {
       update: env.WHATSAPP_TEMPLATE_UPDATE ?? "hourpay_update", // everything else: {{1}} = the message
       jobAlert: env.WHATSAPP_TEMPLATE_JOB_ALERT ?? "hourpay_job_alert",
       autoApplied: env.WHATSAPP_TEMPLATE_AUTO_APPLIED ?? "hourpay_auto_applied",
+      code: env.WHATSAPP_TEMPLATE_CODE ?? "hourpay_code", // category Authentication, "Copy code" button
       language: env.WHATSAPP_TEMPLATE_LANG ?? "en",
     },
+    // Let people get sign-in and PIN codes on WhatsApp instead of SMS. SMS stays the backup either way.
+    codes: env.WHATSAPP_CODES !== "false",
   },
 
   ai: {

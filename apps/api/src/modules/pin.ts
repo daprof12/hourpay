@@ -6,13 +6,13 @@ import type { Db, Q } from "../db.js";
 import { config } from "../config.js";
 import { ApiError, bad, randomDigits, sha256 } from "../lib/util.js";
 import { requireUser } from "./auth.js";
-import { sendSms } from "./messaging.js";
+import { codeChannel, codeHash, codeNotSent, sendCode } from "./codes.js";
 import { textUser } from "./outreach.js";
 import { assure } from "./liveness/policy.js";
 
 /**
  * Transaction PIN (SRS AUTH-05). Every withdrawal and escrow release sends it in the X-Transaction-Pin header.
- * 5 wrong tries lock money actions for 30 minutes. A forgotten PIN is reset with an SMS code to the account's phone
+ * 5 wrong tries lock money actions for 30 minutes. A forgotten PIN is reset with a code sent to the account's phone
  * (plus a face check only when that happens on a new phone or browser).
  */
 
@@ -143,9 +143,10 @@ export function pinRoutes(app: FastifyInstance, db: Db) {
     return { set: true };
   });
 
-  /** Forgot PIN: text a 6-digit code to the account's own phone. A new phone or browser also needs a face check. */
+  /** Forgot PIN: send a 6-digit code (SMS or WhatsApp) to the account's own phone. A new phone or browser also needs a face check. */
   app.post("/v1/me/pin/reset", { preHandler: requireUser }, async (req) => {
     const id = req.user!.id;
+    const { channel } = z.object({ channel: codeChannel }).parse(req.body ?? {});
     const u = await db.one(`SELECT pin_hash, pin_reset_sent_at FROM users WHERE id=$1`, [id]);
     if (!u.pin_hash) throw bad("You haven't set a PIN yet");
     if (u.pin_reset_sent_at && Date.now() - new Date(u.pin_reset_sent_at).getTime() < 60_000) throw new ApiError(429, "otp_cooldown", "Please wait a minute before requesting another code");
@@ -153,9 +154,13 @@ export function pinRoutes(app: FastifyInstance, db: Db) {
     const code = randomDigits(6);
     await db.query(
       `UPDATE users SET pin_reset_hash=$2, pin_reset_expires=now() + interval '10 minutes', pin_reset_attempts=0, pin_reset_sent_at=now() WHERE id=$1`,
-      [id, sha256(`pin:${id}:${code}`)],
+      [id, codeHash("pin", { phone: req.user!.phone, userId: id }, code)],
     );
-    await sendSms(req.user!.phone, `Your Hourpay PIN reset code is ${code}. It expires in 10 minutes. Hourpay staff will never ask for it.`);
-    return { sent: true, expiresInSec: 600, ...(config.otpDevEcho ? { devCode: code } : {}) };
+    const sentBy = await sendCode(db, { kind: "pin", phone: req.user!.phone, userId: id, code, channel });
+    if (!sentBy && !config.otpDevEcho) {
+      await db.query(`UPDATE users SET pin_reset_hash=NULL, pin_reset_expires=NULL, pin_reset_sent_at=NULL WHERE id=$1`, [id]);
+      throw codeNotSent();
+    }
+    return { sent: true, channel: sentBy ?? channel, expiresInSec: 600, ...(config.otpDevEcho ? { devCode: code } : {}) };
   });
 }

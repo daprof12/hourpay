@@ -119,7 +119,7 @@ export function PinPad({ value, onChange, onSubmit, min = 4, max = 6, autoSubmit
 type Mode = "enter" | "setup" | "change" | "reset";
 type Step = "current" | "code" | "new" | "confirm";
 const TITLES: Record<Mode, string> = { enter: "Confirm it's you", setup: "Set your transaction PIN", change: "Change your PIN", reset: "Reset your PIN" };
-const STEP_LABEL: Record<Step, string> = { current: "Enter your current PIN", code: "Enter the 6-digit code we texted you", new: "Choose a new 4–6 digit PIN", confirm: "Enter the new PIN again" };
+const STEP_LABEL: Record<Step, string> = { current: "Enter your current PIN", code: "Enter the 6-digit code we sent you", new: "Choose a new 4–6 digit PIN", confirm: "Enter the new PIN again" };
 const FIRST: Record<Mode, Step> = { enter: "new", setup: "new", change: "current", reset: "code" };
 
 /**
@@ -135,7 +135,11 @@ export function PinForm({ mode: start, message, biometric, onDone, onCancel }: {
   const [saved, setSaved] = useState({ current: "", code: "", pin: "" });
   const [err, setErr] = useState(message && start === "enter" ? message : "");
   const [busy, setBusy] = useState(false);
-  const [codeSent, setCodeSent] = useState<{ devCode?: string } | null>(null);
+  const [codeSent, setCodeSent] = useState<{ devCode?: string; channel: "sms" | "whatsapp" } | null>(null);
+  const [waCodes, setWaCodes] = useState(false);
+  useEffect(() => {
+    if (mode === "reset") api<{ whatsappCodes?: boolean }>("GET", "/v1/support/public-contact").then((c) => setWaCodes(!!c.whatsappCodes)).catch(() => {});
+  }, [mode]);
   const bioReady = useBiometricSupport() && Boolean(biometric) && mode === "enter";
   const triedBio = useRef(false);
 
@@ -153,9 +157,9 @@ export function PinForm({ mode: start, message, biometric, onDone, onCancel }: {
     if (bioReady && !triedBio.current && !message) { triedBio.current = true; useBio(); }
   }, [bioReady]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  async function sendCode() {
+  async function sendCode(channel: "sms" | "whatsapp") {
     setBusy(true);
-    try { setCodeSent(await api("POST", "/v1/me/pin/reset")); setErr(""); }
+    try { setCodeSent(await api("POST", "/v1/me/pin/reset", { channel })); setErr(""); }
     catch (e) { setErr(errOf(e, "Couldn't send the code")); }
     finally { setBusy(false); }
   }
@@ -189,9 +193,10 @@ export function PinForm({ mode: start, message, biometric, onDone, onCancel }: {
       <h2 id="pin-title">{TITLES[mode]}</h2>
       {mode === "setup" && step === "new" && <p className="why">{message ?? "You'll enter it for every withdrawal and every payment you release."} Avoid your birthday or phone number.</p>}
       {mode === "reset" && !codeSent ? <>
-        <p className="why">We'll text a code to the phone number on your account.</p>
+        <p className="why">We'll send a code to the phone number on your account.</p>
         {err && <p className="hint err" role="alert">{err}</p>}
-        <button type="button" className="btn primary" disabled={busy} onClick={sendCode}>{busy ? "Sending…" : "Text me a code"}</button>
+        <button type="button" className="btn primary" disabled={busy} onClick={() => sendCode("sms")}>{busy ? "Sending…" : "Text me a code"}</button>
+        {waCodes && <button type="button" className="btn whatsapp" disabled={busy} onClick={() => sendCode("whatsapp")}>Get the code on WhatsApp</button>}
       </> : <>
         <PinPad
           key={`${mode}-${step}`}
@@ -201,6 +206,8 @@ export function PinForm({ mode: start, message, biometric, onDone, onCancel }: {
           submitLabel={step === "new" ? "Next" : mode === "enter" ? "Confirm" : "Save PIN"}
           extraKey={bioReady ? <button type="button" className="key fn bio" onClick={useBio} disabled={busy} aria-label="Use fingerprint or face"><FingerprintIcon /></button> : undefined}
         />
+        {step === "code" && codeSent && <p className="small muted center-text">Sent {codeSent.channel === "whatsapp" ? "on WhatsApp. If it can't be delivered, we'll text you a new code." : "by SMS."}{" "}
+          <button type="button" className="link-btn" onClick={() => { setCodeSent(null); setEntry(""); setErr(""); }}>Didn't get it?</button></p>}
         {step === "code" && codeSent?.devCode && <p className="small muted mono center-text">Dev code: {codeSent.devCode}</p>}
       </>}
       <div className="row-between">

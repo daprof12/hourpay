@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { Db } from "../db.js";
 import { config } from "../config.js";
 import { ApiError, bad, normalizeNgPhone, randomDigits, randomToken, sha256 } from "../lib/util.js";
-import { sendSms } from "./messaging.js";
+import { codeChannel, codeHash, codeNotSent, sendCode } from "./codes.js";
 
 export interface AuthUser {
   id: string;
@@ -77,7 +77,7 @@ export function authRoutes(app: FastifyInstance, db: Db) {
   // Limits: 60 s per phone, 5 attempts per code, and per caller IP + a platform-wide hourly cap (SMS pumping).
   // Cloudflare WAF rate rules sit in front of this in production; these hold even if the edge is bypassed.
   app.post("/v1/auth/otp/request", async (req) => {
-    const { phone: raw } = z.object({ phone: z.string() }).parse(req.body);
+    const { phone: raw, channel } = z.object({ phone: z.string(), channel: codeChannel }).parse(req.body);
     const phone = normalizeNgPhone(raw);
     const prev = await db.one(`SELECT sent_at FROM otps WHERE phone=$1 AND sent_at > now() - interval '60 seconds'`, [phone]);
     if (prev) throw new ApiError(429, "otp_cooldown", "Please wait a minute before requesting another code");
@@ -100,10 +100,14 @@ export function authRoutes(app: FastifyInstance, db: Db) {
     await db.query(
       `INSERT INTO otps (phone, code_hash, expires_at, attempts, sent_at) VALUES ($1,$2, now() + interval '5 minutes', 0, now())
        ON CONFLICT (phone) DO UPDATE SET code_hash=EXCLUDED.code_hash, expires_at=EXCLUDED.expires_at, attempts=0, sent_at=now()`,
-      [phone, sha256(`${phone}:${code}`)],
+      [phone, codeHash("login", { phone }, code)],
     );
-    await sendSms(phone, `Your Hourpay code is ${code}. It expires in 5 minutes. Never share it with anyone.`);
-    return { phone, expiresInSec: 300, ...(config.otpDevEcho ? { devCode: code } : {}) };
+    const sentBy = await sendCode(db, { kind: "login", phone, code, channel });
+    if (!sentBy && !config.otpDevEcho) {
+      await db.query(`DELETE FROM otps WHERE phone=$1`, [phone]); // nothing arrived, so no one-minute wait
+      throw codeNotSent();
+    }
+    return { phone, channel: sentBy ?? channel, expiresInSec: 300, ...(config.otpDevEcho ? { devCode: code } : {}) };
   });
 
   app.post("/v1/auth/otp/verify", async (req) => {
@@ -113,7 +117,7 @@ export function authRoutes(app: FastifyInstance, db: Db) {
     const otp = await db.one(`SELECT * FROM otps WHERE phone=$1`, [phone]);
     if (!otp || new Date(otp.expires_at) < new Date()) throw new ApiError(400, "otp_expired", "That code has expired. Request a new one");
     if (otp.attempts >= 5) throw new ApiError(429, "otp_locked", "Too many wrong attempts. Request a new code");
-    if (otp.code_hash !== sha256(`${phone}:${body.code}`)) {
+    if (otp.code_hash !== codeHash("login", { phone }, body.code)) {
       await db.query(`UPDATE otps SET attempts = attempts + 1 WHERE phone=$1`, [phone]);
       throw new ApiError(400, "otp_invalid", "That code is not correct");
     }

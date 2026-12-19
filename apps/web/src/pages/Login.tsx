@@ -4,6 +4,8 @@ import { api, ApiError, saveTokens } from "../api";
 import { useApp } from "../App";
 import { Logo } from "../Logo";
 
+type Channel = "sms" | "whatsapp";
+
 export function Login() {
   const { reload } = useApp();
   const nav = useNavigate();
@@ -14,16 +16,25 @@ export function Login() {
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const [suspended, setSuspended] = useState(() => sessionStorage.getItem("hp.suspended") === "1");
-  const [support, setSupport] = useState<{ whatsappUrl: string; supportNumber: string } | null>(null);
+  const [sentBy, setSentBy] = useState<{ asked: Channel; got: Channel }>({ asked: "sms", got: "sms" });
+  const [wait, setWait] = useState(0); // seconds until another code can be sent
+  useEffect(() => {
+    if (wait <= 0) return;
+    const t = setTimeout(() => setWait(wait - 1), 1000);
+    return () => clearTimeout(t);
+  }, [wait]);
+  const [support, setSupport] = useState<{ whatsappUrl: string; supportNumber: string; whatsappCodes?: boolean } | null>(null);
   useEffect(() => { api("GET", "/v1/support/public-contact").then(setSupport).catch(() => {}); }, []);
 
-  async function requestCode(e: React.FormEvent) {
-    e.preventDefault();
+  async function requestCode(channel: Channel) {
     setErr("");
     setBusy(true);
     try {
-      const r = await api<{ devCode?: string }>("POST", "/v1/auth/otp/request", { phone });
+      const r = await api<{ devCode?: string; channel: Channel }>("POST", "/v1/auth/otp/request", { phone, channel });
       setDevCode(r.devCode ?? null);
+      setSentBy({ asked: channel, got: r.channel });
+      setCode("");
+      setWait(60);
       setStep("code");
     } catch (e) {
       setErr((e as ApiError).problem?.title ?? "Couldn't send the code");
@@ -65,28 +76,41 @@ export function Login() {
           </div>
         )}
         {step === "phone" ? (
-          <form onSubmit={requestCode} className="stack">
+          <form className="stack" onSubmit={(e) => {
+            e.preventDefault();
+            const by = (e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
+            requestCode(by?.value === "whatsapp" ? "whatsapp" : "sms");
+          }}>
             <label className="field">
               <span>Phone number</span>
               <div className="input prefix"><span className="pre mono">+234</span>
                 <input inputMode="tel" autoComplete="tel-national" placeholder="803 123 4567" value={phone} onChange={(e) => setPhone(e.target.value)} required aria-describedby="phone-help" />
               </div>
-              <small id="phone-help" className="muted">We'll send a 6-digit code by SMS, and job alerts and updates on WhatsApp (turn that off any time in Me). No CV needed, ever.</small>
+              <small id="phone-help" className="muted">We'll send a 6-digit code{support?.whatsappCodes ? "" : " by SMS"}, and job alerts and updates on WhatsApp (turn that off any time in Me). No CV needed, ever.</small>
             </label>
             {err && <p className="err" role="alert">{err}</p>}
-            <button className="btn primary block lg" disabled={busy}>{busy ? "Sending…" : "Continue"}</button>
+            <button className="btn primary block lg" value="sms" disabled={busy}>{busy ? "Sending…" : support?.whatsappCodes ? "Text me a code" : "Continue"}</button>
+            {support?.whatsappCodes && <button className="btn whatsapp block lg" value="whatsapp" disabled={busy}>Get the code on WhatsApp</button>}
             <p className="small muted center-text">By continuing you agree to Hourpay's <Link to="/terms">Terms</Link> and <Link to="/privacy">Privacy Policy</Link>.</p>
           </form>
         ) : (
           <form onSubmit={verify} className="stack">
             <label className="field">
-              <span>6-digit code sent to {phone}</span>
+              <span>6-digit code sent {sentBy.got === "whatsapp" ? "on WhatsApp" : "by SMS"} to {phone}</span>
               <input className="input mono otp" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} required autoFocus />
             </label>
+            {sentBy.asked !== sentBy.got && <p className="banner info">{sentBy.asked === "whatsapp" ? "WhatsApp isn't available right now, so we texted your code instead." : "SMS isn't available right now, so we sent your code on WhatsApp."}</p>}
+            {sentBy.got === "whatsapp" && <p className="small muted">If WhatsApp can't deliver it, we'll text you a new code.</p>}
             {devCode && <p className="banner info">Development build: your code is <b className="mono">{devCode}</b></p>}
             {err && <p className="err" role="alert">{err}</p>}
             <button className="btn primary block lg" disabled={busy || code.length !== 6}>{busy ? "Checking…" : "Verify"}</button>
-            <button type="button" className="btn ghost block" onClick={() => setStep("phone")}>Change number</button>
+            {wait > 0
+              ? <p className="small muted center-text">You can ask for another code in {wait} s</p>
+              : <div className="stack">
+                  <button type="button" className="btn block" disabled={busy} onClick={() => requestCode("sms")}>Text me a new code</button>
+                  {support?.whatsappCodes && <button type="button" className="btn block" disabled={busy} onClick={() => requestCode("whatsapp")}>Send a new code on WhatsApp</button>}
+                </div>}
+            <button type="button" className="btn ghost block" onClick={() => { setErr(""); setStep("phone"); }}>Change number</button>
           </form>
         )}
         <p className="fine">Hourpay will never ask for your OTP, PIN or card details. In danger? Call <a href="tel:112">112</a>.

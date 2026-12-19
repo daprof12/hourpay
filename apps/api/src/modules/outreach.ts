@@ -6,7 +6,8 @@ import { sendSms, sendWhatsAppTemplate } from "./messaging.js";
  * Reaching a Hourpay user outside the app. WhatsApp comes first; SMS is the backup:
  *  - straight away if WhatsApp is off for them, the API refuses the message, or we already know they aren't on WhatsApp;
  *  - later, from the WhatsApp webhook, if Meta reports the message failed (see whatsappDeliveryFailed).
- * Login and PIN codes, and texts to people who aren't users (safety contacts, guarantors), stay on SMS: see sendSms callers.
+ * Login and PIN codes go the way the person chose (see codes.ts). Texts to people who aren't users (safety contacts,
+ * guarantors) stay on SMS: see sendSms callers.
  */
 
 /** After Meta says a number isn't on WhatsApp, use SMS for this long before trying WhatsApp again. */

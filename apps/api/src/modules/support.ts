@@ -6,6 +6,7 @@ import { config } from "../config.js";
 import { ApiError, conflict, hmacHex, notFound, safeEqual, shortRef } from "../lib/util.js";
 import { requireAdmin, requireUser } from "./auth.js";
 import { templateText, whatsappDeliveryFailed } from "./outreach.js";
+import { codeDeliveryFailed, whatsappCodesOn } from "./codes.js";
 import { sendWhatsAppTemplate, sendWhatsAppText } from "./messaging.js";
 import { kickSafetyPager } from "./safety-oncall.js";
 
@@ -123,7 +124,7 @@ export function supportRoutes(app: FastifyInstance, db: Db) {
         }
         // Delivery reports for messages we sent. A failed one is sent again by SMS.
         for (const st of value.statuses ?? []) {
-          if (st?.status === "failed") { if (await whatsappDeliveryFailed(db, String(st.id), Number(st.errors?.[0]?.code) || undefined)) handled++; }
+          if (st?.status === "failed") { if (await codeDeliveryFailed(db, String(st.id)) || await whatsappDeliveryFailed(db, String(st.id), Number(st.errors?.[0]?.code) || undefined)) handled++; }
           else if (st?.status === "delivered" || st?.status === "read") {
             await db.query(`UPDATE outbound_messages SET status=$2 WHERE wa_message_id=$1 AND status <> 'failed'`, [String(st.id), st.status]);
           }
@@ -138,6 +139,7 @@ export function supportRoutes(app: FastifyInstance, db: Db) {
     whatsappUrl: `https://wa.me/${config.whatsapp.supportNumber}?text=${encodeURIComponent("Hello Hourpay support, I need help.")}`,
     supportNumber: `+${config.whatsapp.supportNumber}`,
     emergency: "112",
+    whatsappCodes: whatsappCodesOn(), // offer sign-in and PIN codes on WhatsApp
   }));
 
   // Who runs Hourpay, for the Terms and Privacy pages. Until LEGAL_REVIEWED=true they show a "draft" notice.

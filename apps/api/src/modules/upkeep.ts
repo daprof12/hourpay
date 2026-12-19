@@ -20,6 +20,7 @@ export async function runUpkeep(db: Db) {
   await pageSafetyOnCall(db); // urgent safety alerts nobody has acknowledged yet
   await refreshUserPlaces(db, { limit: 500 }); // state/city for staff reports, for new users and anyone who moved
   await db.query(`DELETE FROM otp_sends WHERE sent_at < now() - interval '2 days'`); // OTP rate-limit log
+  await db.query(`DELETE FROM code_messages WHERE created_at < now() - interval '2 days'`);
   // 1. Started long ago and still open.
   const stale = await db.query(
     `SELECT id FROM jobs WHERE status='live' AND starts_at < now() - make_interval(hours => $1) LIMIT 100`, [START_GRACE_HOURS]);

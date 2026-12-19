@@ -128,7 +128,7 @@ Clients keep an outbox of commands (`clockIn`, `sendMessage`, `sos`) with client
 
 ### Representative endpoints
 ```
-POST   /v1/auth/otp/request            {phone}
+POST   /v1/auth/otp/request            {phone, channel?: sms|whatsapp}
 POST   /v1/auth/otp/verify             {phone, code, deviceId} → tokens
 POST   /v1/kyc/nin                     {nin, selfieUploadId}
 GET    /v1/me/profile

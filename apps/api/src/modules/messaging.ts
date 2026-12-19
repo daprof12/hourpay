@@ -82,56 +82,68 @@ export async function sendSms(to: string, body: string): Promise<"sent" | "logge
   return "failed";
 }
 
-/** WhatsApp Cloud API text message. Free-form text is only allowed within 24 h of the user's last message. */
-export async function sendWhatsAppText(toDigits: string, body: string): Promise<{ delivery: "sent" | "logged" | "failed"; id?: string }> {
-  outbox.push({ channel: "whatsapp", to: toDigits, body, at: new Date().toISOString() });
+// ----------------------------------------------------------------------------------------------------- WhatsApp
+type WaResult = { delivery: "sent" | "logged" | "failed"; id?: string };
+let waFetch: typeof fetch = (...a) => fetch(...a);
+/** Tests only: replace the network call. */
+export function setWhatsAppFetch(f: typeof fetch | null) { waFetch = f ?? ((...a) => fetch(...a)); }
+
+/** One message to the Cloud API. Never throws: an unreachable Meta is "failed", so callers can fall back to SMS. */
+async function postWhatsApp(toDigits: string, log: string, message: Record<string, unknown>): Promise<WaResult> {
+  outbox.push({ channel: "whatsapp", to: toDigits, body: log, at: new Date().toISOString() });
   const { token, phoneNumberId, graphVersion } = config.whatsapp;
   if (!token || !phoneNumberId) {
-    if (!config.isProd) console.log(`[whatsapp:dev] to=${toDigits} ${body}`);
+    if (!config.isProd) console.log(`[whatsapp:dev] to=${toDigits} ${log}`);
     return { delivery: "logged" };
   }
-  const res = await fetch(`https://graph.facebook.com/${graphVersion}/${phoneNumberId}/messages`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ messaging_product: "whatsapp", to: toDigits, type: "text", text: { preview_url: false, body } }),
-  });
-  if (!res.ok) {
-    console.error(`[whatsapp] send failed ${res.status}: ${await res.text()}`);
+  try {
+    const res = await waFetch(`https://graph.facebook.com/${graphVersion}/${phoneNumberId}/messages`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ messaging_product: "whatsapp", to: toDigits, ...message }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) {
+      console.error(`[whatsapp] ${message.type} failed ${res.status}: ${await res.text()}`);
+      return { delivery: "failed" };
+    }
+    const data = (await res.json()) as { messages?: { id: string }[] };
+    return { delivery: "sent", id: data.messages?.[0]?.id };
+  } catch (e) {
+    console.error(`[whatsapp] unreachable: ${(e as Error).message}`);
     return { delivery: "failed" };
   }
-  const data = (await res.json()) as { messages?: { id: string }[] };
-  return { delivery: "sent", id: data.messages?.[0]?.id };
 }
+
+/** WhatsApp Cloud API text message. Free-form text is only allowed within 24 h of the user's last message. */
+export const sendWhatsAppText = (toDigits: string, body: string) =>
+  postWhatsApp(toDigits, body, { type: "text", text: { preview_url: false, body } });
 
 /**
  * WhatsApp Cloud API template message: the only kind allowed outside the 24 h window, so it's what job alerts use.
  * params fill the template's body placeholders {{1}}, {{2}}… in order.
  */
-export async function sendWhatsAppTemplate(toDigits: string, template: string, params: string[]): Promise<{ delivery: "sent" | "logged" | "failed"; id?: string }> {
-  outbox.push({ channel: "whatsapp", to: toDigits, body: `[template ${template}] ${params.join(" | ")}`, at: new Date().toISOString() });
-  const { token, phoneNumberId, graphVersion, templates } = config.whatsapp;
-  if (!token || !phoneNumberId) {
-    if (!config.isProd) console.log(`[whatsapp:dev] template=${template} to=${toDigits} ${params.join(" | ")}`);
-    return { delivery: "logged" };
-  }
-  const res = await fetch(`https://graph.facebook.com/${graphVersion}/${phoneNumberId}/messages`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      messaging_product: "whatsapp", to: toDigits, type: "template",
-      template: {
-        name: template, language: { code: templates.language },
-        components: [{ type: "body", parameters: params.map((text) => ({ type: "text", text: text.slice(0, 1000) })) }],
-      },
-    }),
+export const sendWhatsAppTemplate = (toDigits: string, template: string, params: string[]) =>
+  postWhatsApp(toDigits, `[template ${template}] ${params.join(" | ")}`, {
+    type: "template",
+    template: {
+      name: template, language: { code: config.whatsapp.templates.language },
+      components: [{ type: "body", parameters: params.map((text) => ({ type: "text", text: text.slice(0, 1000) })) }],
+    },
   });
-  if (!res.ok) {
-    console.error(`[whatsapp] template ${template} failed ${res.status}: ${await res.text()}`);
-    return { delivery: "failed" };
-  }
-  const data = (await res.json()) as { messages?: { id: string }[] };
-  return { delivery: "sent", id: data.messages?.[0]?.id };
-}
+
+/** A sign-in or PIN code, in an Authentication template with a "Copy code" button (Meta wants the code in both places). */
+export const sendWhatsAppCode = (toDigits: string, code: string) => {
+  const { code: name, language } = config.whatsapp.templates;
+  const parameters = [{ type: "text", text: code }];
+  return postWhatsApp(toDigits, `[template ${name}] ${code}`, {
+    type: "template",
+    template: {
+      name, language: { code: language },
+      components: [{ type: "body", parameters }, { type: "button", sub_type: "url", index: "0", parameters }],
+    },
+  });
+};
 
 /**
  * Masked call through Africa's Talking Voice: their platform rings the caller from Hourpay's virtual number; when they

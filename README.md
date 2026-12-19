@@ -23,7 +23,7 @@ In dev the OTP is shown on the login screen, NIN `00000000000` is rejected (any 
 
 ## What's in the MVP
 
-- Phone OTP login, device-bound JWT with refresh rotation and reuse detection
+- Phone OTP login (code by SMS or WhatsApp), device-bound JWT with refresh rotation and reuse detection
 - NIN plus active face check, which takes the account to Level 1
 - Location: "Near me" by GPS (default, 2–50 km) or any number of states and cities (all 36 states + FCT); used for the job feed and for hirers' "Workers near you" (names shortened, distances rounded)
 - Jobs: AI-drafted description (Claude, with phone numbers and links redacted first), escrow funding, feed by trade and radius, address hidden until confirmed
@@ -58,7 +58,8 @@ In dev the OTP is shown on the login screen, NIN `00000000000` is rejected (any 
 1. Create a Meta app with the WhatsApp product, then add a phone number to get `WHATSAPP_PHONE_NUMBER_ID` and a permanent system-user token (`WHATSAPP_TOKEN`).
 2. Set the webhook URL to `https://<api-host>/webhooks/whatsapp` and the verify token to `WHATSAPP_VERIFY_TOKEN`. Subscribe to `messages`.
 3. Set `WHATSAPP_APP_SECRET` (App settings → Basic) so `X-Hub-Signature-256` is verified.
-4. Agents can reply freely within 24 h of the user's last message. After that, approved templates are needed (not built yet).
+4. Create the message templates listed in `apps/api/.env.example`. `hourpay_code` (sign-in and PIN codes) is category Authentication with a "Copy code" button.
+5. Agents can reply freely within 24 h of the user's last message. After that, replies go out in the approved `hourpay_update` template.
 
 ## Liveness vendor
 

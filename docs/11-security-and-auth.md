@@ -25,7 +25,7 @@
 | Aspect | Design |
 |---|---|
 | Primary factor | Phone OTP (6 digits, 5-min TTL, hashed at rest, 5 attempts, resend after 60 s, max 5 per hour per phone/device/IP) |
-| Delivery | SMS (multi-vendor), WhatsApp fallback. Android SMS Retriever / iOS one-time-code autofill |
+| Delivery | SMS (multi-vendor) or WhatsApp, the user chooses; each backs up the other. If Meta reports a WhatsApp code undelivered, a new code goes by SMS. Android SMS Retriever / iOS one-time-code autofill |
 | Step-up | **Passkeys** (WebAuthn) / device biometrics for returning logins. **Transaction PIN** (Argon2id hashed) or biometric for money actions. **Face liveness step-up** (risk-based freshness policy, doc 13) for new device, recovery, bank change, large withdrawals, residence confirmations and high-safety clock-ins. Device biometrics prove "someone who can unlock this phone"; liveness proves "the verified person" |
 | Tokens | Access JWT (EdDSA, 15 min, claims: sub, sid, roles, kyc, ws) · Refresh token opaque, 30 days, **rotated on each use**, reuse → revoke whole session family |
 | Device binding | Device keypair in Secure Enclave / Android Keystore. Refresh requires a signed nonce (proof-of-possession) |
