@@ -7,6 +7,7 @@ import sharp from "sharp";
 import { z } from "zod";
 import type { Db, Q } from "../../db.js";
 import { config } from "../../config.js";
+import { keepFile } from "../../lib/storage.js";
 import { bad, notFound } from "../../lib/util.js";
 import { requireAdmin } from "../auth.js";
 import { ELEMENTS, FORMATS, cardSvg, elementsIn, groundsFor, renderCard, uploadPath, type Format } from "./cards.js";
@@ -175,6 +176,7 @@ export function editorRoutes(app: FastifyInstance, db: Db) {
     const path = uploadPath(row.id, ext);
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, out);
+    await keepFile("hourpay-social", `uploads/${row.id}.${ext}`);
     return { id: row.id, kind: b.kind, url: `/v1/social/uploads/${row.id}.${ext}` };
   });
   // B-roll videos and sound as the file itself (too big for a data URL): video becomes H.264 MP4 with a poster,
@@ -195,10 +197,12 @@ export function editorRoutes(app: FastifyInstance, db: Db) {
       try {
         if (qy.kind === "video") {
           const v = await prepareVideo(tmp, row.id);
+          for (const ext of ["mp4", "thumb.jpg"]) await keepFile("hourpay-social", `uploads/${row.id}.${ext}`);
           await db.query(`UPDATE social_uploads SET bytes=$2, seconds=$3, width=$4, height=$5, has_audio=$6 WHERE id=$1`, [row.id, v.bytes, v.seconds, v.width, v.height, v.hasAudio]);
           return { id: row.id, kind: "video", seconds: v.seconds, width: v.width, height: v.height, hasAudio: v.hasAudio, url: `/v1/social/uploads/${row.id}.mp4`, thumbUrl: `/v1/social/uploads/${row.id}.thumb.jpg`, name: qy.name ?? null };
         }
         const a = await prepareAudio(tmp, row.id);
+        await keepFile("hourpay-social", `uploads/${row.id}.m4a`);
         await db.query(`UPDATE social_uploads SET bytes=$2, seconds=$3, has_audio=true WHERE id=$1`, [row.id, a.bytes, a.seconds]);
         return { id: row.id, kind: "audio", seconds: a.seconds, url: `/v1/social/uploads/${row.id}.m4a`, name: qy.name ?? null };
       } catch (e) {

@@ -7,6 +7,7 @@ import sharp from "sharp";
 import { z } from "zod";
 import type { Db } from "../../db.js";
 import { config } from "../../config.js";
+import { keepFile } from "../../lib/storage.js";
 import { ApiError, bad, conflict, forbidden, notFound } from "../../lib/util.js";
 import { requireAdmin } from "../auth.js";
 import { seal, unseal } from "./accounts.js";
@@ -166,6 +167,7 @@ async function bringBack(db: Db, row: any) {
       else if (buf.subarray(4, 8).toString("latin1") !== "ftyp") throw new CanvaError("Canva didn't send a video");
       await mkdir(dirname(canvaFile(name)), { recursive: true });
       await writeFile(canvaFile(name), buf);
+      await keepFile("hourpay-social", `canva/${name}`);
       files.push(name);
       if (row.media === "video") break;
     }

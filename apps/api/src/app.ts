@@ -55,7 +55,7 @@ declare module "fastify" {
 
 export async function buildApp(db: Db, opts: { logger?: boolean; livenessProvider?: LivenessProvider } = {}): Promise<FastifyInstance> {
   registerSafetyPager(db);
-  const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 2_000_000, trustProxy: config.trustProxy === true ? true : (_addr: string, hop: number) => hop < Number(config.trustProxy) });
+  const app = Fastify({ pluginTimeout: 60_000, logger: opts.logger ?? false, bodyLimit: 2_000_000, trustProxy: config.trustProxy === true ? true : (_addr: string, hop: number) => hop < Number(config.trustProxy) });
 
   // Keep the raw body: webhook signatures (WhatsApp, liveness vendor, PSP) are computed over the exact bytes.
   app.addContentTypeParser("application/json", { parseAs: "string" }, (req, body, done) => {

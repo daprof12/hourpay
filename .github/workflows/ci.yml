@@ -1,4 +1,5 @@
-# Every push and pull request: typecheck, API tests, web build. On main: build both container images and publish them
+# Every push and pull request: typecheck, API tests (on the built-in database and on real Postgres, which production
+# uses), web build, and a real run of the backup job. On main: build both container images and publish them
 # to GitHub Container Registry (ghcr.io/<owner>/hourpay-api and hourpay-web), ready for the host to pull.
 name: CI
 on:
@@ -17,9 +18,37 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build -w @hourpay/web
+  # The same tests on Postgres 17: catches what the built-in database lets through (stricter SQL, microsecond times,
+  # one query at a time per connection). Each test file makes its own database on this server.
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env: { POSTGRES_USER: ci, POSTGRES_PASSWORD: ci }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U ci" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://ci:ci@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 26, cache: npm }
+      - run: npm ci
+      - run: npm test
+      # The nightly backup, for real: dump this database and the files, then check the dump and a file came back.
+      - name: Backup job works
+        run: |
+          docker build -t hourpay-backup ops/backup
+          mkdir -p /tmp/hp/media /tmp/hp/social /tmp/hp/repo && echo evidence > /tmp/hp/media/proof.txt
+          run() { docker run --rm --network host -v /tmp/hp/repo:/repo -e RESTIC_REPOSITORY=/repo -e RESTIC_PASSWORD=ci "$@"; }
+          run -v /tmp/hp/media:/data/media:ro -v /tmp/hp/social:/data/social:ro -e DATABASE_URL=postgres://ci:ci@localhost:5432/postgres hourpay-backup once
+          run --entrypoint restic hourpay-backup ls latest > /tmp/hp/files.txt
+          grep -q '/backup/hourpay.dump' /tmp/hp/files.txt && grep -q '/data/media/proof.txt' /tmp/hp/files.txt
   images:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: check
+    needs: [check, postgres]
     runs-on: ubuntu-latest
     strategy: { matrix: { app: [api, web] } }
     steps:

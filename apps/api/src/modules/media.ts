@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
-import { createReadStream, existsSync } from "node:fs";
+import { createReadStream } from "node:fs";
 import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { join, resolve } from "node:path";
@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import sharp from "sharp";
 import type { Db } from "../db.js";
 import { config } from "../config.js";
+import { dropFiles, haveFile, keepFile } from "../lib/storage.js";
 import { ApiError, bad, conflict, forbidden, hmacHex, notFound } from "../lib/util.js";
 import { requireUser } from "./auth.js";
 import { hasFfmpeg } from "./social/cards.js";
@@ -36,6 +37,7 @@ const exec = promisify(execFile);
 const dir = () => resolve(config.media.dir);
 const pathOf = (id: string, ext: string) => join(dir(), `${id}.${ext}`);
 const EXT = { photo: "jpg", video: "mp4", file: "pdf" } as const;
+const namesOf = (id: string, kind: keyof typeof EXT) => [`${id}.${EXT[kind]}`, ...(kind === "file" ? [] : [`${id}.thumb.jpg`])];
 
 function kindOf(b: Buffer): "photo" | "video" | "file" | null {
   if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "photo";
@@ -195,6 +197,13 @@ export function mediaRoutes(app: FastifyInstance, db: Db) {
       [uid, q.target, q.id, q.stage, kind, q.name || null, q.caption || null]);
     try {
       const info = await store(row.id, kind, raw);
+      // Evidence counts as added only once its lasting copy is kept.
+      try { await Promise.all(namesOf(row.id, kind).map((n) => keepFile("hourpay-evidence", n))); }
+      catch (e) {
+        req.log.error(e);
+        await dropFiles("hourpay-evidence", namesOf(row.id, kind));
+        throw new ApiError(503, "storage_down", "We couldn't save your file just now. Please try again");
+      }
       const a = await db.one(`UPDATE attachments SET bytes=$2, width=$3, height=$4, seconds=$5 WHERE id=$1 RETURNING *`, [row.id, info.bytes, info.width, info.height, info.seconds]);
       return mediaView(a, roles);
     } catch (e) {
@@ -230,8 +239,9 @@ export function mediaRoutes(app: FastifyInstance, db: Db) {
         || hmacHex(config.jwtSecret, `media:${id}:${variant}:${e}`).slice(0, 32) !== s) throw new ApiError(403, "link_expired", "This link has expired. Open the page again");
       const a = await db.one(`SELECT kind, name FROM attachments WHERE id=$1 AND removed_at IS NULL`, [id]);
       if (!a) throw notFound("File");
-      const file = variant === "thumb" ? pathOf(id, "thumb.jpg") : pathOf(id, EXT[a.kind as keyof typeof EXT]);
-      if (!existsSync(file)) throw notFound("File");
+      const ext = variant === "thumb" ? "thumb.jpg" : EXT[a.kind as keyof typeof EXT];
+      const file = pathOf(id, ext);
+      if (!(await haveFile("hourpay-evidence", `${id}.${ext}`))) throw notFound("File");
       const type = variant === "thumb" || a.kind === "photo" ? "image/jpeg" : a.kind === "video" ? "video/mp4" : "application/pdf";
       return send(reply, file, type, req.headers.range, variant === "full" && a.kind === "file" ? a.name : null);
     });

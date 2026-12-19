@@ -1,5 +1,6 @@
-# Production-like stack on one machine: Postgres + API + web. For trying the production build locally or on a single
-# server. Real secrets go in an env file you never commit:  docker compose --env-file .env.production up -d --build
+# Production-like stack on one machine: Postgres + API + web + nightly backup. For trying the production build locally
+# or on a single server. Real secrets go in env files you never commit:  docker compose --env-file .env.production up -d --build
+# Backup settings (bucket, keys, encryption password) go in .env.backup: see docs/22-launch-runbook.md, "Backups".
 services:
   db:
     image: postgres:17-alpine
@@ -14,7 +15,7 @@ services:
     build: { context: ., dockerfile: apps/api/Dockerfile }
     env_file: [.env.production]
     environment:
-      DATABASE_URL: postgres://hourpay:${POSTGRES_PASSWORD}@db:5432/hourpay
+      DATABASE_URL: ${DATABASE_URL:-postgres://hourpay:${POSTGRES_PASSWORD}@db:5432/hourpay} # .env.production can point at Supabase
       TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-1}
     volumes: [media:/data/social, evidence:/data/media]
     depends_on: { db: { condition: service_healthy } }
@@ -24,6 +25,16 @@ services:
     environment: { API_UPSTREAM: http://api:4000 }
     ports: ["${WEB_PORT:-8080}:80"]
     depends_on: [api]
+    restart: unless-stopped
+  # Every night: the database and the uploaded files, encrypted, to an S3-compatible bucket (ops/backup).
+  backup:
+    build: { context: ops/backup }
+    env_file: [{ path: .env.backup, required: false }]
+    environment:
+      # Dumped unless .env.backup sets DATABASE_URL (empty: files only, for a database the host already backs up).
+      DEFAULT_DATABASE_URL: ${DATABASE_URL:-postgres://hourpay:${POSTGRES_PASSWORD}@db:5432/hourpay}
+    volumes: [media:/data/social:ro, evidence:/data/media:ro]
+    depends_on: { db: { condition: service_healthy } }
     restart: unless-stopped
 volumes:
   pgdata:

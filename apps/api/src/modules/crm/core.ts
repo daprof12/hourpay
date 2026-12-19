@@ -441,15 +441,11 @@ export async function runCrm(db: Db, now = new Date()) {
 
 /** Load the kit's templates, sequences and automations. Idempotent: staff edits are kept. */
 export async function seedCrm(q: Q) {
-  for (const t of KIT_TEMPLATES) {
-    await q.query(`INSERT INTO crm_templates (key, channel, audience, name, subject, body, source) VALUES ($1,$2,$3,$4,$5,$6,'kit') ON CONFLICT (key) DO UPDATE SET name=EXCLUDED.name, subject=EXCLUDED.subject, body=EXCLUDED.body WHERE crm_templates.source='kit' AND crm_templates.updated_at = crm_templates.created_at`,
-      [t.key, t.channel, t.audience, t.name, t.subject ?? null, t.body]);
-  }
-  for (const s of KIT_SEQUENCES) {
-    await q.query(`INSERT INTO crm_sequences (key, name, audience, steps) VALUES ($1,$2,$3,$4) ON CONFLICT (key) DO NOTHING`, [s.key, s.name, s.audience, JSON.stringify(s.steps)]);
-  }
-  for (const w of KIT_WORKFLOWS) {
-    await q.query(`INSERT INTO crm_workflows (key, name, trigger, conditions, actions) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (key) DO NOTHING`,
-      [w.key, w.name, w.trigger, JSON.stringify(w.conditions), JSON.stringify(w.actions)]);
-  }
+  // One query per list: a hosted database is a network trip away, and this runs at every start.
+  const rows = "FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS t(r, n) ORDER BY n";
+  await q.query(`INSERT INTO crm_templates (key, channel, audience, name, subject, body, source)
+    SELECT r->>'key', r->>'channel', r->>'audience', r->>'name', r->>'subject', r->>'body', 'kit' ${rows}
+    ON CONFLICT (key) DO UPDATE SET name=EXCLUDED.name, subject=EXCLUDED.subject, body=EXCLUDED.body WHERE crm_templates.source='kit' AND crm_templates.updated_at = crm_templates.created_at`, [JSON.stringify(KIT_TEMPLATES)]);
+  await q.query(`INSERT INTO crm_sequences (key, name, audience, steps) SELECT r->>'key', r->>'name', r->>'audience', r->'steps' ${rows} ON CONFLICT (key) DO NOTHING`, [JSON.stringify(KIT_SEQUENCES)]);
+  await q.query(`INSERT INTO crm_workflows (key, name, trigger, conditions, actions) SELECT r->>'key', r->>'name', r->>'trigger', r->'conditions', r->'actions' ${rows} ON CONFLICT (key) DO NOTHING`, [JSON.stringify(KIT_WORKFLOWS)]);
 }

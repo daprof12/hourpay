@@ -15,6 +15,8 @@ export const config = {
   isProd,
   // Photos, videos and PDFs people add to jobs, gigs and work days (a persistent volume in production).
   media: { dir: env.MEDIA_DIR ?? "./.data/media" },
+  // Supabase Storage: private buckets that keep every uploaded file (lib/storage.ts). Empty: this server's disk only.
+  storage: { url: env.SUPABASE_URL ?? "", key: env.SUPABASE_SECRET_KEY ?? "" },
   site: { domain: siteDomain, url: `https://${siteDomain}`, email: env.CONTACT_EMAIL ?? `info@${siteDomain}` },
   port: Number(env.PORT ?? 4000),
   // Postgres connection string for production. Empty → embedded PGlite (real Postgres in WASM) for local dev.

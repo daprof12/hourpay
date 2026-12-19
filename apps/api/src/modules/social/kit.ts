@@ -210,15 +210,15 @@ export async function seedKit(q: Q) {
       language: "en" as const, pillar: key.startsWith("stat") ? "StatFigure" : key === "manifesto" ? "Manifesto" : "Library", short: l.short, long: l.long, card: l.card,
     })),
   ];
-  for (const r of rows) {
-    await q.query(
-      `INSERT INTO social_library (key, title, audience, language, pillar, caption_short, caption_long, card, source, status)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'kit','active')
-       ON CONFLICT (key) DO UPDATE SET title=EXCLUDED.title, audience=EXCLUDED.audience, pillar=EXCLUDED.pillar, caption_short=EXCLUDED.caption_short,
-         caption_long=EXCLUDED.caption_long, card=EXCLUDED.card
-       WHERE social_library.source='kit' AND social_library.edited_at IS NULL`,
-      [r.key, r.title, r.audience, r.language, r.pillar, r.short, r.long, JSON.stringify(r.card)]);
-  }
+  // All in one query (a hosted database is a network trip away). clock_timestamp() keeps them in the kit's order.
+  const byKey = [...new Map(rows.map((r) => [r.key, r])).values()];
+  await q.query(
+    `INSERT INTO social_library (key, title, audience, language, pillar, caption_short, caption_long, card, source, status, created_at)
+     SELECT r->>'key', r->>'title', r->>'audience', r->>'language', r->>'pillar', r->>'short', r->>'long', r->'card', 'kit', 'active', clock_timestamp()
+       FROM (SELECT r FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS t(r, n) ORDER BY n) k
+     ON CONFLICT (key) DO UPDATE SET title=EXCLUDED.title, audience=EXCLUDED.audience, pillar=EXCLUDED.pillar, caption_short=EXCLUDED.caption_short,
+       caption_long=EXCLUDED.caption_long, card=EXCLUDED.card
+     WHERE social_library.source='kit' AND social_library.edited_at IS NULL`, [JSON.stringify(byKey)]);
 }
 
 /**

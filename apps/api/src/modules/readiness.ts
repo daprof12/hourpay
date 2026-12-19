@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { config } from "../config.js";
+import { storageOn } from "../lib/storage.js";
 import { requireAdmin } from "./auth.js";
 import { smsProviders } from "./messaging.js";
 import { providers } from "./payments/providers.js";
@@ -18,6 +19,7 @@ export function readiness(): Check[] {
   const e = process.env;
   return [
     { key: "database", label: "Database", required: true, ok: !!config.databaseUrl, help: "DATABASE_URL: managed Postgres. Without it the app uses the built-in dev database." },
+    { key: "files", label: "File storage (Supabase)", required: false, ok: storageOn(), help: "SUPABASE_URL + SUPABASE_SECRET_KEY. Without it, uploaded evidence is only on the API server's disk." },
     { key: "domain", label: "Web address", required: true, ok: !local(config.webOrigin) && !local(config.payments.appUrl), help: "WEB_ORIGIN and APP_URL: the public https address of the web app." },
     { key: "sms", label: "SMS (sign-in codes)", required: true, ok: smsProviders().length > 0, help: "TERMII_API_KEY + TERMII_BASE_URL + TERMII_SENDER_ID, and/or AT_SMS_API_KEY + AT_USERNAME as a backup. Nobody can sign in without it." },
     { key: "identity", label: "NIN check", required: true, ok: config.kyc.provider !== "mock", help: "DOJAH_APP_ID + DOJAH_SECRET_KEY (DOJAH_SANDBOX=true for test keys)." },

@@ -31,7 +31,37 @@ function fromPglite(pgl: PGlite): Db {
   };
 }
 
+/**
+ * Connection settings for a Postgres server. Supabase signs its certificates with its own authority, so it needs that
+ * certificate (DATABASE_SSL_CA: the PEM text, or a path to the file) to be sure it's really talking to Supabase.
+ * Production refuses to connect to Supabase without it.
+ */
+export function pgOptions(url: string, env: Record<string, string | undefined> = process.env): pg.PoolConfig {
+  if (!/^postgres(ql)?:\/\//.test(url)) {
+    throw new Error("DATABASE_URL must start with postgresql://. In Supabase: Connect → Session pooler (the https:// project address belongs in SUPABASE_URL)");
+  }
+  const u = new URL(url);
+  const supabase = /\.supabase\.(com|co)$/.test(u.hostname);
+  const max = Number(env.DATABASE_POOL_MAX) || (supabase ? 10 : 20); // Supabase's pooler allows few connections per project
+  const base = { max, connectionTimeoutMillis: 15_000, keepAlive: true };
+  const ca = env.DATABASE_SSL_CA?.trim();
+  if (!ca && !supabase) return { ...base, connectionString: url };
+  if (!ca && env.NODE_ENV === "production") {
+    throw new Error("DATABASE_SSL_CA is required for Supabase: download the certificate in Supabase → Database settings → SSL configuration (see docs/22-launch-runbook.md)");
+  }
+  if (!ca) console.warn("[db] Supabase connection is encrypted but its certificate isn't checked: set DATABASE_SSL_CA");
+  // The address's own ssl settings would override the ones here.
+  for (const k of [...u.searchParams.keys()]) if (k.startsWith("ssl") || k === "uselibpqcompat") u.searchParams.delete(k);
+  const pem = !ca ? undefined : ca.includes("-----BEGIN") ? ca.replace(/\\n/g, "\n") : readFileSync(ca, "utf8");
+  return { ...base, connectionString: u.toString(), ssl: pem ? { ca: pem, rejectUnauthorized: true } : { rejectUnauthorized: false } };
+}
+
 function fromPg(pool: pg.Pool): Db {
+  // Hosted databases drop connections now and then (restarts, idle limits). The pool opens a new one; without these
+  // listeners the error would stop the whole API.
+  const dropped = (e: Error) => console.warn(`[db] connection lost: ${e.message}`);
+  pool.on("error", dropped);
+  pool.on("connect", (c) => void c.on("error", dropped));
   // Return BIGINT (int8) as JS number: kobo amounts stay far below 2^53.
   pg.types.setTypeParser(20, (v) => Number(v));
   const q = wrap(async (sql, params) => (await pool.query(sql, params as any[])).rows);
@@ -39,16 +69,17 @@ function fromPg(pool: pg.Pool): Db {
     ...q,
     tx: async (fn) => {
       const c = await pool.connect();
+      let broken: Error | undefined;
       try {
         await c.query("BEGIN");
         const r = await fn(wrap(async (sql, params) => (await c.query(sql, params as any[])).rows));
         await c.query("COMMIT");
         return r;
       } catch (e) {
-        await c.query("ROLLBACK");
+        await c.query("ROLLBACK").catch((x: Error) => { broken = x; }); // keep the original error
         throw e;
       } finally {
-        c.release();
+        c.release(broken); // a dead connection is thrown away, not reused
       }
     },
     exec: async (sql) => void (await pool.query(sql)),
@@ -70,7 +101,7 @@ export async function openDb(opts: { memory?: boolean } = {}): Promise<Db> {
     u.pathname = "/" + name;
     db = fromPg(new pg.Pool({ connectionString: u.toString(), max: 10 }));
   } else if (config.databaseUrl && !opts.memory) {
-    db = fromPg(new pg.Pool({ connectionString: config.databaseUrl, max: 20 }));
+    db = fromPg(new pg.Pool(pgOptions(config.databaseUrl)));
   } else {
     if (!opts.memory) mkdirSync(config.pgliteDir, { recursive: true });
     const pgl = new PGlite(opts.memory ? undefined : config.pgliteDir, {
@@ -79,7 +110,31 @@ export async function openDb(opts: { memory?: boolean } = {}): Promise<Db> {
     db = fromPglite(pgl);
   }
   await migrate(db);
+  await closeDataApi(db);
   return db;
+}
+
+/**
+ * Supabase also serves the "public" schema over the web to anyone with the project's public key. Hourpay never uses
+ * that, so on Supabase every table is locked to it: row-level security on with no rules, and its roles' access removed.
+ * The API connects as the tables' owner, which neither affects. Runs at every start, so new tables are covered.
+ */
+export async function closeDataApi(db: Pick<Db, "exec" | "one">) {
+  if (!(await db.one(`SELECT 1 AS yes FROM pg_roles WHERE rolname='anon'`))) return; // not Supabase
+  await db.exec(`DO $$
+    DECLARE t record; r text;
+    BEGIN
+      FOR t IN SELECT c.relname FROM pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relkind IN ('r','p')
+                  AND NOT c.relrowsecurity AND pg_get_userbyid(c.relowner)=current_user LOOP
+        EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t.relname);
+      END LOOP;
+      FOR r IN SELECT rolname FROM pg_roles WHERE rolname IN ('anon','authenticated','service_role') LOOP
+        EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA public FROM %I', r);
+        EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM %I', r);
+        EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM %I', r);
+        EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON SEQUENCES FROM %I', r);
+      END LOOP;
+    END $$`);
 }
 
 async function migrate(db: Db) {
