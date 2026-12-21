@@ -1,0 +1,20 @@
+// Hourpay on Cloudflare's FREE plan: the web app, plus a pass-through to the API on another host (render.yaml).
+// wrangler.jsonc is the paid-plan version, which runs the API here too. Set-up: docs/22-launch-runbook.md, "Hosting: free".
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "hourpay",
+  "main": "free.ts",
+  "compatibility_date": "2026-12-01",
+  "routes": [{ "pattern": "hourpay.live", "custom_domain": true }],
+  "assets": {
+    "directory": "../../apps/web/dist",
+    "not_found_handling": "single-page-application",
+    // Keep in step with wrangler.jsonc and apps/web/deploy/nginx.conf.template.
+    "run_worker_first": ["/v1/*", "/webhooks/*", "/c/*", "/s/*", "/healthz"]
+  },
+  "triggers": { "crons": ["* * * * *"] },
+  "observability": { "enabled": true },
+  // The API's exact address, e.g. https://hourpay-api-ab12.onrender.com. Copy it from the host, never guess it: visitors'
+  // requests go there. Empty: the website loads and the API says "starting up". EDGE_SECRET is a Worker secret.
+  "vars": { "API_ORIGIN": "" }
+}

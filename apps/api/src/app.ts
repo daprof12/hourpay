@@ -1,9 +1,10 @@
+import type { IncomingHttpHeaders } from "node:http";
 import Fastify, { type FastifyInstance } from "fastify";
 import cors from "@fastify/cors";
 import { ZodError } from "zod";
 import type { Db } from "./db.js";
 import { config } from "./config.js";
-import { ApiError } from "./lib/util.js";
+import { ApiError, safeEqual } from "./lib/util.js";
 import { authRoutes } from "./modules/auth.js";
 import { profileRoutes } from "./modules/profile.js";
 import { livenessRoutes } from "./modules/liveness/routes.js";
@@ -55,7 +56,17 @@ declare module "fastify" {
 
 export async function buildApp(db: Db, opts: { logger?: boolean; livenessProvider?: LivenessProvider } = {}): Promise<FastifyInstance> {
   registerSafetyPager(db);
-  const app = Fastify({ pluginTimeout: 60_000, logger: opts.logger ?? false, bodyLimit: 2_000_000, trustProxy: config.trustProxy === true ? true : (_addr: string, hop: number) => hop < Number(config.trustProxy) });
+  // Behind a front door on another network, the visitor's address comes from it alone (config.edgeSecret).
+  const viaEdge = (h: IncomingHttpHeaders) => safeEqual(String(h["x-hourpay-edge"] ?? ""), config.edgeSecret);
+  const rewriteUrl = (req: { url?: string; headers: IncomingHttpHeaders }) => {
+    if (config.edgeSecret && viaEdge(req.headers)) req.headers["x-forwarded-for"] = String(req.headers["x-hourpay-visitor"] ?? "");
+    return req.url ?? "/";
+  };
+  const app = Fastify({ rewriteUrl, pluginTimeout: 60_000, logger: opts.logger ?? false, bodyLimit: 2_000_000, trustProxy: config.trustProxy === true ? true : (_addr: string, hop: number) => hop < Number(config.trustProxy) });
+
+  if (config.edgeSecret) app.addHook("onRequest", async (req) => {
+    if (req.url !== "/healthz" && !viaEdge(req.headers)) throw new ApiError(403, "forbidden", "Please use hourpay.live");
+  });
 
   // Keep the raw body: webhook signatures (WhatsApp, liveness vendor, PSP) are computed over the exact bytes.
   app.addContentTypeParser("application/json", { parseAs: "string" }, (req, body, done) => {

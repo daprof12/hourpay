@@ -102,6 +102,20 @@ $12 to $15 a month; check Cloudflare's current prices and set a billing alert.
 Uploads above 100 MB are refused by Cloudflare on its Free website plan. Videos convert slowly on 1/4 vCPU (about a
 minute per minute of video); raise `SIZE` in `worker.ts` if that becomes a problem.
 
+### Hosting: free (testing only)
+
+Cloudflare's free plan can't run containers. There, Cloudflare serves the web app and passes API requests to the API on
+Render's free plan (`render.yaml`, `ops/cloudflare/free.ts`). Render says not to use free services for production: it may
+restart them at any time, they get 0.1 CPU and 512 MB, and they sleep after 15 quiet minutes (the Worker's every-minute
+check prevents that). A new version overlaps the old one briefly, so the timers can run twice. Move to the paid set-up
+above before real money.
+
+1. Render → New → Blueprint → this repository. Then the service → Environment → Add from .env: the contents of
+   `ops/cloudflare/.env.live`, including `EDGE_SECRET` (any long random text; the API refuses callers without it).
+2. Put the service's exact address in `API_ORIGIN` in `ops/cloudflare/wrangler.free.jsonc`, commit and push.
+3. Give the Worker the same `EDGE_SECRET`, and set its deploy command to
+   `npx wrangler deploy -c ops/cloudflare/wrangler.free.jsonc`.
+
 ### Database: Supabase
 
 Hourpay uses Supabase for its Postgres database and for keeping uploaded files. The API itself runs on your own host

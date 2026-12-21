@@ -35,6 +35,8 @@ export const config = {
   },
   // Proxy hops in front of the API whose X-Forwarded-For we trust. Production: Cloudflare → load balancer = 2.
   // Never "true" in production: that lets any caller forge their IP (and dodge the limits above).
+  // Set when the API runs apart from its front door (ops/cloudflare/free.ts): only callers with this secret are served.
+  edgeSecret: env.EDGE_SECRET ?? "",
   trustProxy: env.TRUST_PROXY_HOPS ? Number(env.TRUST_PROXY_HOPS) : isProd ? 2 : true,
   // Staff phones (E.164). Required in production: no default admin there. Removing a phone revokes admin at once.
   adminPhones: required("ADMIN_PHONES", "+2348000000000").split(",").map((s) => s.trim()).filter(Boolean),

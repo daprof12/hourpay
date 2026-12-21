@@ -1,0 +1,20 @@
+# The Hourpay API on Render's free plan, for testing (docs/22-launch-runbook.md, "Hosting: free"). The web app and the
+# domain are on Cloudflare (ops/cloudflare/wrangler.free.jsonc). Secrets aren't here: add them in Render → Environment.
+services:
+  - type: web
+    name: hourpay-api
+    runtime: docker
+    plan: free
+    region: frankfurt # near the database
+    dockerfilePath: ./apps/api/Dockerfile
+    dockerContext: .
+    healthCheckPath: /healthz
+    autoDeployTrigger: commit
+    envVars:
+      - { key: WEB_ORIGIN, value: "https://hourpay.live" }
+      - { key: APP_URL, value: "https://hourpay.live" }
+      - { key: PUBLIC_URL, value: "https://hourpay.live" }
+      - { key: API_PUBLIC_URL, value: "https://hourpay.live" }
+      - { key: SOCIAL_MEDIA_BASE_URL, value: "https://hourpay.live" }
+      - { key: DATABASE_SSL_CA, value: "./certs/supabase-ca.crt" }
+      - { key: TRUST_PROXY_HOPS, value: "1" }
