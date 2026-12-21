@@ -876,25 +876,40 @@ const MARKET_FIELDS: SettingSpec[] = [
   { key: "marketplace.firstJobBoost", label: "Ranking lift for a worker's first job (points of 100)", kind: "number" },
 ];
 
-/** Which outside services are set up on this server (keys are set by engineering, never shown here). */
+/** Which outside services are set up and accept their keys (set by engineering, never shown here). */
 function LaunchReadiness() {
-  const [r, setR] = useState<{ ready: boolean; checks: { key: string; label: string; ok: boolean; required: boolean; help: string }[] } | null>(null);
+  type Check = { key: string; label: string; ok: boolean; required: boolean; help: string; problem?: string; note?: string };
+  const [r, setR] = useState<{ ready: boolean; checks: Check[] } | null>(null);
   const [open, setOpen] = useState(false);
-  useEffect(() => { api<any>("GET", "/v1/admin/readiness").then((x) => { setR(x); setOpen(!x.ready); }).catch(() => {}); }, []);
-  if (!r) return null;
-  const missing = r.checks.filter((c) => c.required && !c.ok).length;
+  const [busy, setBusy] = useState(true);
+  const { toast } = useApp();
+  const load = (fresh = false) => {
+    setBusy(true);
+    return api<any>("GET", `/v1/admin/readiness${fresh ? "?fresh=1" : ""}`).then((x) => { setR(x); if (!x.ready) setOpen(true); })
+      .catch(() => { if (fresh) toast("Couldn't check the services. Try again"); }).finally(() => setBusy(false));
+  };
+  useEffect(() => { load(); }, []);
+  if (!r) return busy ? <div className="card stack"><h2>Launch readiness</h2><p className="small muted">Testing each service…</p></div> : null;
+  const need = r.checks.filter((c) => c.required && !c.ok), broken = need.filter((c) => c.problem).length, missing = need.length - broken;
+  const parts = [missing && `${missing} not set up`, broken && `${broken} set up but not working`].filter(Boolean).join(", ");
   return (
     <div className={`card stack ${r.ready ? "" : "alert-card"}`}>
       <div className="row-between">
-        <div><h2>Launch readiness</h2><p className="small muted">{r.ready ? "Every required service is set up." : `${missing} required service${missing === 1 ? " is" : "s are"} not set up yet. Real users can't use those parts until ${missing === 1 ? "it is" : "they are"}.`}</p></div>
-        <button className="btn ghost sm" onClick={() => setOpen(!open)}>{open ? "Hide" : "Show all"}</button>
+        <div><h2>Launch readiness</h2><p className="small muted">{r.ready ? "Every required service is set up and working." : `Required services: ${parts}. Real users can't use those parts until they're fixed.`}</p></div>
+        <div className="row wrap-row">
+          <button className="btn ghost sm" disabled={busy} onClick={() => load(true)}>{busy ? "Testing…" : "Test again"}</button>
+          <button className="btn ghost sm" onClick={() => setOpen(!open)}>{open ? "Hide" : "Show all"}</button>
+        </div>
       </div>
       {open && (
         <ul className="ledger">
           {r.checks.map((c) => (
             <li key={c.key}>
-              <div><b>{c.label}</b>{!c.required && <span className="small muted"> (optional)</span>}<span className="small muted">{c.help}</span></div>
-              <span className={`stamp ${c.ok ? "approved" : c.required ? "danger" : "pending"}`}>{c.ok ? "Ready" : "Missing"}</span>
+              <div><b>{c.label}</b>{!c.required && <span className="small muted"> (optional)</span>}
+                {c.problem && <span className="small warn-text">{c.problem}</span>}
+                {c.note && <span className="small warn-text">{c.note}</span>}
+                <span className="small muted">{c.help}</span></div>
+              <span className={`stamp ${c.ok ? "approved" : c.required ? "danger" : "pending"}`}>{c.ok ? "Ready" : c.problem ? "Not working" : "Missing"}</span>
             </li>
           ))}
         </ul>

@@ -9,6 +9,7 @@ import { outbox, sendSms, setSmsFetch } from "../src/modules/messaging.js";
 import { setIdentityFetch, openNin } from "../src/modules/identity.js";
 import { DojahProvider } from "../src/modules/liveness/providers.js";
 import { resetProviders, SandboxProvider, setPaymentFetch } from "../src/modules/payments/providers.js";
+import { setReadinessFetch } from "../src/modules/readiness-tests.js";
 import { pageSafetyOnCall } from "../src/modules/safety-oncall.js";
 
 // Real providers, with every network call answered by a stand-in. Nothing leaves the machine.
@@ -214,6 +215,37 @@ describe("Safety on-call and launch readiness", () => {
     expect(r.ready).toBe(false);
     expect(r.checks.find((c: any) => c.key === "sms")).toMatchObject({ ok: false, required: true });
     expect(JSON.stringify(r)).not.toContain(config.jwtSecret);
+
+    // Set up isn't enough: each provider is asked whether it accepts the key.
+    const was = { wa: { ...config.whatsapp }, pay: { ...config.payments }, resend: process.env.RESEND_API_KEY, from: process.env.EMAIL_FROM };
+    try {
+      Object.assign(config.whatsapp, { token: "wa-expired-token", phoneNumberId: "123" });
+      Object.assign(config.payments, { paystackSecret: "sk_test_abc", flutterwaveSecret: "" }); resetProviders();
+      process.env.RESEND_API_KEY = "re_down"; process.env.EMAIL_FROM = "Hourpay <info@hourpay.live>";
+      let asked: string[] = [], waOk = false;
+      setReadinessFetch((async (u: any) => {
+        const h = new URL(String(u)).host; asked.push(h);
+        if (h === "graph.facebook.com") return waOk ? Response.json({ id: "123" }) : Response.json({ error: { message: "bad token wa-expired-token" } }, { status: 401 });
+        if (h === "api.paystack.co") return Response.json({ status: true, data: [] });
+        throw new Error("offline");
+      }) as typeof fetch);
+      const get = async (q = "") => { const x = (await call(admin, "GET", `/v1/admin/readiness${q}`)).body; return (k: string) => x.checks.find((c: any) => c.key === k); };
+      let by = await get();
+      expect(by("whatsapp")).toMatchObject({ ok: false, problem: expect.stringMatching(/expired/) });
+      expect(JSON.stringify(by("whatsapp"))).not.toContain("wa-expired-token"); // a provider's reply can repeat the key
+      expect(by("payments")).toMatchObject({ ok: true, note: expect.stringMatching(/test keys/) });
+      expect(by("email")).toMatchObject({ ok: true, note: expect.stringMatching(/didn't answer/) }); // an outage isn't a bad key
+      expect(by("ai")).toMatchObject({ ok: false }); expect(by("ai").problem).toBeUndefined(); // missing, not broken
+      expect(asked.filter((h) => h === "api.paystack.co")).toHaveLength(1); // payments and pay-in share one question
+      asked = [];
+      await get(); expect(asked).toEqual([]); // remembered
+      waOk = true; setReadinessFetch((async (u: any) => (String(u).includes("facebook") ? Response.json({ id: "1" }) : Response.json({}))) as typeof fetch);
+      by = await get("?fresh=1");
+      expect(by("whatsapp").ok).toBe(true);
+    } finally {
+      Object.assign(config.whatsapp, was.wa); Object.assign(config.payments, was.pay); resetProviders(); setReadinessFetch(null);
+      for (const [k, v] of [["RESEND_API_KEY", was.resend], ["EMAIL_FROM", was.from]] as const) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
 
     const legal = (await call(null, "GET", "/v1/public/legal")).body;
     expect(legal).toMatchObject({ reviewed: false, fees: { employerPct: 10, workerPct: 5 } });

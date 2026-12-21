@@ -4,13 +4,15 @@ import { storageOn } from "../lib/storage.js";
 import { requireAdmin } from "./auth.js";
 import { smsProviders } from "./messaging.js";
 import { providers } from "./payments/providers.js";
+import { testServices } from "./readiness-tests.js";
 import { oncallPhones } from "./safety-oncall.js";
 
 /**
  * Launch readiness: which outside services are set up. Shown in Admin → Settings and logged at start-up in production.
- * Reads only whether settings are present, never their values.
+ * `ok` first means the settings are present; checkReadiness() then asks each provider whether it accepts them
+ * (readiness-tests.ts). Values are never shown.
  */
-export interface Check { key: string; label: string; ok: boolean; required: boolean; help: string }
+export interface Check { key: string; label: string; ok: boolean; required: boolean; help: string; problem?: string; note?: string }
 
 const local = (u: string) => /localhost|127\.0\.0\.1/.test(u);
 
@@ -37,15 +39,24 @@ export function readiness(): Check[] {
   ];
 }
 
-export function logReadiness() {
-  const missing = readiness().filter((c) => c.required && !c.ok);
+/** The checks, with each service that is set up really tested: `problem` when its provider refuses it. */
+export async function checkReadiness(fresh = false): Promise<Check[]> {
+  const checks = readiness(), tested = await testServices(checks.filter((c) => c.ok).map((c) => c.key), fresh);
+  return checks.map((c) => {
+    const t = c.ok ? tested[c.key] : undefined;
+    return !t ? c : t.state === "bad" ? { ...c, ok: false, problem: t.say } : { ...c, ...(t.say ? { note: t.say } : {}) };
+  });
+}
+
+export async function logReadiness() {
+  const missing = (await checkReadiness()).filter((c) => c.required && !c.ok);
   if (missing.length === 0) return console.log("[launch] all required services are set up");
-  console.warn(`[launch] NOT READY: ${missing.length} required service(s) missing: ${missing.map((c) => c.label).join(", ")}. See Admin → Settings → Launch readiness.`);
+  console.warn(`[launch] NOT READY: ${missing.length} required service(s) missing or not working: ${missing.map((c) => c.label + (c.problem ? " (not working)" : "")).join(", ")}. See Admin → Settings → Launch readiness.`);
 }
 
 export function readinessRoutes(app: FastifyInstance) {
-  app.get("/v1/admin/readiness", { preHandler: requireAdmin }, async () => {
-    const checks = readiness();
+  app.get("/v1/admin/readiness", { preHandler: requireAdmin }, async (req) => {
+    const checks = await checkReadiness((req.query as { fresh?: string }).fresh === "1");
     return { ready: checks.every((c) => c.ok || !c.required), checks };
   });
 }

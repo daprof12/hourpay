@@ -36,7 +36,7 @@ const payments = every(60_000, () => reconcilePayments(db));
 const social = every(60_000, async () => { await runAutopilot(db); await publishDue(db); await runGrowth(db); });
 
 await app.listen({ port: config.port, host: "0.0.0.0" });
-if (config.isProd) logReadiness(); // which outside services are still missing
+if (config.isProd) logReadiness().catch((e) => console.error("[launch] readiness check failed", e)); // which outside services are missing or refused
 app.log.info(`Hourpay API on :${config.port} (db=${config.databaseUrl ? "postgres" : "pglite"}, liveness=${config.liveness.provider}, ai=${config.ai.enabled ? config.ai.model : "template"}, payments=${providers().map((p) => p.name).join("+") || "none"})`);
 
 for (const sig of ["SIGINT", "SIGTERM"] as const) {
