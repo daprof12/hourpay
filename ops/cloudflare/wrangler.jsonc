@@ -1,0 +1,36 @@
+// Hourpay on Cloudflare: the web app as static files, and the API (apps/api/Dockerfile) as one always-on container.
+// Set-up steps: docs/22-launch-runbook.md, "Hosting: Cloudflare". Deployed by GitHub Actions (the deploy job in ci.yml).
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "hourpay",
+  "main": "worker.ts",
+  "compatibility_date": "2026-12-01",
+  // The domain must be on Cloudflare first (its nameservers pointed there). Remove this line to try it on *.workers.dev.
+  "routes": [{ "pattern": "hourpay.live", "custom_domain": true }],
+  "assets": {
+    "directory": "../../apps/web/dist",
+    "not_found_handling": "single-page-application",
+    // These go to the API; everything else is the web app. Keep in step with apps/web/deploy/nginx.conf.template.
+    "run_worker_first": ["/v1/*", "/webhooks/*", "/c/*", "/s/*", "/healthz"]
+  },
+  "containers": [{
+    "class_name": "HourpayApi",
+    "scheduling_policy": "durable_object", // worker.ts decides its size, place and restarts
+    "images": { "api": { "dockerfile": "../../apps/api/Dockerfile", "build_context": "../.." } }
+  }],
+  "durable_objects": { "bindings": [{ "name": "API", "class_name": "HourpayApi" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["HourpayApi"] }],
+  // Every minute: check the API is up, and start it again if its machine was restarted.
+  "triggers": { "crons": ["* * * * *"] },
+  "observability": { "enabled": true },
+  // Settings that aren't secret. Secrets are added with "wrangler secret" and reach the API the same way.
+  "vars": {
+    "WEB_ORIGIN": "https://hourpay.live",
+    "APP_URL": "https://hourpay.live",
+    "PUBLIC_URL": "https://hourpay.live",
+    "API_PUBLIC_URL": "https://hourpay.live",
+    "SOCIAL_MEDIA_BASE_URL": "https://hourpay.live",
+    "DATABASE_SSL_CA": "./certs/supabase-ca.crt",
+    "TRUST_PROXY_HOPS": "1" // the Worker replaces X-Forwarded-For with the visitor's real address
+  }
+}

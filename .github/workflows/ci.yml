@@ -18,6 +18,7 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build -w @hourpay/web
+      - run: npm run check:cloudflare
   # The same tests on Postgres 17: catches what the built-in database lets through (stricter SQL, microsecond times,
   # one query at a time per connection). Each test file makes its own database on this server.
   postgres:
@@ -37,15 +38,42 @@ jobs:
         with: { node-version: 26, cache: npm }
       - run: npm ci
       - run: npm test
-      # The nightly backup, for real: dump this database and the files, then check the dump and a file came back.
-      - name: Backup job works
+      # The nightly backup, for real: back up a database the tests left behind, then restore it to an empty one and
+      # compare every table, and check a file comes back.
+      - name: Backup and restore work
         run: |
           docker build -t hourpay-backup ops/backup
-          mkdir -p /tmp/hp/media /tmp/hp/social /tmp/hp/repo && echo evidence > /tmp/hp/media/proof.txt
-          run() { docker run --rm --network host -v /tmp/hp/repo:/repo -e RESTIC_REPOSITORY=/repo -e RESTIC_PASSWORD=ci "$@"; }
-          run -v /tmp/hp/media:/data/media:ro -v /tmp/hp/social:/data/social:ro -e DATABASE_URL=postgres://ci:ci@localhost:5432/postgres hourpay-backup once
-          run --entrypoint restic hourpay-backup ls latest > /tmp/hp/files.txt
-          grep -q '/backup/hourpay.dump' /tmp/hp/files.txt && grep -q '/data/media/proof.txt' /tmp/hp/files.txt
+          t=/tmp/hp; mkdir -p $t/data/media $t/data/social $t/back $t/repo; echo evidence > $t/data/media/proof.txt
+          sql() { docker run --rm --network host -e PGPASSWORD=ci postgres:17-alpine psql -h localhost -U ci -v ON_ERROR_STOP=1 -qAt "$@"; }
+          run() { docker run --rm --network host -v $t/repo:/repo -e RESTIC_REPOSITORY=/repo -e RESTIC_PASSWORD=ci "$@"; }
+          rows() { sql -d "$1" -c "SELECT format('SELECT %L, count(*) FROM public.%I;', tablename, tablename) FROM pg_tables WHERE schemaname='public' ORDER BY 1" > $t/q.sql; docker run --rm -i --network host -e PGPASSWORD=ci postgres:17-alpine psql -h localhost -U ci -d "$1" -qAt < $t/q.sql; }
+          db=$(sql -d postgres -c "SELECT datname FROM pg_database WHERE datname LIKE 'hp_t_%' ORDER BY pg_database_size(datname) DESC LIMIT 1")
+          run -v $t/data:/data hourpay-backup fetch
+          run -v $t/data:/data:ro -e DATABASE_URL=postgres://ci:ci@localhost:5432/$db hourpay-backup once
+          run -v $t/back:/data hourpay-backup fetch
+          grep -q evidence $t/back/media/proof.txt
+          sql -d postgres -c "CREATE DATABASE restored"
+          run --entrypoint sh hourpay-backup -c 'restic restore latest --target / --include /backup && pg_restore --clean --if-exists --no-owner --exit-on-error -d postgres://ci:ci@localhost:5432/restored /backup/hourpay.dump'
+          rows $db > $t/before.txt; rows restored > $t/after.txt
+          [ "$(wc -l < $t/before.txt)" -gt 50 ] && diff $t/before.txt $t/after.txt
+          ! run -v $t/data:/data:ro -e DATABASE_URL=postgres://ci:ci@localhost:5432/postgres hourpay-backup once # no Hourpay tables there
+  # To Cloudflare, once the checks pass. Off until the repository variable CLOUDFLARE_DEPLOY is "true" and the two
+  # secrets are set (docs/22-launch-runbook.md, "Hosting: Cloudflare"). Builds the API image here and uploads it.
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CLOUDFLARE_DEPLOY == 'true'
+    needs: [check, postgres]
+    runs-on: ubuntu-latest
+    concurrency: { group: deploy, cancel-in-progress: false }
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 26, cache: npm }
+      - run: npm ci
+      - run: npm run build -w @hourpay/web
+      - run: npx wrangler deploy -c ops/cloudflare/wrangler.jsonc
   images:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [check, postgres]

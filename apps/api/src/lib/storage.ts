@@ -103,16 +103,26 @@ export async function ensureBuckets() {
   }
 }
 
+/** Download a bucket's files that aren't on this disk yet, a few at a time. Throws if any can't be fetched. */
+async function pull(bucket: Bucket) {
+  const names = (await Promise.all(KEPT[bucket].map((p) => list(bucket, p)))).flat();
+  const todo = names.filter((n) => !existsSync(join(root(bucket), n)));
+  for (let i = 0; i < todo.length; i += 8) {
+    const got = await Promise.all(todo.slice(i, i + 8).map((n) => haveFile(bucket, n)));
+    const lost = todo.slice(i, i + 8).filter((_, j) => !got[j]);
+    if (lost.length) throw new Error(`Supabase Storage lists files it can't return: ${lost.join(", ")}`);
+  }
+  return { total: names.length, fetched: todo.length };
+}
+export async function pullAll() {
+  return Object.fromEntries(await Promise.all(BUCKETS.map(async (b) => [b, await pull(b)] as const)));
+}
+
 /** At start-up: the buckets exist, and staff uploads are back on disk (designs read them directly). */
 export async function startStorage() {
   if (!storageOn()) return;
   await ensureBuckets();
-  let back = 0;
-  for (const prefix of KEPT["hourpay-social"]) {
-    for (const name of await list("hourpay-social", prefix)) {
-      if (!existsSync(join(root("hourpay-social"), name)) && await haveFile("hourpay-social", name)) back++;
-    }
-  }
+  const back = (await pull("hourpay-social")).fetched;
   console.log(`[storage] Supabase Storage is on${back ? `; ${back} staff file(s) brought back` : ""}`);
 }
 

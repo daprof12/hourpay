@@ -7,7 +7,7 @@ import sharp from "sharp";
 import { openDb, pgOptions, type Db } from "../src/db.js";
 import { buildApp } from "../src/app.js";
 import { config } from "../src/config.js";
-import { haveFile, pushExisting, setStorageFetch, startStorage } from "../src/lib/storage.js";
+import { haveFile, pullAll, pushExisting, setStorageFetch, startStorage } from "../src/lib/storage.js";
 
 // A pretend Supabase Storage kept in memory. Nothing leaves the machine.
 const base = mkdtempSync(join(tmpdir(), "hp-store-"));
@@ -83,6 +83,21 @@ describe("Supabase Storage", () => {
     expect([...buckets.get("hourpay-evidence")!.files.keys()]).toEqual(["x.jpg"]);
     expect((await pushExisting())["hourpay-evidence"]).toBe(0);
     rmSync(join(base, "media/x.jpg")); rmSync(join(base, "media/x.upload"));
+  });
+
+  it("downloads only what this disk doesn't have, and fails rather than back up with a file missing", async () => {
+    await startStorage();
+    const files = buckets.get("hourpay-evidence")!.files;
+    for (let i = 0; i < 10; i++) files.set(`p${i}.jpg`, Buffer.from(`photo ${i}`));
+    mkdirSync(join(base, "media"), { recursive: true });
+    writeFileSync(join(base, "media/p0.jpg"), "photo 0");
+    expect((await pullAll())["hourpay-evidence"]).toEqual({ total: 10, fetched: 9 });
+    expect(readFileSync(join(base, "media/p9.jpg"), "utf8")).toBe("photo 9");
+    expect((await pullAll())["hourpay-evidence"]).toEqual({ total: 10, fetched: 0 });
+    files.set("bad.jpg", Buffer.from("x"));
+    setStorageFetch((async (u: any, i: any) => (String(u).endsWith("/bad.jpg") ? json({}, 404) : fake(u, i))) as typeof fetch);
+    await expect(pullAll()).rejects.toThrow(/bad\.jpg/);
+    rmSync(join(base, "media"), { recursive: true });
   });
 
   it("keeps uploads in the bucket, serves them after the disk is lost, and refuses the upload if it can't be kept", async () => {

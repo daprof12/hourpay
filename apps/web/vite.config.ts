@@ -26,13 +26,13 @@ export default defineConfig({
       workbox: {
         navigateFallback: "/index.html",
         // Never cache API responses containing money or identity; only the app shell is cached.
-        navigateFallbackDenylist: [/^\/v1\//, /^\/webhooks\//, /^\/c\//],
+        navigateFallbackDenylist: [/^\/v1\//, /^\/webhooks\//, /^\/c\//, /^\/s\//],
       },
     }),
   ],
   server: {
     port: 5173,
-    proxy: { "/v1": "http://localhost:4000", "/webhooks": "http://localhost:4000", "/c/": "http://localhost:4000" },
+    proxy: { "/v1": "http://localhost:4000", "/webhooks": "http://localhost:4000", "/c/": "http://localhost:4000", "/s/": "http://localhost:4000" },
     fs: { allow: [path.resolve(__dirname, "../..")] },
   },
 });

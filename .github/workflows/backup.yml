@@ -1,0 +1,50 @@
+# Every night at 03:00 Lagos time: the live database and every uploaded file, encrypted, to a private bucket (Cloudflare
+# R2). For hosting without a server of our own; docker-compose.yml has the same job as a service. Set-up and restoring:
+# docs/22-launch-runbook.md, "Backups". Off until the repository variable BACKUP_ENABLED is "true".
+name: Nightly backup
+on:
+  schedule: [{ cron: "0 2 * * *" }]
+  workflow_dispatch: # "Run workflow" in the Actions tab: the first run, or before a risky change
+permissions: { contents: read }
+concurrency: { group: backup, cancel-in-progress: false } # never two at once, never cut one short
+jobs:
+  backup:
+    if: vars.BACKUP_ENABLED == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 26, cache: npm }
+      - run: npm ci -w @hourpay/api
+      - run: docker build -t hourpay-backup ops/backup
+      - run: mkdir -p "$RUNNER_TEMP/data/media" "$RUNNER_TEMP/data/social"
+      # Files never change once saved, so last night's copies are reused and only new ones are downloaded from Supabase
+      # (its Free plan limits downloads; R2 doesn't charge for them).
+      - name: Bring back the files from the last backup
+        env:
+          RESTIC_REPOSITORY: ${{ secrets.BACKUP_RESTIC_REPOSITORY }}
+          RESTIC_PASSWORD: ${{ secrets.BACKUP_RESTIC_PASSWORD }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.BACKUP_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: docker run --rm -v "$RUNNER_TEMP/data:/data" -e RESTIC_REPOSITORY -e RESTIC_PASSWORD -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_DEFAULT_REGION hourpay-backup fetch
+      - name: Download new files from Supabase
+        env:
+          SUPABASE_URL: ${{ secrets.BACKUP_SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.BACKUP_SUPABASE_SECRET_KEY }}
+        run: MEDIA_DIR="$RUNNER_TEMP/data/media" SOCIAL_MEDIA_DIR="$RUNNER_TEMP/data/social" npm run storage:pull -w @hourpay/api
+      - name: Back up the database and files
+        env:
+          RESTIC_REPOSITORY: ${{ secrets.BACKUP_RESTIC_REPOSITORY }}
+          RESTIC_PASSWORD: ${{ secrets.BACKUP_RESTIC_PASSWORD }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.BACKUP_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+          BACKUP_PING_URL: ${{ secrets.BACKUP_PING_URL }}
+        run: |
+          [ -n "$DATABASE_URL" ] || { echo "::error::BACKUP_DATABASE_URL is not set"; exit 1; }
+          docker run --rm -v "$RUNNER_TEMP/data:/data:ro" -v "$PWD/apps/api/certs/supabase-ca.crt:/ca.crt:ro" \
+            -e PGSSLMODE=verify-full -e PGSSLROOTCERT=/ca.crt -e DATABASE_URL -e BACKUP_PING_URL \
+            -e RESTIC_REPOSITORY -e RESTIC_PASSWORD -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_DEFAULT_REGION hourpay-backup once

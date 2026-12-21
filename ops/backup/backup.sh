@@ -1,6 +1,7 @@
 #!/bin/sh
 # hourpay-backup daily   wait for BACKUP_HOUR (UTC) each day, then back up (the container's normal mode)
 # hourpay-backup once    back up now, then exit (first run, testing, or before a risky change)
+# hourpay-backup fetch   put the files (not the database) from the last backup back in /data, then exit
 #
 # Settings (environment):
 #   RESTIC_REPOSITORY   where backups go, e.g. s3:https://<endpoint>/<bucket>/hourpay   (required)
@@ -17,6 +18,7 @@ set -eu
 log() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) backup: $*"; }
 
 if [ -z "${RESTIC_REPOSITORY:-}" ] || [ -z "${RESTIC_PASSWORD:-}" ]; then
+  [ "${1:-daily}" = daily ] || { log "set RESTIC_REPOSITORY and RESTIC_PASSWORD"; exit 1; }
   # Stay up and say so loudly, instead of crash-looping: the logs and the runbook check catch it.
   while true; do log "BACKUPS ARE OFF: set RESTIC_REPOSITORY and RESTIC_PASSWORD (docs/22-launch-runbook.md)"; sleep 3600; done
 fi
@@ -26,7 +28,9 @@ backup() {
   set -- /data
   if [ -n "${DATABASE_URL:-}" ]; then
     log "dumping the database"
-    pg_dump --format=custom --no-owner --no-privileges --file=/backup/hourpay.dump "$DATABASE_URL"
+    # Hourpay's own tables are all in "public"; Supabase's internal schemas belong to Supabase.
+    pg_dump --format=custom --schema=public --no-owner --no-privileges --file=/backup/hourpay.dump "$DATABASE_URL"
+    pg_restore --list /backup/hourpay.dump | grep -q 'TABLE DATA public schema_migrations' || { log "this isn't Hourpay's database: no tables in the dump"; exit 1; }
     set -- /data /backup/hourpay.dump
   fi
   log "sending $*"
@@ -40,8 +44,18 @@ backup() {
   log "done"
 }
 
+fetch() {
+  if restic snapshots --host hourpay --json 2>/dev/null | grep -q '"short_id"'; then
+    restic restore latest --host hourpay --target / --include /data
+    chmod -R a+rwX /data # the next step runs as another user
+  else
+    log "no earlier backup yet"
+  fi
+}
+
 case "${1:-daily}" in
   once) backup ;;
+  fetch) fetch ;;
   daily)
     hour="${BACKUP_HOUR:-2}"
     log "running every day at ${hour}:00 UTC"
@@ -56,5 +70,5 @@ case "${1:-daily}" in
       fi
       sleep 300
     done ;;
-  *) echo "usage: hourpay-backup [daily|once]" >&2; exit 2 ;;
+  *) echo "usage: hourpay-backup [daily|once|fetch]" >&2; exit 2 ;;
 esac

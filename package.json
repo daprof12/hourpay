@@ -9,9 +9,13 @@
     "dev:web": "npm run dev -w @hourpay/web",
     "test": "npm test -w @hourpay/api",
     "typecheck": "npm run typecheck --workspaces --if-present",
-    "build": "npm run build --workspaces --if-present"
+    "build": "npm run build --workspaces --if-present",
+    "chat:save": "node ops/chat-history/save.mjs",
+    "check:cloudflare": "tsc -p ops/cloudflare && wrangler deploy --dry-run --containers-rollout=none -c ops/cloudflare/wrangler.jsonc"
   },
   "devDependencies": {
-    "supabase": "^3.7.0"
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "supabase": "^3.7.0",
+    "wrangler": "^4.176.0"
   }
 }

@@ -2,8 +2,8 @@
 
 How to take Hourpay from this repository to real users. Engineering work that needs no outside account is done; what
 remains is opening accounts, adding keys, deploying and checking. **Admin → Settings → Launch readiness** shows which
-services the running server still lacks (it reads whether a setting is present, never its value), and the API logs the
-same list at start-up in production.
+services the running server still lacks, and asks each provider whether it accepts its key (**Not working** if it's
+refused or the wallet is empty; keys are never shown). The API logs the same list at start-up in production.
 
 ## 1. Accounts to open (start now: approvals take days to weeks)
 
@@ -62,12 +62,45 @@ The repository builds two containers (GitHub Actions publishes both to `ghcr.io/
   (`API_UPSTREAM`), so the web and API can share one domain.
 - **Database**: Supabase (managed Postgres), set up as below. Any Postgres 16+ works.
 
-Target from docs/12: AWS `af-south-1` (Cape Town) behind Cloudflare. Any host that runs containers works (AWS ECS/App
-Runner, Fly.io, Render, a single VM). For a single server, `docker-compose.yml` runs Postgres + API + web:
+**Chosen host: Cloudflare** (below). Any host that runs containers works too. For a single server, `docker-compose.yml` runs Postgres + API + web:
 
 ```powershell
 docker compose --env-file .env.production up -d --build
 ```
+
+### Hosting: Cloudflare
+
+`ops/cloudflare`: the web app is served as static files, and the API runs as **one** container (1/4 vCPU, 1 GB, in the
+EU near the database) behind the same domain. A check every minute starts it again if its machine restarts. A deploy or
+a changed secret ends the old API before starting the new one, so expect under a minute of "starting up" each time.
+The container's disk is wiped at every restart, so **Supabase Storage must be set up** or uploaded evidence is lost.
+
+Cost: containers need the **Workers Paid** plan ($5 a month). With the container's memory and disk, expect roughly
+$12 to $15 a month; check Cloudflare's current prices and set a billing alert.
+
+1. Create a Cloudflare account, choose Workers Paid, and add `hourpay.live` as a site (the Free website plan is enough).
+   Cloudflare copies the DNS records it finds: **check every email record (MX, SPF, DKIM, DMARC) is there**, then change
+   the nameservers at the domain registrar to the two Cloudflare gives you. Delete any old A/AAAA/CNAME record for
+   `hourpay.live` itself, so the Worker can take it. Send `www` to it with a redirect rule.
+2. Make an API token (My Profile → API Tokens) from the "Edit Cloudflare Workers" template, with Containers edit access
+   added, limited to this account and site. In GitHub → Settings → Secrets and variables → Actions, add the secrets
+   `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, and the variable `CLOUDFLARE_DEPLOY` = `true`.
+3. Push to `main`. After the checks pass, the deploy job builds and publishes everything. The site loads; the API says
+   "starting up" until it has its secrets.
+4. Put the live secrets in `ops/cloudflare/.env.live` (git-ignored): the required ones in §2, `DATABASE_URL`,
+   `SUPABASE_URL`, `SUPABASE_SECRET_KEY` and each provider's keys. Leave out what `wrangler.jsonc` already sets. Then:
+
+   ```powershell
+   npx wrangler login
+   npx wrangler secret bulk ops/cloudflare/.env.live -c ops/cloudflare/wrangler.jsonc
+   ```
+
+   The API picks them up within a minute. Delete the file afterwards; keep the values in the password manager.
+5. Open `https://hourpay.live/healthz`, then Admin → Settings → Launch readiness. Logs:
+   `npx wrangler tail -c ops/cloudflare/wrangler.jsonc`, or the Worker's page in the dashboard.
+
+Uploads above 100 MB are refused by Cloudflare on its Free website plan. Videos convert slowly on 1/4 vCPU (about a
+minute per minute of video); raise `SIZE` in `worker.ts` if that becomes a problem.
 
 ### Database: Supabase
 
@@ -106,7 +139,10 @@ audits.
 
 The `backup` service in `docker-compose.yml` (`ops/backup`) does this every night at 03:00 Lagos time: a Postgres
 dump plus both volumes, encrypted, to any S3-compatible bucket, keeping 14 nightly, 8 weekly and 12 monthly copies,
-and reading back a slice each night to catch damaged storage. CI runs a real backup on every push.
+and reading back a slice each night to catch damaged storage. CI backs up and restores a real
+database on every push, and compares every table.
+
+**On a server of our own** (Docker):
 
 1. Make a **private bucket** at an S3-compatible storage provider, in a different company or region from the server,
    and an access key that can only use that bucket.
@@ -127,8 +163,39 @@ and reading back a slice each night to catch damaged storage. CI runs a real bac
 3. Start it and take the first backup now: `docker compose --env-file .env.production up -d backup`, then
    `docker compose --env-file .env.production run --rm backup once`. Without settings, its log says
    "BACKUPS ARE OFF" every hour.
-4. With a **managed database** (the plan above), the host already backs it up: set `DATABASE_URL=` (empty) in
-   `.env.backup` so only the files are sent, and run the backup service next to the API so it can read the volumes.
+4. **Supabase Free makes no backups**, so put the live `DATABASE_URL` in `.env.backup`. On a paid plan, which backs up
+   the database itself, it can be empty to send only the files.
+
+**On Cloudflare** (no server of our own): `.github/workflows/backup.yml` does the same every night from GitHub. It
+brings back the last backup's files, downloads only new ones from Supabase, then backs up everything to Cloudflare R2.
+
+1. Cloudflare → R2: create a **private** bucket `hourpay-backup`, and an R2 API token with Object Read & Write on that
+   bucket only. The first 10 GB are free. The Cloudflare account then holds both the site and its backups, so turn on
+   two-factor sign-in there.
+2. Make the backup password and keep it in the password manager. **Without it no backup can be opened:**
+
+   ```powershell
+   $b = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); [Convert]::ToBase64String($b)
+   ```
+3. GitHub → Settings → Secrets and variables → Actions → **Secrets**:
+
+   | Secret | Value |
+   |---|---|
+   | `BACKUP_RESTIC_REPOSITORY` | `s3:https://<account id>.r2.cloudflarestorage.com/hourpay-backup/hourpay` |
+   | `BACKUP_RESTIC_PASSWORD` | the password from step 2 |
+   | `BACKUP_R2_ACCESS_KEY_ID`, `BACKUP_R2_SECRET_ACCESS_KEY` | the R2 token's key id and secret |
+   | `BACKUP_DATABASE_URL` | the live Session pooler address, with its password |
+   | `BACKUP_SUPABASE_URL`, `BACKUP_SUPABASE_SECRET_KEY` | the live project's address and secret key |
+   | `BACKUP_PING_URL` (optional) | an uptime monitor's address, opened after each good backup |
+
+   Then under **Variables** add `BACKUP_ENABLED` = `true`.
+4. Actions → Nightly backup → **Run workflow**, and check it goes green. GitHub emails when a night fails, but not if
+   the schedule itself stops, which is what the ping monitor is for.
+
+To restore from this one, use any computer with Docker: `docker build -t hourpay-backup ops/backup`, then
+`docker run --rm -v "${PWD}/restore:/restore" -e RESTIC_REPOSITORY=… -e RESTIC_PASSWORD=… -e AWS_ACCESS_KEY_ID=… -e AWS_SECRET_ACCESS_KEY=… --entrypoint restic hourpay-backup restore latest --target /restore`.
+Load the database as below, and send the files back to the buckets with `npm run storage:push -w @hourpay/api`
+(`MEDIA_DIR` and `SOCIAL_MEDIA_DIR` pointing at the restored folders).
 
 **Restoring** (practise once before launch, onto a spare machine):
 
@@ -138,7 +205,7 @@ docker compose --env-file .env.production run --rm -v restore:/restore --entrypo
 ```
 
 Then copy `/restore/data/media` and `/restore/data/social` into the API's volumes, and load the database with
-`pg_restore --clean --no-owner -d <database url> /restore/backup/hourpay.dump` while the API is stopped. Start the
+`pg_restore --clean --if-exists --no-owner -d <database url> /restore/backup/hourpay.dump` while the API is stopped. Start the
 API and open a dispute with evidence to check the photos show.
 
 Run **one** API instance at first: the timers (auto-approval, safety paging, payment reconciliation) run inside the

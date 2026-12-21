@@ -9,6 +9,7 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "storage:push": "tsx --env-file-if-exists=.env scripts/storage-push.ts",
+    "storage:pull": "tsx --env-file-if-exists=.env scripts/storage-pull.ts",
     "seed:jobs": "tsx scripts/seed-jobs.ts",
     "seed:active": "tsx scripts/seed-active.ts",
     "seed:skills": "tsx scripts/seed-skills.ts"
