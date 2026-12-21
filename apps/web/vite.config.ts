@@ -24,6 +24,7 @@ export default defineConfig({
         ],
       },
       workbox: {
+        importScripts: ["/push-sw.js"], // push notifications
         navigateFallback: "/index.html",
         // Never cache API responses containing money or identity; only the app shell is cached.
         navigateFallbackDenylist: [/^\/v1\//, /^\/webhooks\//, /^\/c\//, /^\/s\//],

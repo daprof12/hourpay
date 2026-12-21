@@ -1,7 +1,6 @@
-// Hourpay service worker: shows push notifications and opens the right screen when one is tapped.
-// It has no fetch handler, so it never caches or changes page loads.
-self.addEventListener("install", () => self.skipWaiting());
-self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
+// Shows push notifications and opens the right screen when one is tapped. The build makes the service worker itself
+// (/sw.js, which keeps the app shell for offline use) and that loads this file: see "workbox" in vite.config.ts.
+// Don't name this sw.js: the build would replace it.
 
 self.addEventListener("push", (e) => {
   let d = {};
