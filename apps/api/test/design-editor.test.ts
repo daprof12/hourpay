@@ -1,3 +1,4 @@
+import { inflateRawSync } from "node:zlib";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { generateKeyPairSync, sign } from "node:crypto";
@@ -339,7 +340,8 @@ describe("guided editor", () => {
     const { publicKey, privateKey } = generateKeyPairSync("ed25519");
     const jwk = { ...publicKey.export({ format: "jwk" }), kid: "k1" };
     const calls: { url: string; method: string; body?: any; headers?: any }[] = [];
-    let exportPng: Buffer;
+    let exportPng: Buffer, importError: { code: string; message: string } | null = null;
+    const sent = () => unzip(Buffer.from(calls.filter((x) => x.url.endsWith("/imports")).pop()!.body));
     function canva(url: string, init: any = {}) {
       calls.push({ url, method: init.method ?? "GET", body: init.body, headers: init.headers });
       const ok = (j: unknown) => new Response(JSON.stringify(j), { status: 200, headers: { "content-type": "application/json" } });
@@ -349,8 +351,10 @@ describe("guided editor", () => {
         return ok({ access_token: "acc-" + (p.get("grant_type") ?? ""), refresh_token: "ref-1", expires_in: 14400, scope: "asset:read" });
       }
       if (url.endsWith("/oauth/revoke")) return ok({});
-      if (url.endsWith("/asset-uploads")) return ok({ job: { id: "up1", status: "success", asset: { id: "asset1" } } });
-      if (url.endsWith("/designs")) return ok({ design: { id: "DAF1", urls: { edit_url: "https://www.canva.com/design/DAF1/edit?token=t", view_url: "https://www.canva.com/design/DAF1/view" } } });
+      const urls = { edit_url: "https://www.canva.com/design/DAF1/edit?token=t", view_url: "https://www.canva.com/design/DAF1/view" };
+      if (url.endsWith("/imports")) return ok({ job: importError ? { id: "im1", status: "failed", error: importError } : { id: "im1", status: "in_progress" } });
+      if (url.endsWith("/imports/im1")) return ok({ job: { id: "im1", status: "success", result: { designs: [{ id: "DAF1", urls }] } } });
+      if (url.endsWith("/designs/DAF1")) return ok({ design: { id: "DAF1", urls } });
       if (url.endsWith("/exports")) return ok({ job: { id: "ex1", status: "success", urls: ["https://export-download.canva.com/page1.png"] } });
       if (url.startsWith("https://export-download.canva.com/")) return new Response(new Uint8Array(exportPng), { status: 200 });
       if (url.endsWith("/connect/keys")) return ok({ keys: [jwk] });
@@ -398,11 +402,18 @@ describe("guided editor", () => {
       const edit = new URL(e.body.editUrl);
       const corr = edit.searchParams.get("correlation_state")!;
       expect(corr).toMatch(/^[0-9a-f]{32}$/);
-      const up = calls.find((x) => x.url.endsWith("/asset-uploads"))!;
+      // Sent as a file with its texts as text, not as one picture.
+      const up = calls.find((x) => x.url.endsWith("/imports"))!;
       expect(up.headers["content-type"]).toBe("application/octet-stream");
-      expect(JSON.parse(up.headers["asset-upload-metadata"]).name_base64).toBeTruthy();
-      const design = JSON.parse(calls.find((x) => x.url.endsWith("/designs"))!.body);
-      expect(design).toMatchObject({ type: "type_and_asset", asset_id: "asset1", design_type: { type: "custom", width: 1080, height: 1920 } });
+      const meta = JSON.parse(up.headers["import-metadata"]);
+      expect(meta.mime_type).toContain("presentationml");
+      expect(Buffer.from(meta.title_base64, "base64").toString()).toMatch(/^Hourpay: .{1,41}$/);
+      expect(sent()["ppt/presentation.xml"].toString()).toContain(`cx="${1080 * 9525}" cy="${1920 * 9525}"`);
+      expect(sent()["ppt/slides/slide1.xml"].toString()).toContain("<a:t>");
+      // Opening it again gives the same Canva design.
+      const imports = () => calls.filter((x) => x.url.endsWith("/imports")).length, n = imports();
+      expect((await call(admin, "POST", "/v1/admin/social/canva/edit", { kind: "post", id: postId })).body.designId).toBe("DAF1");
+      expect(imports()).toBe(n);
 
       const claims = { aud: "OC-test", exp: Math.floor(Date.now() / 1000) + 300, sub: "u1", type: "rti", design_id: "DAF1", correlation_state: corr };
       expect((await call(admin, "POST", "/v1/admin/social/canva/return", { correlationJwt: jwt({ ...claims, aud: "someone-else" }) })).status).toBe(403);
@@ -420,10 +431,28 @@ describe("guided editor", () => {
       const view = (list.body.posts ?? list.body.items ?? list.body).find((p: any) => p.id === postId);
       expect(view.customMedia).toMatchObject({ source: "canva", kind: "image", pages: 1 });
 
+      // "Edit in Canva" now carries on with the Canva version.
+      const m = imports();
+      expect((await call(admin, "POST", "/v1/admin/social/canva/edit", { kind: "post", id: postId })).body.designId).toBe("DAF1");
+      expect(calls.some((x) => x.url.endsWith("/designs/DAF1"))).toBe(true);
+      expect(imports()).toBe(m);
+
       // Bring back again later, then switch back to the Hourpay design.
       expect((await call(admin, "POST", "/v1/admin/social/canva/sync", { kind: "post", id: postId })).status).toBe(200);
       expect((await call(admin, "PATCH", `/v1/admin/social/posts/${postId}`, { design: "hourpay" })).status).toBe(200);
       expect((await sharp((await call(null, "GET", `/v1/social/cards/${postId}.jpg`)).raw).metadata()).height).toBe(1920);
+
+      // A Canva design from before a change in Hourpay (or the older one-picture kind) isn't opened again.
+      await db.query(`UPDATE canva_designs SET source=NULL`);
+      expect((await call(admin, "POST", "/v1/admin/social/canva/edit", { kind: "post", id: postId })).status).toBe(200);
+      expect(imports()).toBe(m + 1);
+      // Canva's refusals are said plainly.
+      await db.query(`UPDATE canva_designs SET source=NULL`);
+      importError = { code: "design_import_throttled", message: "x" };
+      expect((await call(admin, "POST", "/v1/admin/social/canva/edit", { kind: "post", id: postId })).status).toBe(429);
+      importError = { code: "invalid_file", message: "Bad file" };
+      expect((await call(admin, "POST", "/v1/admin/social/canva/edit", { kind: "post", id: postId })).body.title).toContain("Bad file");
+      importError = null;
     });
 
     it("keeps another staff member out of your Canva design", async () => {
@@ -444,8 +473,9 @@ describe("guided editor", () => {
       expect((await call(admin, "POST", "/v1/admin/social/canva/edit", { kind: "library", id: libId })).status).toBe(200);
       const t = calls.find((x) => x.url.endsWith("/oauth/token"))!;
       expect(new URLSearchParams(t.body).get("refresh_token")).toBe("ref-0");
-      const design = JSON.parse(calls.find((x) => x.url.endsWith("/designs"))!.body);
-      expect(design.design_type).toMatchObject({ width: 1080, height: 1350 }); // the carousel's portrait size
+      const f = sent(), card = (await db.one(`SELECT card FROM social_library WHERE id=$1`, [libId])).card;
+      expect(f["ppt/presentation.xml"].toString()).toContain(`cx="${1080 * 9525}" cy="${1350 * 9525}"`); // the carousel's portrait size
+      expect(Object.keys(f).filter((k) => /slides\/slide\d+\.xml$/.test(k))).toHaveLength(card.slides.length); // every slide, not just the first
     });
 
     it("disconnects and tells Canva", async () => {
@@ -458,3 +488,14 @@ describe("guided editor", () => {
     });
   });
 });
+
+/** The files in a zip. */
+function unzip(b: Buffer): Record<string, Buffer> {
+  const out: Record<string, Buffer> = {};
+  for (let p = 0; b.readUInt32LE(p) === 0x04034b50; ) {
+    const size = b.readUInt32LE(p + 18), n = b.readUInt16LE(p + 26), at = p + 30 + n, d = b.subarray(at, at + size);
+    out[b.toString("utf8", p + 30, at)] = b.readUInt16LE(p + 8) ? inflateRawSync(d) : d;
+    p = at + size;
+  }
+  return out;
+}

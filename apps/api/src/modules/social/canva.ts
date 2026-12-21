@@ -12,15 +12,16 @@ import { ApiError, bad, conflict, forbidden, notFound } from "../../lib/util.js"
 import { requireAdmin } from "../auth.js";
 import { seal, unseal } from "./accounts.js";
 import { FORMATS, type Format } from "./cards.js";
-import { clipJpg } from "./video.js";
-import { canvaFile, designImage, type CustomMedia } from "./editor.js";
+import { imagePages, videoPages } from "./canva-pages.js";
+import { toPptx } from "./pptx.js";
+import { canvaFile, type CustomMedia } from "./editor.js";
 
 /**
  * Edit in Canva (Canva Connect REST API, https://www.canva.dev/docs/apps/rest-apis/):
  *  1. Each staff member connects their own Canva account (OAuth 2 with PKCE; access tokens last about 4 hours and
  *     refresh tokens are single-use, so every refresh stores the new pair).
- *  2. "Edit in Canva" uploads the design as an image, makes a Canva design of the same size from it, and opens it.
- *     A video opens its first frame in a 1080×1920 design, to animate in Canva.
+ *  2. "Edit in Canva" sends the design as a file Canva imports with every text, shape, picture and video clip as its own
+ *     element (canva-pages.ts, pptx.ts), and opens it. A carousel has a page per slide, a video a page per clip.
  *  3. Back in Hourpay (Canva's Return button, or "Bring back from Canva"), the design is exported (PNG pages, or an
  *     MP4 for video) and saved; that file is posted instead of the template until staff switch back.
  * The return link carries a JWT signed by Canva (Ed25519); it's checked against Canva's public keys and our client id.
@@ -39,7 +40,7 @@ const b64url = (b: Buffer) => b.toString("base64url");
 const basic = () => `Basic ${Buffer.from(`${config.social.canvaClientId}:${config.social.canvaClientSecret}`).toString("base64")}`;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Polling waits (shortened in tests). */
-export const canvaTiming = { pollMs: 1500, uploadTries: 30, exportTries: 120 };
+export const canvaTiming = { pollMs: 1500, importTries: 120, exportTries: 120 };
 
 class CanvaError extends ApiError {
   constructor(msg: string, code = "canva_error", status = 502) { super(status, code, msg, {}); }
@@ -87,15 +88,21 @@ async function call(db: Db, userId: string, method: string, path: string, body?:
   return j;
 }
 
-async function uploadAsset(db: Db, userId: string, bytes: Buffer, name: string): Promise<string> {
-  const meta = JSON.stringify({ name_base64: Buffer.from(name.slice(0, 50)).toString("base64") });
-  let job = (await call(db, userId, "POST", "/asset-uploads", new Uint8Array(bytes), { "content-type": "application/octet-stream", "asset-upload-metadata": meta })).job;
-  for (let i = 0; job?.status === "in_progress" && i < canvaTiming.uploadTries; i++) {
+const PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+/** Import a file as a new Canva design (it belongs to the staff member, and only they can see it). */
+async function importDesign(db: Db, userId: string, bytes: Buffer, title: string): Promise<{ id: string; editUrl: string }> {
+  const meta = JSON.stringify({ title_base64: Buffer.from([...title].slice(0, 50).join("")).toString("base64"), mime_type: PPTX });
+  let job = (await call(db, userId, "POST", "/imports", new Uint8Array(bytes), { "content-type": "application/octet-stream", "import-metadata": meta })).job;
+  for (let i = 0; job?.status === "in_progress" && i < canvaTiming.importTries; i++) {
     await sleep(canvaTiming.pollMs);
-    job = (await call(db, userId, "GET", `/asset-uploads/${encodeURIComponent(job.id)}`)).job;
+    job = (await call(db, userId, "GET", `/imports/${encodeURIComponent(job.id)}`)).job;
   }
-  if (job?.status !== "success" || !job.asset?.id) throw new CanvaError(job?.status === "in_progress" ? "Canva is still taking the image in. Try again in a moment" : `Canva couldn't take the image${job?.error?.message ? `: ${job.error.message}` : ""}`);
-  return job.asset.id;
+  if (job?.status === "in_progress") throw new CanvaError("Canva is still taking the design in. Try again in a moment");
+  if (/throttled/.test(job?.error?.code ?? "")) throw new CanvaError("Canva is busy right now. Try again in a minute", "canva_busy", 429);
+  const designs = job?.result?.designs ?? [];
+  if (job?.status !== "success" || !designs[0]?.id || !designs[0].urls?.edit_url) throw new CanvaError(`Canva couldn't open the design${job?.error?.message ? `: ${job.error.message}` : ""}`);
+  if (designs.length > 1) throw new CanvaError("This is too big for one Canva design. Make it shorter and try again");
+  return { id: designs[0].id, editUrl: designs[0].urls.edit_url };
 }
 
 // ---------------------------------------------------------------------------------------------- the design to edit
@@ -110,31 +117,39 @@ async function loadRef(db: Db, ref: Ref) {
 }
 const formatOf = (card: any): Format => (card?.format && card.format in FORMATS ? card.format : card?.template === "carousel" ? "portrait" : "square");
 
-/** Open a design in Canva: reuses the Canva design already made for it (links last 30 days), else makes one. */
+const SENT = 1; // raise this when designs are sent to Canva differently, so older Canva designs aren't opened again
+/** Open a design in Canva: the Canva version in use, or the one already made from this same design, else a new one. */
 async function startEdit(db: Db, userId: string, ref: Ref, want?: "image" | "video") {
   const r = await loadRef(db, ref);
   const media: "image" | "video" = want ?? (r.media === "video" || (!r.card && r.video) ? "video" : "image");
   if (media === "video" && !r.video?.frames?.length && r.custom_media?.kind !== "video") throw bad("This design has no video to edit");
   if (media === "image" && !r.card) throw bad("This post has no design to edit");
-  const prev = await db.one(
-    `SELECT design_id, edit_url FROM canva_designs WHERE ref_kind=$1 AND ref_id=$2 AND media=$3 AND user_id=$4 AND design_id IS NOT NULL AND created_at > now() - interval '29 days'
-      ORDER BY created_at DESC LIMIT 1`, [ref.kind, ref.id, media, userId]);
-  let designId = prev?.design_id as string | undefined, editUrl = prev?.edit_url as string | undefined;
-  if (!designId) {
-    const [w, h] = media === "video" ? [1080, 1920] : FORMATS[formatOf(r.card)];
-    const bytes = media === "video"
-      ? await sharp(await clipJpg(r.video.frames[0], 0, r.card)).png().toBuffer()
-      : await designImage({ card: r.card, custom_media: r.custom_media }, "png", formatOf(r.card), 0);
-    const title = `Hourpay: ${String(r.card?.headline ?? r.title ?? "design").replace(/\*/g, "").slice(0, 80)}`;
-    const assetId = await uploadAsset(db, userId, bytes, title);
-    const d = (await call(db, userId, "POST", "/designs", { type: "type_and_asset", design_type: { type: "custom", width: w, height: h }, asset_id: assetId, title: title.slice(0, 255) })).design;
-    if (!d?.id || !d.urls?.edit_url) throw new CanvaError("Canva didn't return the new design");
-    designId = d.id; editUrl = d.urls.edit_url;
+  const format = formatOf(r.card);
+  const source = createHash("sha1").update(JSON.stringify([SENT, r.card, media === "video" ? r.video : null])).digest("hex");
+  let open: { id: string; editUrl: string } | undefined, from: string | null = source;
+  if (media === "video" ? r.custom_media?.video : r.custom_media?.images?.length) {
+    // The Canva version is the one being posted, so carry on with that. Canva gives a fresh link if this person can open it.
+    const used = await db.one(`SELECT design_id, source FROM canva_designs WHERE ref_kind=$1 AND ref_id=$2 AND media=$3 AND status='done' ORDER BY updated_at DESC LIMIT 1`, [ref.kind, ref.id, media]);
+    if (used) try {
+      const d = (await call(db, userId, "GET", `/designs/${encodeURIComponent(used.design_id)}`)).design;
+      if (d?.urls?.edit_url) { open = { id: used.design_id, editUrl: d.urls.edit_url }; from = used.source; }
+    } catch (e) { if (!(e instanceof CanvaError) || e.code !== "canva_error") throw e; /* deleted, or another person's: start again from the Hourpay design */ }
+  } else {
+    const prev = await db.one(
+      `SELECT design_id, edit_url FROM canva_designs WHERE ref_kind=$1 AND ref_id=$2 AND media=$3 AND user_id=$4 AND source=$5 AND design_id IS NOT NULL AND created_at > now() - interval '29 days'
+        ORDER BY created_at DESC LIMIT 1`, [ref.kind, ref.id, media, userId, source]);
+    if (prev) open = { id: prev.design_id, editUrl: prev.edit_url };
   }
-  const row = await db.one(`INSERT INTO canva_designs (ref_kind, ref_id, user_id, media, design_id, edit_url) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
-    [ref.kind, ref.id, userId, media, designId, editUrl]);
+  if (!open) {
+    if (media === "video" && !r.video?.frames?.length) throw bad("This design has no video to edit");
+    const title = `Hourpay: ${String(r.card?.headline ?? r.title ?? "design").replace(/\*/g, "")}`;
+    open = await importDesign(db, userId, await toPptx(media === "video" ? await videoPages(r.video, r.card) : imagePages(r.card, format)), title);
+  }
+  const designId = open.id;
+  const row = await db.one(`INSERT INTO canva_designs (ref_kind, ref_id, user_id, media, design_id, edit_url, source) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
+    [ref.kind, ref.id, userId, media, designId, open.editUrl, from]);
   // correlation_state (max 50 characters) brings Canva's Return button back to this row.
-  const url = new URL(editUrl!);
+  const url = new URL(open.editUrl);
   url.searchParams.set("correlation_state", String(row.id).replace(/-/g, ""));
   return { editUrl: url.toString(), designId, media };
 }

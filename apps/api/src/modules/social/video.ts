@@ -114,6 +114,60 @@ export function layout(t: Timeline) {
   return { rows, total: r3(at) };
 }
 
+type Part = { file: string; start: number; trim: number; seconds: number; volume: number; fadeIn: number; fadeOut: number; kind: "voice" | "music" | "clip" };
+/** Every sound on the timeline: voice and music tracks, b-roll with its own sound, and the older single soundtrack. */
+async function soundParts(t: Timeline): Promise<Part[]> {
+  const { rows, total } = layout(t), parts: Part[] = [];
+  const tracks: Track[] = [...(t.tracks ?? [])];
+  if (t.audio) tracks.push({ media: t.audio, kind: "music", start: 0, fadeOut: 1 });
+  for (const tk of tracks) {
+    const file = mediaFile(tk.media, "audio");
+    if (!file || tk.start >= total) continue;
+    const len = (await probe(file)).seconds - (tk.trimStart ?? 0);
+    const seconds = Math.min(tk.seconds ?? len, len, total - tk.start);
+    if (seconds > 0.05) parts.push({ file, start: tk.start, trim: tk.trimStart ?? 0, seconds, volume: tk.volume ?? 1, fadeIn: tk.fadeIn ?? 0, fadeOut: tk.fadeOut ?? 0, kind: tk.kind });
+  }
+  for (const [i, c] of t.frames.entries()) {
+    const file = mediaFile(c.media, "video");
+    if (file && !c.muted && (await probe(file)).hasAudio) parts.push({ file, start: rows[i].start, trim: c.trimStart ?? 0, seconds: rows[i].seconds, volume: c.volume ?? 1, fadeIn: 0.05, fadeOut: 0.1, kind: "clip" });
+  }
+  return parts;
+}
+const mix = (ls: string[], name: string, graph: string[]) => (ls.length === 1 ? ls[0] : (graph.push(`${ls.join("")}amix=inputs=${ls.length}:normalize=0:duration=longest[${name}]`), `[${name}]`));
+/** Place the sounds on the timeline: one label for the voice, one for the music (lowered under the voice), one per clip. */
+function soundGraph(parts: Part[], duck: boolean, inputs: string[], graph: string[], idx: number) {
+  const labels: Record<Part["kind"], string[]> = { voice: [], music: [], clip: [] };
+  for (const [j, p] of parts.entries()) {
+    inputs.push("-i", p.file);
+    const ms = Math.round(p.start * 1000), sec = r3(p.seconds);
+    const fades = [p.fadeIn > 0 ? `afade=t=in:d=${r3(Math.min(p.fadeIn, sec / 2))}` : "", p.fadeOut > 0 ? `afade=t=out:st=${r3(Math.max(0, sec - p.fadeOut))}:d=${r3(Math.min(p.fadeOut, sec))}` : ""].filter(Boolean).join(",");
+    graph.push(`[${idx + j}:a]atrim=start=${r3(p.trim)}:duration=${sec},asetpts=PTS-STARTPTS,aformat=sample_rates=44100:channel_layouts=stereo${fades ? `,${fades}` : ""},volume=${r3(p.volume)},adelay=${ms}|${ms}[a${j}]`);
+    labels[p.kind].push(`[a${j}]`);
+  }
+  let voice = labels.voice.length ? mix(labels.voice, "vox", graph) : null;
+  let music = labels.music.length ? mix(labels.music, "mus", graph) : null;
+  if (voice && music && duck) {
+    graph.push(`${voice}asplit=2[voxa][voxkey]`, `${music}[voxkey]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400[musd]`);
+    voice = "[voxa]"; music = "[musd]";
+  }
+  return { voice, music, clips: labels.clip };
+}
+
+/** The voice and the music as separate sound files as long as the video, with when each is heard (for Canva). */
+export async function renderStems(t: Timeline, dir: string): Promise<{ kind: "voice" | "music"; file: string; spans: [number, number][] }[]> {
+  const parts = (await soundParts(t)).filter((p) => p.kind !== "clip"), { total } = layout(t);
+  if (!parts.length) return [];
+  const inputs: string[] = [], graph: string[] = [], maps: string[] = [];
+  const s = soundGraph(parts, !!t.duck, inputs, graph, 0);
+  const stems = (["voice", "music"] as const).filter((k) => s[k]).map((kind) => {
+    const file = join(dir, `${kind}.wav`);
+    graph.push(`${s[kind]}apad,atrim=0:${total}[${kind}]`); maps.push("-map", `[${kind}]`, "-c:a", "pcm_s16le", file);
+    return { kind, file, spans: parts.filter((p) => p.kind === kind).map((p): [number, number] => [p.start, p.start + p.seconds]) };
+  });
+  await ff([...inputs, "-filter_complex", graph.join(";"), ...maps]);
+  return stems;
+}
+
 export async function renderTimeline(postId: string, t: Timeline, design?: any): Promise<string> {
   const dir = resolve(config.social.mediaDir);
   const usesDesign = t.frames.some((f) => f.use === "design");
@@ -173,42 +227,12 @@ export async function renderTimeline(postId: string, t: Timeline, design?: any):
     }
     graph.push(`${v}format=yuv420p[vout]`);
 
-    // Sound: voice and music tracks, b-roll with its own sound, and the older single soundtrack.
-    const tracks: Track[] = [...(t.tracks ?? [])];
-    if (t.audio) tracks.push({ media: t.audio, kind: "music", start: 0, fadeOut: 1 });
-    type Part = { file: string; start: number; trim: number; seconds: number; volume: number; fadeIn: number; fadeOut: number; kind: "voice" | "music" | "clip" };
-    const parts: Part[] = [];
-    for (const tk of tracks) {
-      const file = mediaFile(tk.media, "audio");
-      if (!file || tk.start >= total) continue;
-      const len = (await probe(file)).seconds - (tk.trimStart ?? 0);
-      const seconds = Math.min(tk.seconds ?? len, len, total - tk.start);
-      if (seconds > 0.05) parts.push({ file, start: tk.start, trim: tk.trimStart ?? 0, seconds, volume: tk.volume ?? 1, fadeIn: tk.fadeIn ?? 0, fadeOut: tk.fadeOut ?? 0, kind: tk.kind });
-    }
-    for (const [i, c] of t.frames.entries()) {
-      const file = mediaFile(c.media, "video");
-      if (file && !c.muted && (await probe(file)).hasAudio) parts.push({ file, start: rows[i].start, trim: c.trimStart ?? 0, seconds: rows[i].seconds, volume: c.volume ?? 1, fadeIn: 0.05, fadeOut: 0.1, kind: "clip" });
-    }
-    const labels: Record<Part["kind"], string[]> = { voice: [], music: [], clip: [] };
-    for (const [j, p] of parts.entries()) {
-      inputs.push("-i", p.file);
-      const ms = Math.round(p.start * 1000), sec = r3(p.seconds);
-      const fades = [p.fadeIn > 0 ? `afade=t=in:d=${r3(Math.min(p.fadeIn, sec / 2))}` : "", p.fadeOut > 0 ? `afade=t=out:st=${r3(Math.max(0, sec - p.fadeOut))}:d=${r3(Math.min(p.fadeOut, sec))}` : ""].filter(Boolean).join(",");
-      graph.push(`[${idx}:a]atrim=start=${r3(p.trim)}:duration=${sec},asetpts=PTS-STARTPTS,aformat=sample_rates=44100:channel_layouts=stereo${fades ? `,${fades}` : ""},volume=${r3(p.volume)},adelay=${ms}|${ms}[a${j}]`);
-      labels[p.kind].push(`[a${j}]`);
-      idx++;
-    }
-    const mix = (ls: string[], name: string) => (ls.length === 1 ? ls[0] : (graph.push(`${ls.join("")}amix=inputs=${ls.length}:normalize=0:duration=longest[${name}]`), `[${name}]`));
+    const { voice, music, clips } = soundGraph(await soundParts(t), !!t.duck, inputs, graph, idx);
+    idx = inputs.filter((x) => x === "-i").length;
     const finals: string[] = [];
-    let voice = labels.voice.length ? mix(labels.voice, "vox") : null;
-    let music = labels.music.length ? mix(labels.music, "mus") : null;
-    if (voice && music && t.duck) {
-      graph.push(`${voice}asplit=2[voxa][voxkey]`, `${music}[voxkey]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400[musd]`);
-      voice = "[voxa]"; music = "[musd]";
-    }
-    for (const l of [voice, music, ...labels.clip]) if (l) finals.push(l);
+    for (const l of [voice, music, ...clips]) if (l) finals.push(l);
     if (finals.length) {
-      graph.push(`${finals.length === 1 ? finals[0] : mix(finals, "mixall")}apad,atrim=0:${total}[aout]`);
+      graph.push(`${mix(finals, "mixall", graph)}apad,atrim=0:${total}[aout]`);
     } else {
       inputs.push("-f", "lavfi", "-t", String(total), "-i", "anullsrc=channel_layout=stereo:sample_rate=44100");
       graph.push(`[${idx}:a]anull[aout]`);

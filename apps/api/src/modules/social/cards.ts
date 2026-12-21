@@ -427,14 +427,18 @@ export function captionSvg(text: string, style: CaptionStyle = "bar", position: 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${box}${body}</svg>`;
 }
 /** One 1080×1920 video frame: a text frame, or any kit card fitted onto its own ground. */
-export async function frameJpg(f: VideoFrame, i: number, design?: Card | null): Promise<Buffer> {
+export function frameSvg(f: VideoFrame, i: number, design?: Card | null): string {
   const card = f.use === "design" ? design ?? undefined : f.card;
-  if (!card) return sharp(Buffer.from(cardSvg({ template: "frame", text: f.text ?? "", dark: i === 0 }, "story"))).jpeg({ quality: 90 }).toBuffer();
+  if (!card) return cardSvg({ template: "frame", text: f.text ?? "", dark: i === 0 }, "story");
   const fmt: Format = card.format ?? (card.template === "carousel" ? "portrait" : "story");
-  const svg = cardSvg(card, fmt, f.slide ?? 0);
-  const bg = /<rect width="\d+" height="\d+" fill="(#[0-9a-fA-F]{6})"/.exec(svg)?.[1] ?? C.ink;
-  return sharp(Buffer.from(svg)).resize(1080, 1920, { fit: "contain", background: bg }).jpeg({ quality: 90 }).toBuffer();
+  const svg = cardSvg(card, fmt, f.slide ?? 0), [w, h] = FORMATS[fmt];
+  if (w === 1080 && h === 1920) return svg;
+  const ground = /<rect width="\d+" height="\d+" fill="(#[0-9a-fA-F]{6})"\/>/.exec(svg), s = Math.min(1080 / w, 1920 / h);
+  const inner = svg.replace(/^<svg[^>]*>/, "").replace(/<\/svg>\s*$/, "").replace(ground?.[0] ?? "", "");
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1920" viewBox="0 0 1080 1920"><rect width="1080" height="1920" fill="${ground?.[1] ?? C.ink}"/><g transform="translate(${(1080 - w * s) / 2} ${(1920 - h * s) / 2}) scale(${s})">${inner}</g></svg>`;
 }
+export const frameJpg = (f: VideoFrame, i: number, design?: Card | null): Promise<Buffer> =>
+  sharp(Buffer.from(frameSvg(f, i, design))).jpeg({ quality: 90 }).toBuffer();
 
 // Videos are rendered from the timeline in video.ts.
 
