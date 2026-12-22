@@ -86,7 +86,7 @@ export function Login() {
               <div className="input prefix"><span className="pre mono">+234</span>
                 <input inputMode="tel" autoComplete="tel-national" placeholder="803 123 4567" value={phone} onChange={(e) => setPhone(e.target.value)} required aria-describedby="phone-help" />
               </div>
-              <small id="phone-help" className="muted">We'll send a 6-digit code{support?.whatsappCodes ? "" : " by SMS"}, and job alerts and updates on WhatsApp (turn that off any time in Me). No CV needed, ever.</small>
+              <small id="phone-help" className="muted">We'll send a 6-digit code{support?.whatsappCodes ? "" : " by SMS"}.</small>
             </label>
             {err && <p className="err" role="alert">{err}</p>}
             <button className="btn primary block lg" value="sms" disabled={busy}>{busy ? "Sending…" : support?.whatsappCodes ? "Text me a code" : "Continue"}</button>
@@ -114,7 +114,7 @@ export function Login() {
           </form>
         )}
         <p className="fine">Hourpay will never ask for your OTP, PIN or card details. In danger? Call <a href="tel:112">112</a>.
-          {support && <> Need help? <a href={support.whatsappUrl} target="_blank" rel="noopener noreferrer">WhatsApp us on {fmtPhone(support.supportNumber)}</a>.</>}</p>
+          {support && <> Need help? <a href={support.whatsappUrl} target="_blank" rel="noopener noreferrer">Talk to Support</a></>}</p>
       </div>
     </div>
   );

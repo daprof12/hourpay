@@ -47,6 +47,7 @@ describe("negotiation, trust, visits lifecycle, wallet statement, verification l
   it("setup: hirer funds a 3-day plumbing job; other plumbers' rates exist in Lagos", async () => {
     hirer = await onboard("08031234001", "device-hirer-vt01", "Ngozi Eze");
     worker = await onboard("08031234002", "device-worker-vt01", "Musa Garba");
+    for (const p of [hirer, worker]) await call(p, "PUT", "/v1/me/whatsapp-alerts", { on: true });
     const others = await Promise.all(["08031234003", "08031234004", "08031234005"].map((p, i) => onboard(p, `device-other-vt0${i}`, `Plumber Number${i}`)));
     for (const [s, rate] of [[worker, 3000_00], [others[0], 2500_00], [others[1], 3500_00], [others[2], 4000_00]] as const) {
       expect((await call(s, "PUT", "/v1/me/skills/plumber", { rateKobo: rate, ...site })).status).toBeLessThan(300);

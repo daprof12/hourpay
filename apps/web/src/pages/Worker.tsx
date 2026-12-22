@@ -182,7 +182,7 @@ export function Feed() {
           <>
             <div className="feed-group">
               <h2>In your skills <span className="muted">· {mine.length}</span></h2>
-              <span className="row small"><Link to="/gigs/mine">My gigs</Link><Link to="/me?tab=notifications">Alerts & auto-apply</Link></span>
+              <span className="row small"><Link to="/me?tab=gigs">My gigs</Link><Link to="/me?tab=notifications">Alerts & auto-apply</Link></span>
             </div>
             {mine.length ? list(mine) : <p className="muted small">No {me!.skills.map((s) => s.name.toLowerCase()).join(" or ")} jobs here right now. We'll alert you when one is posted.</p>}
             {other.length > 0 && <>

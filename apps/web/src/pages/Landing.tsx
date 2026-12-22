@@ -163,6 +163,7 @@ function PartnerForm() {
   const [f, setF] = useState({ name: "", organisation: "", title: "", email: "", phone: "", interest: "employer", state: "", message: "", consent: false, website: "" });
   const [state, setState] = useState<"idle" | "sending" | "done">("idle");
   const [err, setErr] = useState("");
+  const [open, setOpen] = useState<boolean | null>(null); // null: not opened yet
   const set = (k: string, v: unknown) => setF((x) => ({ ...x, [k]: v }));
   async function send(e: FormEvent) {
     e.preventDefault();
@@ -175,11 +176,13 @@ function PartnerForm() {
       setState("done");
     } catch { setErr("Network error. Check your connection."); setState("idle"); }
   }
-  if (state === "done") return <div className="lp-partner-done" data-reveal><b>Thank you, {f.name.split(" ")[0]}.</b><p>We've got your details. Someone from the team will reach you within one working day{f.email ? ", and we've sent a note to your email" : ""}.</p></div>;
+  if (state === "done") return <div className="lp-partner-done" role="status"><b>Thank you, {f.name.split(" ")[0]}.</b><p>We've got your details. Someone from the team will reach you within one working day{f.email ? ", and we've sent a note to your email" : ""}.</p></div>;
+  if (!open) return <div className="lp-partner-open" data-reveal={open === null || undefined}><button type="button" autoFocus={open === false} className="btn primary lg" onClick={() => setOpen(true)}>Talk to us <span aria-hidden="true">→</span></button></div>;
+  // No data-reveal on the form, the thank-you or the button after a close: useReveal only watches what was on the page at first, so they would stay invisible.
   return (
-    <form className="lp-partner" onSubmit={send} data-reveal>
+    <form className="lp-partner" onSubmit={send}>
       <div className="lp-partner-grid">
-        <label className="field"><span>Your name</span><input className="input" required minLength={2} value={f.name} onChange={(e) => set("name", e.target.value)} autoComplete="name" /></label>
+        <label className="field"><span>Your name</span><input className="input" autoFocus required minLength={2} value={f.name} onChange={(e) => set("name", e.target.value)} autoComplete="name" /></label>
         <label className="field"><span>Organisation</span><input className="input" required minLength={2} value={f.organisation} onChange={(e) => set("organisation", e.target.value)} autoComplete="organization" /></label>
         <label className="field"><span>Your role (optional)</span><input className="input" value={f.title} onChange={(e) => set("title", e.target.value)} autoComplete="organization-title" /></label>
         <label className="field"><span>You are</span><select className="input" value={f.interest} onChange={(e) => set("interest", e.target.value)}>{PARTNER_TYPES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
@@ -191,7 +194,10 @@ function PartnerForm() {
       <input type="text" name="website" tabIndex={-1} autoComplete="off" className="lp-hp" aria-hidden="true" value={f.website} onChange={(e) => set("website", e.target.value)} />
       <label className="check"><input type="checkbox" checked={f.consent} onChange={(e) => set("consent", e.target.checked)} /><span>Hourpay may contact me about this by email, phone or WhatsApp. I can opt out at any time.</span></label>
       {err && <p className="banner danger small">{err}</p>}
-      <button className="btn primary" disabled={state === "sending" || !f.consent || (!f.email && !f.phone)}>{state === "sending" ? "Sending…" : "Talk to us"}</button>
+      <div className="lp-partner-actions">
+        <button className="btn primary" disabled={state === "sending" || !f.consent || (!f.email && !f.phone)}>{state === "sending" ? "Sending…" : "Talk to us"}</button>
+        <button type="button" className="btn secondary" disabled={state === "sending"} onClick={() => setOpen(false)}>Close</button>
+      </div>
       {!f.email && !f.phone && <span className="small muted">Leave an email or a phone number so we can reply.</span>}
     </form>
   );
@@ -644,13 +650,20 @@ export function Landing() {
         {/* EVERY SKILL */}
         <Section id="skills" tone="sunken" eyebrow="Every skill. Every industry." title="If it helps someone, it's work." sub="Students, artisans, carers, professionals and people with more than one skill: list everything you can do and earn from all of it.">
           {groups.length > 0 ? (
-            <div className="lp-groups">
-              {groups.map(([g, names], i) => (
-                <div key={g} className="lp-group" data-reveal style={{ ["--d" as string]: `${(i % 4) * 70}ms` }}>
-                  <span className="lp-overline">{g}</span>
-                  <div className="lp-tags">{names.map((n) => <span key={n}>{n}</span>)}</div>
-                </div>
-              ))}
+            <div className="lp-groups" data-reveal>
+              <div className="lp-groups-track" style={{ animationDuration: `${groups.length * 5}s` }}>
+                {/* Shown twice so the loop has no gap; screen readers get it once. */}
+                {[0, 1].map((copy) => (
+                  <div key={copy} className="lp-groups-set" aria-hidden={copy === 1 || undefined}>
+                    {groups.map(([g, names]) => (
+                      <div key={g} className="lp-group">
+                        <span className="lp-overline">{g}</span>
+                        <div className="lp-tags">{names.map((n) => <span key={n}>{n}</span>)}</div>
+                      </div>
+                    ))}
+                  </div>
+                ))}
+              </div>
             </div>
           ) : (
             <div className="lp-tags lp-tags-lg" data-reveal>{skills.map((n) => <span key={n}>{n}</span>)}</div>

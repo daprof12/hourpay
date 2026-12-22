@@ -8,8 +8,8 @@ import { Login } from "./pages/Login";
 import { Onboarding } from "./pages/Onboarding";
 import { Feed, JobDetail } from "./pages/Worker";
 import { HireNearby, MyJobs, PostJob } from "./pages/Hire";
-import { GigDetail, MyGigs } from "./pages/Gigs";
-import { ImpactPage, Performance } from "./pages/Performance";
+import { GigDetail } from "./pages/Gigs";
+import { ImpactPage } from "./pages/Performance";
 import { Work, HandshakePage } from "./pages/Work";
 import { ShiftPage } from "./pages/Shift";
 import { TrackPage } from "./Safety";
@@ -26,6 +26,7 @@ import { PublicBusiness, PublicProfile } from "./pages/Profile";
 import { PrivacyPage, TermsPage } from "./pages/Legal";
 import { CertificatePage } from "./pages/Certificate";
 import { Logo } from "./Logo";
+import { WhatsAppAsk } from "./WhatsAppAsk";
 import { Messages, ThreadPage } from "./pages/Messages";
 import { Notifications } from "./pages/Alerts";
 import { hasPushSubscription, registerServiceWorker, showSystemNotification } from "./push";
@@ -174,7 +175,10 @@ function Shell({ children }: { children: ReactNode }) {
         ))}
         {mode === "hire" && <NavLink to="/me"><svg viewBox="0 0 24 24" aria-hidden="true"><path d={workNav[4].icon} /></svg><span>Me</span></NavLink>}
       </nav>
-      <main className="content">{children}</main>
+      <main className="content">
+        {(loc.pathname === "/jobs" || loc.pathname === "/hire") && <WhatsAppAsk />}
+        {children}
+      </main>
     </div>
   );
 }
@@ -308,9 +312,9 @@ function Root() {
         <Route path="/hire/new" element={<Gate><PostJob /></Gate>} />
         <Route path="/hire/workers" element={<Gate><HireNearby /></Gate>} />
         <Route path="/gigs" element={<GigsRedirect />} />
-        <Route path="/gigs/mine" element={<Gate><MyGigs /></Gate>} />
+        <Route path="/gigs/mine" element={<Navigate to="/me?tab=gigs" replace />} />
         <Route path="/gigs/:id" element={<Gate><GigDetail /></Gate>} />
-        <Route path="/me/performance" element={<Gate><Performance /></Gate>} />
+        <Route path="/me/performance" element={<Navigate to="/me?tab=performance" replace />} />
         <Route path="/impact" element={<ImpactPage />} />
         <Route path="/work" element={<Gate><Work /></Gate>} />
         <Route path="/messages" element={<Gate><Messages /></Gate>} />

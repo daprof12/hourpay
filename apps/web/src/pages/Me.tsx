@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { BackButton } from "../Back";
 import { AvatarEditor } from "../Avatar";
@@ -12,12 +12,15 @@ import { fmtPhone } from "./Login";
 import { api, ApiError, naira, when } from "../api";
 import { PinSettings } from "../Pin";
 import { AlertSettings } from "./Alerts";
+import { MyGigs } from "./Gigs";
+import { Performance } from "./Performance";
 import { useApp, usePosition } from "../App";
 import { pctText, useFees } from "../fees";
 
 /** Me is split into tabs so nothing is a long scroll. Old deep links (/me#verification) still land on the right tab. */
 const TABS = [
-  { id: "profile", label: "Profile" }, { id: "skills", label: "Skills" }, { id: "trust", label: "Trust & pay" },
+  { id: "profile", label: "Profile" }, { id: "skills", label: "Skills" },
+  { id: "gigs", label: "My gigs" }, { id: "performance", label: "Performance" }, { id: "trust", label: "Trust & pay" },
   { id: "safety", label: "Safety" }, { id: "notifications", label: "Notifications" }, { id: "settings", label: "Settings" },
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
@@ -39,6 +42,12 @@ export function Me() {
   const tab: Tab = TABS.some((t) => t.id === asked) ? asked! : HASH_TAB[hash] ?? "profile";
   const go = (t: Tab) => setParams(t === "profile" ? {} : { tab: t }, { replace: true });
   const adding = params.get("add");
+  // On a phone the tabs scroll sideways: keep the open one in view, also when a link lands on it.
+  const tabBar = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const bar = tabBar.current, on = bar?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (bar && on) bar.scrollLeft += on.getBoundingClientRect().left - bar.getBoundingClientRect().left - (bar.clientWidth - on.offsetWidth) / 2;
+  }, [tab, !me]);
   useEffect(() => {
     api<Category[]>("GET", "/v1/categories").then(setCats);
     api("GET", "/v1/me/verification-activity").then((a) => setActivity(Array.isArray(a) ? a : a.items ?? [])).catch(() => {});
@@ -85,13 +94,8 @@ export function Me() {
       </div>
       {!me.avatarUrl && <p className="small muted">Add a clear photo of your face so people you work with recognise you at the door. It's shown on your profile and offers; your ID checks use the live face check, not this photo.</p>}
 
-      <div className="me-tabs" role="tablist" aria-label="Me">
+      <div className="me-tabs" ref={tabBar} role="tablist" aria-label="Me">
         {TABS.map((t) => <button key={t.id} role="tab" aria-selected={tab === t.id} onClick={() => go(t.id)}>{t.label}</button>)}
-      </div>
-
-      <div className="row wrap">
-        <Link className="btn ghost" to="/me/performance">Your performance</Link>
-        <Link className="btn ghost" to="/gigs/mine">My gigs</Link>
       </div>
 
       {tab === "profile" && <ProfileEditor />}
@@ -121,6 +125,10 @@ export function Me() {
 
       <MyCertificates />
       </>}
+
+      {tab === "gigs" && <MyGigs />}
+
+      {tab === "performance" && <Performance />}
 
       {tab === "trust" && <>
       <VerificationCard onChange={reload} />

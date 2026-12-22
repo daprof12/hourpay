@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { BackButton } from "../Back";
 import { api, naira } from "../api";
 import { Logo } from "../Logo";
 
@@ -24,20 +23,19 @@ const Stat = ({ n, l }: { n: React.ReactNode; l: string }) => <div className="st
 const rate = (p: number | null) => (p === null ? "—" : `${p}%`);
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 
-/** Your own numbers, as a worker and (if you hire) as a hirer. Only from paid, approved work. */
+/** The Performance tab in Me. Your own numbers, as a worker and (if you hire) as a hirer. Only from paid, approved work. */
 export function Performance() {
   const [p, setP] = useState<Perf | null>(null);
   useEffect(() => { api<Perf>("GET", "/v1/me/performance").then(setP); }, []);
-  if (!p) return <section><BackButton to="/me" label="Me" /><p className="muted">Loading…</p></section>;
+  if (!p) return <p className="muted">Loading…</p>;
   const w = p.worker, h = p.hirer;
   const c = h?.creator;
   return (
     <section className="stack">
-      <BackButton to="/me" label="Me" />
-      <div className="page-head"><h1>Your performance</h1></div>
+      <h2>Your performance</h2>
       <p className="muted">From approved, paid work only. Hirers see your Trust Score, rating and jobs done, not these private totals.</p>
 
-      <h2>As a worker <span className="muted small">· last 90 days</span></h2>
+      <h3>As a worker <span className="muted small">· last 90 days</span></h3>
       <div className="stat-grid">
         <Stat n={naira(w.last90.earnedKobo)} l="Earned (after fees)" />
         <Stat n={w.last90.hours} l={`Hours paid${w.last90.remoteHours ? ` · ${w.last90.remoteHours} remote` : ""}`} />
@@ -61,7 +59,7 @@ export function Performance() {
       )}
 
       {h && c && <>
-        <h2>As a hirer</h2>
+        <h3>As a hirer</h3>
         <div className="card stack">
           <div className="row-between">
             <b>{c.level ? `${cap(c.level)} job creator` : "Job creator level"}</b>

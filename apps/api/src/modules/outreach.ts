@@ -3,7 +3,7 @@ import { config } from "../config.js";
 import { sendSms, sendWhatsAppTemplate } from "./messaging.js";
 
 /**
- * Reaching a Hourpay user outside the app. WhatsApp comes first; SMS is the backup:
+ * Reaching a Hourpay user outside the app. WhatsApp comes first for those who said yes to it; SMS is the backup:
  *  - straight away if WhatsApp is off for them, the API refuses the message, or we already know they aren't on WhatsApp;
  *  - later, from the WhatsApp webhook, if Meta reports the message failed (see whatsappDeliveryFailed).
  * Login and PIN codes go the way the person chose (see codes.ts). Texts to people who aren't users (safety contacts,
@@ -22,7 +22,7 @@ export async function textUser(
   o: { template?: { name: string; params: string[] }; urgent?: boolean } = {},
 ): Promise<"whatsapp" | "sms"> {
   const u = await q.one(
-    `SELECT u.id, COALESCE(p.whatsapp, true) AS whatsapp,
+    `SELECT u.id, COALESCE(p.whatsapp, false) AS whatsapp,
             (u.whatsapp_unreachable_at IS NOT NULL AND u.whatsapp_unreachable_at > now() - make_interval(days => $2)) AS unreachable
        FROM users u LEFT JOIN notification_prefs p ON p.user_id=u.id WHERE u.phone=$1`, [phone, UNREACHABLE_RETRY_DAYS]);
   if (u?.whatsapp && !u.unreachable) {

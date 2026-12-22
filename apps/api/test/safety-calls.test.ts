@@ -4,6 +4,7 @@ import { openDb, type Db } from "../src/db.js";
 import { buildApp } from "../src/app.js";
 import { outbox } from "../src/modules/messaging.js";
 import { matchScore } from "../src/modules/notify.js";
+import { textUser } from "../src/modules/outreach.js";
 import { CALLS_PER_DAY } from "../src/modules/calls.js";
 
 let db: Db;
@@ -69,6 +70,27 @@ describe("WhatsApp job alerts", () => {
     expect((await call(worker, "PUT", "/v1/me/alert-prefs", prefs())).body.whatsapp).toBe(true);
     await call(worker, "PUT", "/v1/me/alert-prefs", prefs({ whatsapp: false }));
     expect((await db.one(`SELECT whatsapp_opted_in_at FROM notification_prefs WHERE user_id=$1`, [worker.id])).whatsapp_opted_in_at).toBeNull();
+  });
+});
+
+describe("WhatsApp needs a yes first", () => {
+  it("is off for new people, who are asked once; the answer leaves other alert settings alone", async () => {
+    const p = await onboard("08031290009", "sc-asked", "Bola Ige");
+    const get = async () => (await call(p, "GET", "/v1/me/alert-prefs")).body;
+    const row = () => db.one(`SELECT whatsapp, whatsapp_opted_in_at FROM notification_prefs WHERE user_id=$1`, [p.id]);
+    expect(await get()).toMatchObject({ whatsapp: false, whatsappAsked: false, push: true, chat: true, sms: false });
+    // Important notices still reach them, by SMS.
+    expect(await textUser(db, "+2348031290009", "Hourpay: test")).toBe("sms");
+
+    await call(p, "PUT", "/v1/me/whatsapp-alerts", { on: true });
+    expect(await get()).toMatchObject({ whatsapp: true, whatsappAsked: true, push: true, chat: true, sms: false });
+    expect((await row()).whatsapp_opted_in_at).toBeTruthy();
+    expect(await textUser(db, "+2348031290009", "Hourpay: test")).toBe("whatsapp");
+
+    await call(p, "PUT", "/v1/me/alert-prefs", prefs({ sms: true, autoMaxKm: 25 }));
+    await call(p, "PUT", "/v1/me/whatsapp-alerts", { on: false });
+    expect(await get()).toMatchObject({ whatsapp: false, whatsappAsked: true, sms: true, autoMaxKm: 25 });
+    expect((await row()).whatsapp_opted_in_at).toBeNull();
   });
 });
 
@@ -163,9 +185,10 @@ describe("Safety team review of chat reports", () => {
 });
 
 describe("WhatsApp first, SMS as backup", () => {
-  it("texts users on WhatsApp by default; SMS if they turned WhatsApp off or aren't users", async () => {
+  it("texts users on WhatsApp once they said yes; SMS if they turned WhatsApp off or aren't users", async () => {
     const { textUser, templateText } = await import("../src/modules/outreach.js");
     expect(templateText("Hourpay: line one\nline two")).toBe("line one · line two");
+    await call(stranger, "PUT", "/v1/me/whatsapp-alerts", { on: true });
     expect(await textUser(db, "+2348031290003", "Hourpay: hello")).toBe("whatsapp");
     expect(outbox.at(-1)).toMatchObject({ channel: "whatsapp", to: "2348031290003", body: "[template hourpay_update] hello" });
     await call(stranger, "PUT", "/v1/me/alert-prefs", prefs({ whatsapp: false }));

@@ -132,7 +132,7 @@ export function GigDetail() {
 
   return (
     <section>
-      <BackButton to={g.mine ? "/gigs/mine" : "/hire/workers?view=gigs"} label={g.mine ? "My gigs" : "Gigs"} />
+      <BackButton to={g.mine ? "/me?tab=gigs" : "/hire/workers?view=gigs"} label={g.mine ? "My gigs" : "Gigs"} />
       <div className="card stack">
         <div className="row wrap small">
           <span className="chip">{g.categoryName}</span>
@@ -154,7 +154,7 @@ export function GigDetail() {
           </div>
         )}
       </div>
-      {g.mine ? <p className="banner info">This is your gig. Hirers see it in Hire → Nearby → Gigs. <Link to="/gigs/mine">Manage your gigs</Link></p> : (
+      {g.mine ? <p className="banner info">This is your gig. Hirers see it in Hire → Nearby → Gigs. <Link to="/me?tab=gigs">Manage your gigs</Link></p> : (
         <div className="card stack">
           <h2>Book this gig</h2>
           <label className="field"><span>What do you need? (the worker sees this)</span>
@@ -181,6 +181,7 @@ export function GigDetail() {
 const empty = { category: "", title: "", description: "", workMode: "remote" as "remote" | "onsite", payType: "fixed" as "fixed" | "hourly", priceKobo: 20_000_00, hours: 8, deliveryDays: 2 };
 
 /** Workers: their gig shelf. List up to 10, pause or edit any time. */
+/** The My gigs tab in Me. */
 export function MyGigs() {
   const { toast, me } = useApp();
   const fees = useFees();
@@ -221,8 +222,7 @@ export function MyGigs() {
 
   return (
     <section>
-      <BackButton to="/me" label="Me" />
-      <div className="page-head"><h1>My gigs</h1>{!open && !!me?.skills.length && <button className="btn primary" onClick={() => start()}>List a gig</button>}</div>
+      <div className="page-head"><h2>My gigs</h2>{!open && !!me?.skills.length && <button className="btn primary" onClick={() => start()}>List a gig</button>}</div>
       <p className="muted">A gig is a ready-made offer hirers can book in one step, like "I'll design your logo: ₦25,000 in 3 days". Booked gigs arrive as direct hires, paid through escrow.</p>
       {!me?.skills.length && <p className="banner info">Add your skills in <Link to="/me?tab=skills">Me → Skills</Link> first. Gigs are listed under your skills.</p>}
       {open && (

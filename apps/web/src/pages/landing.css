@@ -259,8 +259,12 @@ ul.lp-proof.lp-in { display: flex; }
 @media (max-width: 560px) { .lp-trust { grid-template-columns: 1fr; } }
 
 /* Skills */
-.lp-groups { columns: 3 260px; column-gap: var(--space-4); }
-.lp-group { break-inside: avoid; margin-bottom: var(--space-4); padding: var(--space-5); border-radius: var(--radius-lg); background: var(--bg-surface); border: 1px solid var(--line-subtle); }
+.lp-groups { overflow: hidden; -webkit-mask-image: linear-gradient(90deg, transparent, #000 5%, #000 95%, transparent); mask-image: linear-gradient(90deg, transparent, #000 5%, #000 95%, transparent); }
+.lp-groups-track { display: flex; width: max-content; animation: lp-marquee 60s linear infinite; }
+.lp-groups:hover .lp-groups-track { animation-play-state: paused; }
+.lp-groups-set { display: flex; gap: var(--space-4); padding-right: var(--space-4); }
+.lp-group .lp-tags { flex-wrap: nowrap; white-space: nowrap; }
+.lp-group { flex: none; padding: var(--space-5); border-radius: var(--radius-lg); background: var(--bg-surface); border: 1px solid var(--line-subtle); }
 .lp-tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: var(--space-3); }
 .lp-tags span { padding: 6px 12px; border-radius: var(--radius-full); border: 1px solid var(--line-subtle); background: var(--bg-canvas); font-size: var(--text-sm); transition: background var(--dur-base), color var(--dur-base), border-color var(--dur-base), transform var(--dur-base) var(--ease-out); }
 .lp-tags span:hover { background: var(--brand); color: var(--text-on-brand); border-color: var(--brand); transform: translateY(-2px); }
@@ -324,6 +328,9 @@ details[open] .lp-plus::after { transform: rotate(0); }
   .lp-cert .lp-seal { transform: rotate(-14deg) scale(1); }
   .lp-float { transform: rotate(-6deg) !important; }
   .lp-marquee-track { animation: none; flex-wrap: wrap; }
+  .lp-groups { overflow-x: auto; }
+  .lp-groups-track { animation: none; }
+  .lp-groups-set[aria-hidden] { display: none; }
 }
 
 /* Anchor jumps land below the sticky nav, and glide. */
@@ -396,8 +403,9 @@ html:has(.lp) { scroll-behavior: smooth; }
 
 /* Partner enquiry (lands in the CRM, docs/21) */
 .lp-partner, .lp-partner-done { max-width: 820px; margin: 0 auto; display: flex; flex-direction: column; gap: var(--space-4); background: var(--bg-surface); border: 1px solid var(--line-subtle); border-radius: var(--radius-lg, 16px); padding: clamp(20px, 4vw, 36px); }
+.lp-partner-open { display: flex; justify-content: center; }
 .lp-partner-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: var(--space-3); }
-.lp-partner .btn { align-self: flex-start; }
+.lp-partner-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); }
 .lp-hp { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }
 .lp-partner-done p { margin: 0; }
 

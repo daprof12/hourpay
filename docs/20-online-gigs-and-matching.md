@@ -197,8 +197,8 @@ This turns "learn a skill" into "learn a skill and get paid hours from the compa
 - **Jobs:** each card shows Remote or distance, a job-creator badge, and *why it's shown* (e.g. "In your skills · Pays your rate or more · Trusted hirer"). Chips: Remote, On-site, plus the existing filters.
 - **Alerts:** remote jobs nationwide in their skills; graduates hear first from their training partner.
 - **Work:** remote shifts have "Start work · clock in" and "Send work log · clock out". On-site shifts are unchanged.
-- **My gigs** (`/gigs/mine`): list, edit, pause and resume gigs; see how many were booked.
-- **Your performance** (`/me/performance`):
+- **My gigs** (a tab in Me: `/me?tab=gigs`; `/gigs/mine` still leads there): list, edit, pause and resume gigs; see how many were booked.
+- **Your performance** (a tab in Me: `/me?tab=performance`; `/me/performance` still leads there):
   - Last-90-day and all-time earnings (after fees), hours, remote hours, days worked and hirers.
   - Completion rate, on-time rate, offer win rate, rehires, rating and Trust Score.
   - Vetted skills, courses finished and live gigs.

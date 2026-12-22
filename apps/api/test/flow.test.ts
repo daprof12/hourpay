@@ -79,6 +79,7 @@ describe("Hourpay MVP end-to-end", () => {
   it("onboards a hirer and a worker with NIN + active liveness", async () => {
     hirer = await onboard("08031234567", "device-hirer-0001", "Chioma Okafor");
     worker = await onboard("08097654321", "device-worker-001", "Tunde Adebayo");
+    await call(hirer, "PUT", "/v1/me/whatsapp-alerts", { on: true });
   });
 
   it("a failed face check does not unlock anything", async () => {

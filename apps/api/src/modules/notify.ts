@@ -25,7 +25,8 @@ export interface Prefs {
   push: boolean; chat: boolean; sms: boolean; whatsapp: boolean; quietStart: number; quietEnd: number;
   autoApply: boolean; autoMinRateKobo: number | null; autoMaxKm: number; autoEscrowOnly: boolean; autoDailyCap: number;
 }
-const DEFAULTS: Prefs = { push: true, chat: true, sms: false, whatsapp: true, quietStart: 22, quietEnd: 6, autoApply: false, autoMinRateKobo: null, autoMaxKm: 10, autoEscrowOnly: true, autoDailyCap: 5 };
+/** WhatsApp is off until the person says yes (Meta needs opt-in); the app asks once after sign-up. */
+const DEFAULTS: Prefs = { push: true, chat: true, sms: false, whatsapp: false, quietStart: 22, quietEnd: 6, autoApply: false, autoMinRateKobo: null, autoMaxKm: 10, autoEscrowOnly: true, autoDailyCap: 5 };
 
 export async function getPrefs(q: Q, userId: string): Promise<Prefs> {
   const r = await q.one(`SELECT * FROM notification_prefs WHERE user_id=$1`, [userId]);
@@ -266,7 +267,9 @@ export function notifyRoutes(app: FastifyInstance, db: Db) {
     const p = await getPrefs(db, req.user!.id);
     const devices = await db.one(`SELECT count(*)::int AS n FROM push_subscriptions WHERE user_id=$1`, [req.user!.id]);
     const skills = await db.query(`SELECT ws.category, c.name, ws.rate_kobo, ws.radius_km FROM worker_skills ws JOIN categories c ON c.slug=ws.category WHERE ws.user_id=$1 ORDER BY c.name`, [req.user!.id]);
-    return { ...p, pushDevices: devices.n, jobAlertsPerHour: JOB_ALERTS_PER_HOUR, skills: skills.map((s) => ({ category: s.category, name: s.name, rateKobo: Number(s.rate_kobo), radiusKm: s.radius_km })) };
+    // A saved row means they have answered: the WhatsApp question, or the settings page, which has the same switch.
+    const asked = !!(await db.one(`SELECT 1 AS x FROM notification_prefs WHERE user_id=$1`, [req.user!.id]));
+    return { ...p, whatsappAsked: asked, pushDevices: devices.n, jobAlertsPerHour: JOB_ALERTS_PER_HOUR, skills: skills.map((s) => ({ category: s.category, name: s.name, rateKobo: Number(s.rate_kobo), radiusKm: s.radius_km })) };
   });
 
   app.put("/v1/me/alert-prefs", { preHandler: requireUser }, async (req) => {
@@ -283,6 +286,17 @@ export function notifyRoutes(app: FastifyInstance, db: Db) {
                                      WHEN $12::boolean THEN notification_prefs.whatsapp_opted_in_at ELSE NULL END,
          updated_at=now()`,
       [req.user!.id, b.push, b.chat, b.sms, b.quietStart, b.quietEnd, b.autoApply, b.autoMinRateKobo, b.autoMaxKm, b.autoEscrowOnly, b.autoDailyCap, b.whatsapp ?? null]);
+    return getPrefs(db, req.user!.id);
+  });
+
+  /** The answer to "Get job alerts and updates on WhatsApp?". Leaves every other alert setting alone. */
+  app.put("/v1/me/whatsapp-alerts", { preHandler: requireUser }, async (req) => {
+    const { on } = z.object({ on: z.boolean() }).parse(req.body);
+    await db.query(
+      `INSERT INTO notification_prefs (user_id, whatsapp, whatsapp_opted_in_at) VALUES ($1, $2::boolean, CASE WHEN $2::boolean THEN now() END)
+       ON CONFLICT (user_id) DO UPDATE SET whatsapp=$2::boolean, updated_at=now(),
+         whatsapp_opted_in_at = CASE WHEN $2::boolean THEN COALESCE(notification_prefs.whatsapp_opted_in_at, now()) END`,
+      [req.user!.id, on]);
     return getPrefs(db, req.user!.id);
   });
 
