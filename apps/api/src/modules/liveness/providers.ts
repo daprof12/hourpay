@@ -102,7 +102,7 @@ export class DojahProvider implements LivenessProvider {
   async decideFrame(nonce: string, image: string, ctx: { ninSealed: string | null }): Promise<ProviderResult> {
     const bytes = Buffer.from(image.replace(/^data:image\/\w+;base64,/, ""), "base64").length;
     if (bytes < 2_000) return { nonce, providerRef: "dojah_noframe", isLive: false, matchScore: 0, injectionDetected: false };
-    if (!ctx.ninSealed) throw new ApiError(409, "nin_required", "Verify your NIN first");
+    if (!ctx.ninSealed) throw new ApiError(409, "nin_required", "Verify your ID first");
     const m = await matchSelfie(openNin(ctx.ninSealed), image);
     return { nonce, providerRef: m.ref, isLive: true, matchScore: m.score, injectionDetected: false };
   }

@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Loading } from "../Loading";
 import { BackButton } from "../Back";
-import { api, ApiError, fixedGross, naira, price, when, type PayType } from "../api";
+import { amountText, api, ApiError, areaExample, RegionWord, currencyWord, fixedGross, koboOf, moneyIn, moneySteps, naira, price, symbolOf, when, type PayType } from "../api";
 import { AddMoney } from "../PayIn";
 import { useApp, usePosition } from "../App";
 import type { Job } from "./Worker";
+import { CountryNote } from "../Country";
 import { useLocationSearch, useStates } from "../Location";
 import { MarketPulse } from "../Insights";
 import { SkillPicker, catOptions } from "../Skills";
@@ -22,7 +24,8 @@ interface Category { slug: string; name: string; group: string; highSafety: bool
 interface Offer { id: string; workerId: string; workerName: string; avatarUrl?: string | null; kycLevel: number; vettedUntil: string | null; shiftsDone: number; jobsDone: number; rating: number | null; reviews: number; handle: string | null; rateKobo: number; deltaKobo: number; round: number; lastActor: string; status: string; expiresAt: string; countersLeft: number; yourTurn: boolean; trust: TrustChipData | null; fit?: { score: number; reasons: string[] }; trainedByYou?: boolean }
 
 export function PostJob() {
-  const { toast } = useApp();
+  const { toast, me } = useApp();
+  const steps = moneySteps();
   const fees = useFees();
   const nav = useNavigate();
   const pos = usePosition();
@@ -34,7 +37,7 @@ export function PostJob() {
   const [drafting, setDrafting] = useState(false);
   const [f, setF] = useState({
     category: params.get("category") ?? "electrician", customSkill: params.get("skill") ?? "", title: "", description: "", aiDrafted: false, area: "", address: "",
-    state: "", city: "", rateKobo: Number(params.get("rate")) || 3000_00, hoursPerDay: 6, days: 1, headcount: 1, paymentRule: "auto", startsAt: tomorrow9(), vettedOnly: false,
+    state: "", city: "", rateKobo: Number(params.get("rate")) || steps.startRate, hoursPerDay: 6, days: 1, headcount: 1, paymentRule: "auto", startsAt: tomorrow9(), vettedOnly: false,
     payType: "hourly" as PayType,
     paymentMethod: "wallet" as "wallet" | "cash" | "transfer",
     workMode: (params.get("work") === "remote" ? "remote" : "onsite") as "onsite" | "remote",
@@ -71,18 +74,18 @@ export function PostJob() {
   const remote = f.workMode === "remote";
   // Remote: only skills that can be done online (never home, family, driving or security work).
   const canRemote = isCustom || !!cat?.remoteOk;
-  const hourFloor = cat?.rateFloorKobo ?? 400_00;
+  const hourFloor = cat?.rateFloorKobo ?? steps.fallbackFloor;
   const fixed = f.payType === "fixed";
   const hours = f.hoursPerDay * f.days;
   // A fixed price can't work out below the hourly floor for the hours expected (same rule as the server).
   const floor = fixed ? Math.ceil((hourFloor * hours) / 100) * 100 : hourFloor;
-  const stepKobo = fixed ? 1000_00 : 100_00;
+  const stepKobo = fixed ? steps.fixed : steps.hour;
   const [rateText, setRateText] = useState("");
   const setRate = (k: number) => { set("rateKobo", k); setRateText(""); };
   /** Switching keeps the money about the same: hourly × hours ⇄ price ÷ hours. */
   function setPayType(t: PayType) {
     if (t === f.payType) return;
-    const k = t === "fixed" ? Math.ceil((f.rateKobo * hours) / 500_00) * 500_00 : Math.max(hourFloor, Math.round(f.rateKobo / hours / 100_00) * 100_00);
+    const k = t === "fixed" ? Math.ceil((f.rateKobo * hours) / steps.roundFixed) * steps.roundFixed : Math.max(hourFloor, Math.round(f.rateKobo / hours / steps.hour) * steps.hour);
     setF((x) => ({ ...x, payType: t, rateKobo: k }));
     setRateText("");
   }
@@ -96,7 +99,8 @@ export function PostJob() {
   // Cash/transfer job saved but the wallet couldn't cover the fee: show the hirer's Hourpay account to transfer it to.
   // Wallet first: if it can't cover the job (or a cash job's service fee), add just the difference, then it's funded on return.
   const [awaitingFee, setAwaitingFee] = useState<{ jobId: string; feeKobo: number; fee: boolean } | null>(null);
-  const overCap = direct && dayHand > 50_000_00;
+  const capKobo = me?.limits.cashDailyCapKobo ?? 50_000_00;
+  const overCap = direct && dayHand > capKobo;
 
   async function draft() {
     setDrafting(true);
@@ -162,7 +166,7 @@ export function PostJob() {
             <button aria-pressed={!remote} onClick={() => set("workMode", "onsite")}>On-site · at a place</button>
             <button aria-pressed={remote} onClick={() => setF((x) => ({ ...x, workMode: "remote", paymentMethod: "wallet" }))}>Remote · online</button>
           </div>
-          {remote && <p className="muted small">Remote jobs reach workers with this skill anywhere in Nigeria. There's no address or door check: the worker clocks in online and sends a work log you approve before they're paid. Paid through the Hourpay wallet only.</p>}
+          {remote && <p className="muted small">Remote jobs reach workers with this skill anywhere in your country. There's no address or door check: the worker clocks in online and sends a work log you approve before they're paid. Paid through the Hourpay wallet only.</p>}
           {remote && !canRemote && cat && <p className="banner warn">{cat.name} is on-site work. Pick a skill that can be done online (design, writing, tech, admin, tutoring…), or switch to On-site.</p>}
           {hw ? (
             <label className="field"><span>Which of {hw.name}'s skills?</span>
@@ -212,12 +216,12 @@ export function PostJob() {
       {step === 2 && (
         <div className="card stack">
           {!remote && <>
-          <label className="field"><span>Area (shown to workers)</span><input className="input" value={f.area} onChange={(e) => set("area", e.target.value)} placeholder="e.g. Lekki Phase 1" /></label>
+          <label className="field"><span>Area (shown to workers)</span><input className="input" value={f.area} onChange={(e) => set("area", e.target.value)} placeholder={areaExample()} /></label>
           <label className="field"><span>Exact address (private until you confirm a worker)</span><input className="input" value={f.address} onChange={(e) => set("address", e.target.value)} placeholder="House number, street, landmark" /></label>
           </>}
           {remote && <p className="small"><span className="chip remote">Remote</span> Your state and city are only used for Hourpay's reports. Workers see "Remote".</p>}
           <div className="grid2">
-            <label className="field"><span>State</span>
+            <label className="field"><span>{RegionWord()}</span>
               <select className="input" value={f.state} onChange={(e) => setF((x) => ({ ...x, state: e.target.value, city: "" }))}>
                 <option value="">Choose…</option>
                 {states.map((x) => <option key={x.state} value={x.state}>{x.state}</option>)}
@@ -249,10 +253,10 @@ export function PostJob() {
           <span className="field-label">{fixed ? `Price for the whole job${f.headcount > 1 ? " (each worker)" : ""}` : "Rate per hour"}</span>
           <div className="money-field">
             <button aria-label={`Decrease ${naira(stepKobo)}`} onClick={() => setRate(Math.max(floor, f.rateKobo - stepKobo))}>−</button>
-            <input className="val mono" inputMode="numeric" aria-label={fixed ? "Price for the whole job in naira" : "Rate per hour in naira"}
+            <input className="val mono" inputMode="decimal" aria-label={`${fixed ? "Price for the whole job" : "Rate per hour"} in ${currencyWord()}`}
               value={rateText || naira(f.rateKobo)}
               onFocus={(e) => { setRateText(String(f.rateKobo / 100)); requestAnimationFrame(() => e.target.select()); }}
-              onChange={(e) => { const d = e.target.value.replace(/[^\d]/g, "").slice(0, 7); setRateText(d || "0"); if (d) set("rateKobo", Number(d) * 100); }}
+              onChange={(e) => { const d = amountText(e.target.value); setRateText(d || "0"); if (d) set("rateKobo", koboOf(d)); }}
               onBlur={() => { setRate(Math.max(floor, f.rateKobo)); }} />
             <button aria-label={`Increase ${naira(stepKobo)}`} onClick={() => setRate(f.rateKobo + stepKobo)}>+</button>
           </div>
@@ -266,7 +270,7 @@ export function PostJob() {
           </div>
           {hw && !hw.acceptsCash && <p className="small muted">{hw.name} only takes jobs paid through the Hourpay wallet.</p>}
           {hwSkill && <p className="small muted">{hw!.name} asks {naira(hwSkill.rateKobo, { perHour: true })} for {hwSkill.categoryName.toLowerCase()}.{f.payType === "hourly" && f.rateKobo < hwSkill.rateKobo ? " Offering less is fine, but they may counter." : ""}</p>}
-          {direct && <p className="small muted">You pay the worker yourself. Hourpay's {pctText(fees.employerPct)} service fee (<span className="mono">{naira(fee)}</span>) is paid now, from your wallet or by a transfer to your Hourpay account. Days that don't happen are refunded to your wallet.</p>}
+          {direct && <p className="small muted">You pay the worker yourself. Hourpay's {pctText(fees.employerPct)} service fee (<span className="mono">{naira(fee)}</span>) is paid now, from your wallet{me?.country.code === "GH" ? "" : " or by a transfer to your Hourpay account"}. Days that don't happen are refunded to your wallet.</p>}
           {!direct && <label className="field"><span>When should workers be paid?</span>
             <select className="input" value={f.paymentRule} onChange={(e) => set("paymentRule", e.target.value)}>
               <option value="auto">Auto-pay 24 h after each shift (unless I dispute)</option>
@@ -282,7 +286,7 @@ export function PostJob() {
           {direct ? (
             <>
               <p className="banner warn small">No escrow: at the end of each day you pay the worker <b className="mono">{naira(dayHand)}</b>{f.headcount > 1 ? " each" : ""} for a full day by {f.paymentMethod}, then tap "I've paid" and they confirm. If a worker reports they weren't paid and it's confirmed, it counts against you, and after two you can only pay through the wallet. Hourpay can't recover money paid outside the app.</p>
-              {overCap && <p className="err small">Cash and transfer are for days up to ₦50,000 per worker. Use the Hourpay wallet for this job.</p>}
+              {overCap && <p className="err small">Cash and transfer are for days up to {naira(capKobo)} per worker. Use the Hourpay wallet for this job.</p>}
             </>
           ) : <p className="muted small">Money is held in escrow and only released for {fixed ? "approved days" : "approved hours"}. Unused money comes back to your wallet.</p>}
           {awaitingFee && (
@@ -472,11 +476,11 @@ function Offers({ job, onChange }: { job: MyJob; onChange: () => void }) {
     } finally { setBusy(null); }
   }
 
-  if (!offers) return <p className="muted small">Loading offers…</p>;
+  if (!offers) return <Loading as="lines" />;
   const order = (o: Offer) => (o.status === "pending" && o.yourTurn ? 0 : o.status === "pending" ? 1 : o.status === "accepted" ? 2 : 3);
   // The server sends best fit first; keep that order within each group.
   const list = [...offers].sort((a, b) => order(a) - order(b));
-  const counterKobo = Number(counterText.replace(/\D/g, "")) * 100;
+  const counterKobo = koboOf(counterText);
 
   return (
     <div className="offers">
@@ -526,8 +530,8 @@ function Offers({ job, onChange }: { job: MyJob; onChange: () => void }) {
               {pending && open && !blockedVplus && o.yourTurn && countering === o.id && (
                 <form className="stack-sm" onSubmit={(e) => { e.preventDefault(); if (counterKobo > 0) respond(o, "counter", counterKobo); }}>
                   <label className="field"><span>Your counter {fixed ? "(price for the whole job)" : "(per hour)"}</span>
-                    <div className="money-input"><span>₦</span><input className="input mono" inputMode="numeric" autoFocus value={counterText}
-                      onChange={(e) => setCounterText(e.target.value.replace(/\D/g, "").slice(0, 7))} aria-label="Counter amount in naira" /></div>
+                    <div className="money-input"><span>{symbolOf()}</span><input className="input mono" inputMode="decimal" autoFocus value={counterText}
+                      onChange={(e) => setCounterText(amountText(e.target.value))} aria-label={`Counter amount in ${currencyWord()}`} /></div>
                   </label>
                   <p className="small muted">{first} asked {price(o.rateKobo, job.payType)}; you posted {price(job.rateKobo, job.payType)}. {o.countersLeft - 1 > 0 ? `${o.countersLeft - 1} more counter${o.countersLeft - 1 === 1 ? "" : "s"} after this.` : "This is the last counter."}</p>
                   <div className="offer-actions">
@@ -601,7 +605,7 @@ export function NearbyWorkers() {
   const toggle = (c: WorkerChip) => setOn((s) => { const n = new Set(s); n.has(c) ? n.delete(c) : n.add(c); return n; });
   useEffect(() => { api<Category[]>("GET", "/v1/categories").then(setCats); }, []);
   const extra = [category && `category=${category}`, vettedOnly && "vettedOnly=true"].filter(Boolean).join("&");
-  const { data, problem, bar, needed, prefs } = useLocationSearch<{ workers: NearbyWorker[] }>("/v1/workers/nearby", extra);
+  const { data, problem, bar, needed, prefs, view } = useLocationSearch<{ workers: NearbyWorker[] }>("/v1/workers/nearby", extra);
   const all = data?.workers;
   // Vetted is filtered on the server (it changes the order); the rest filter what's already loaded.
   const workers = all?.filter((w) =>
@@ -611,11 +615,12 @@ export function NearbyWorkers() {
     (!on.has("rehired") || (w.trust?.rehired ?? 0) > 0) &&
     (!on.has("experienced") || w.jobsDone >= 5) &&
     (!on.has("near") || (w.distanceM !== undefined && w.distanceM <= 5_000)));
-  const chips: WorkerChip[] = [...(prefs?.mode === "areas" ? [] : (["near"] as WorkerChip[])), "vplus", "rated", "trusted", "rehired", "experienced"];
+  const chips: WorkerChip[] = [...(prefs?.mode === "areas" || !view.local ? [] : (["near"] as WorkerChip[])), "vplus", "rated", "trusted", "rehired", "experienced"];
   const km = (m?: number) => (m === undefined ? "" : m < 1000 ? "under 1 km" : `~${(m / 1000).toFixed(m < 10_000 ? 1 : 0)} km`);
   return (
     <section>
-      <div className="page-head"><h1>Workers {prefs?.mode === "areas" ? "in your areas" : "near you"}</h1>{bar}</div>
+      <div className="page-head"><h1>Workers {!view.local ? `in ${view.name}` : prefs?.mode === "areas" ? "in your areas" : "near you"}</h1>{bar}</div>
+      <CountryNote what="workers" />
       <SkillPicker options={catOptions(cats)} value={category} onChange={setCategory} allLabel="All trades" />
       <div className="filter-chips" role="group" aria-label="Filter workers">
         <button className="fchip" aria-pressed={vettedOnly} onClick={() => setVettedOnly((v) => !v)}>Vetted only</button>
@@ -624,12 +629,12 @@ export function NearbyWorkers() {
       </div>
       {needed}
       {problem && !needed && <p className="err">{problem.title}</p>}
-      {!workers && !problem && <div className="skeleton-list"><div /><div /></div>}
+      {!workers && !problem && <Loading as="cards" n={2} />}
       {!!all?.length && workers?.length === 0 && <div className="empty"><h3>No workers match these filters</h3><p className="muted">Turn a filter off to see more.</p></div>}
       {all?.length === 0 && (
         <div className="empty">
-          <h3>No verified workers {prefs?.mode === "areas" ? "in these areas" : "this close"} yet</h3>
-          <p className="muted">Post the job anyway: we notify workers as they come online. {prefs?.mode === "areas" ? "Or add more areas." : "Or try a bigger distance."}</p>
+          <h3>No verified workers {!view.local ? `in ${view.name}` : prefs?.mode === "areas" ? "in these areas" : "this close"} yet</h3>
+          {view.local && <p className="muted">Post the job anyway: we notify workers as they come online. {prefs?.mode === "areas" ? "Or add more areas." : "Or try a bigger distance."}</p>}
         </div>
       )}
       <div className="list">
@@ -642,7 +647,7 @@ export function NearbyWorkers() {
               <div className="small">📍 {w.city}, {w.state}{w.distanceM !== undefined && <> · <span className="mono">{km(w.distanceM)}</span></>}</div>
             </div>
             <div className="right">
-              <div className="mono strong">{naira(w.rateKobo, { perHour: true })}</div>
+              <div className="mono strong">{moneyIn(view.code)(w.rateKobo, { perHour: true })}</div>
               <Link className="btn primary sm" to={`/hire/new?worker=${w.id.split(":")[0]}&category=${w.category}&rate=${w.rateKobo}`}>Hire</Link>
             </div>
           </div>

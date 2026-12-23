@@ -5,13 +5,16 @@ import type { Db, Q } from "../db.js";
 import { config } from "../config.js";
 import { reviewable } from "./reviews.js";
 import { rescheduleView } from "./reschedule.js";
-import { ApiError, bad, bps, conflict, forbidden, haversineM, naira, notFound } from "../lib/util.js";
+import { ApiError, hasPhone, bad, bps, conflict, forbidden, haversineM, notFound } from "../lib/util.js";
 import { mediaFor } from "./media.js";
 import { requireUser } from "./auth.js";
 import { assure } from "./liveness/policy.js";
 import { acceptRisk } from "./liveness/risk.js";
 import { draftJob } from "./ai.js";
 import { engEscrow, jobEscrow, post, userAvail, type Line } from "./ledger.js";
+import { assertSameCountry, browseCountry, countryClosed, countryName, countryOf, hasPlaces, HOME, requireWorkOpen, workOpen } from "../lib/countries.js";
+import { rulesFor } from "../lib/rules.js";
+import { amountsFor, floorFor, money } from "../lib/money.js";
 import { findCity, isState, nearestPlace } from "../lib/ngLocations.js";
 import { resolveSearch } from "./locations.js";
 import { ensureHandle } from "./profiles.js";
@@ -29,11 +32,11 @@ import { assertNoClash, blockText, bookedBlocks, clashMessage, findClash, jobBlo
 /** What one worker is paid for the whole job, before fees. Fixed price: the price, as the sum of equal daily shares. */
 export const grossKobo = (rateKobo: number, hoursPerDay: number, days: number, payType = "hourly") =>
   payType === "fixed" ? perShiftKobo(rateKobo, days) * days : Math.round(rateKobo * hoursPerDay * days);
-/** Lowest rate allowed: the hourly floor, or for a fixed price the floor × the hours the hirer expects (whole naira). */
+/** Lowest rate allowed: the hourly floor, or for a fixed price the floor × the hours the hirer expects (whole naira or cedis). */
 export const minRateKobo = (floorKobo: number, payType: string, hoursPerDay: number, days: number) =>
   payType === "fixed" ? Math.ceil((floorKobo * hoursPerDay * days) / 100) * 100 : floorKobo;
-const belowFloor = (min: number, payType: string) => bad(payType === "fixed"
-  ? `That price is below the minimum wage floor for these hours (at least ₦${(min / 100).toLocaleString("en-NG")})`
+const belowFloor = (min: number, payType: string, country: string) => bad(payType === "fixed"
+  ? `That price is below the minimum wage floor for these hours (at least ${money(min, country)})`
   : "That rate is below the minimum wage floor");
 export const withEmployerFee = (gross: number, fees: Fees = feesOf()) => gross + bps(gross, fees.employerBps);
 
@@ -44,10 +47,12 @@ export function costPreview(rateKobo: number, hoursPerDay: number, days: number,
 }
 
 async function requireKyc(q: Q, userId: string, level = 1) {
-  const u = await q.one(`SELECT kyc_level FROM users WHERE id=$1`, [userId]);
+  const u = await q.one(`SELECT kyc_level, country FROM users WHERE id=$1`, [userId]);
+  if (u && !workOpen(u.country)) throw countryClosed(u.country);
   if ((u?.kyc_level ?? 0) < level) {
-    throw new ApiError(403, "kyc_required", "Verify your NIN and complete a face check first", { requiredLevel: level });
+    throw new ApiError(403, "kyc_required", "Verify your ID and complete a face check first", { requiredLevel: level });
   }
+  return u.country as string;
 }
 
 /**
@@ -68,8 +73,8 @@ const placeOf = (j: any) => (j.state && j.city ? { state: j.state as string, cit
 const trustChip = (t: Trust | undefined) => (t ? { score: t.score, rehired: t.rehired, level: t.level } : null);
 
 /** Where an offer stands: whose turn it is, how many counters are left and when it lapses. */
-export const negotiation = (o: any, viewer: "worker" | "hirer") => ({
-  round: o.round, maxRounds: config.maxCounterRounds, countersLeft: Math.max(0, config.maxCounterRounds - o.round),
+export const negotiation = (o: any, viewer: "worker" | "hirer", country = HOME) => ({
+  round: o.round, maxRounds: rulesFor(country).maxCounterRounds, countersLeft: Math.max(0, rulesFor(country).maxCounterRounds - o.round),
   yourTurn: o.status === "pending" && o.last_actor !== viewer, expiresAt: o.expires_at,
 });
 
@@ -88,7 +93,7 @@ function paymentView(j: any) {
 function jobView(j: any, opts: { revealAddress: boolean; distanceM?: number; hirerTrust?: Trust; cashRecord?: { paid: number; of: number } }) {
   return {
     payment: paymentView(j),
-    id: j.id, hirerId: j.hirer_id, category: j.category, categoryName: j.category_name, highSafety: j.high_safety,
+    id: j.id, hirerId: j.hirer_id, country: j.country, countryName: countryName(j.country), category: j.category, categoryName: j.category_name, highSafety: j.high_safety,
     custom: j.category === "custom", // a skill that isn't on Hourpay's list yet; categoryName is the hirer's wording
     title: j.title, description: j.description, aiDrafted: j.ai_drafted, area: j.area, ...placeOf(j), proofRequired: !!j.proof_required,
     address: opts.revealAddress ? j.address : null, lat: opts.revealAddress ? j.lat : null, lng: opts.revealAddress ? j.lng : null,
@@ -128,10 +133,11 @@ const verifiedPlusError = (forHirer: boolean) => new ApiError(403, "verified_plu
  * and by auto-apply (opts.auto), so both go through the same checks: ID, vetting, Verified+, cash rules, face check.
  */
 export async function makeOffer(db: Db, u: { id: string; deviceId: string }, jobId: string, rateKobo?: number, opts: { auto?: boolean } = {}) {
-  await requireKyc(db, u.id);
+  const country = await requireKyc(db, u.id);
   const j = await db.one(`${JOB_SELECT} WHERE j.id=$1`, [jobId]);
   if (!j || j.status !== "live") throw notFound("Job");
   if (j.hirer_id === u.id) throw bad("You can't apply to your own job");
+  assertSameCountry(country, j.country, "This job");
   if (j.invited_worker_id && j.invited_worker_id !== u.id) throw notFound("Job");
   const blocked = await db.one(`SELECT 1 FROM user_blocks WHERE (blocker_id=$1 AND blocked_id=$2) OR (blocker_id=$2 AND blocked_id=$1)`, [u.id, j.hirer_id]);
   if (blocked) throw notFound("Job");
@@ -150,20 +156,20 @@ export async function makeOffer(db: Db, u: { id: string; deviceId: string }, job
   await assure(db, u, j.high_safety ? "accept_high_safety" : "send_offer", opts.auto ? { newDevice: false } : {});
   const rate = rateKobo ?? Number(j.rate_kobo);
   const cat = await db.one(`SELECT rate_floor_kobo FROM categories WHERE slug=$1`, [j.category]);
-  const min = minRateKobo(Number(cat.rate_floor_kobo), j.pay_type, Number(j.hours_per_day), j.days);
-  if (rate < min) throw belowFloor(min, j.pay_type);
+  const min = minRateKobo(floorFor(cat.rate_floor_kobo, j.country), j.pay_type, Number(j.hours_per_day), j.days);
+  if (rate < min) throw belowFloor(min, j.pay_type, j.country);
   const existing = await db.one(`SELECT id FROM offers WHERE job_id=$1 AND worker_id=$2`, [j.id, u.id]);
   if (existing) throw conflict("offer_exists", "You already made an offer on this job");
   const o = await db.one(
     `INSERT INTO offers (job_id, worker_id, rate_kobo, last_actor, expires_at, auto)
      VALUES ($1,$2,$3,'worker', now() + make_interval(mins => $4), $5) RETURNING *`,
-    [j.id, u.id, rate, config.offerTtlMin, !!opts.auto],
+    [j.id, u.id, rate, rulesFor(j.country).offerTtlMin, !!opts.auto],
   );
   const w = await db.one(`SELECT name FROM users WHERE id=$1`, [u.id]);
   await notify(db, j.hirer_id, {
     kind: "offer", ref: `offer:${o.id}:0`,
     title: `New offer on "${j.title}"`,
-    body: `${shortWorkerName(w?.name ?? "A worker")} ${rate === Number(j.rate_kobo) ? "accepted your rate" : `offered ₦${(rate / 100).toLocaleString("en-NG")}${j.pay_type === "fixed" ? "" : "/h"}`}. Answer before it expires.`,
+    body: `${shortWorkerName(w?.name ?? "A worker")} ${rate === Number(j.rate_kobo) ? "accepted your rate" : `offered ${money(rate, j.country)}${j.pay_type === "fixed" ? "" : "/h"}`}. Answer before it expires.`,
     link: "/hire",
   });
   return { id: o.id, rateKobo: Number(o.rate_kobo), status: o.status, isCounter: rate !== Number(j.rate_kobo), auto: !!opts.auto };
@@ -203,7 +209,7 @@ async function confirmEngagement(q: Q, offerId: string, actor: "hirer" | "worker
       // The agreed rate is above what was funded: the difference comes from the wallet. Say exactly how much to transfer.
       const short = Number((e.extra as any)?.shortByKobo ?? need - slot);
       const h = await q.one(`SELECT name FROM users WHERE id=$1`, [job.hirer_id]);
-      throw conflict("needs_topup", `This rate needs ₦${((need - slot) / 100).toLocaleString("en-NG")} more than you funded. Add ₦${(short / 100).toLocaleString("en-NG")} to your wallet, then accept`,
+      throw conflict("needs_topup", `This rate needs ${money(need - slot, job.country)} more than you funded. Add ${money(short, job.country)} to your wallet, then accept`,
         { needKobo: need - slot, shortByKobo: short, payIn: await payInAccount(q, job.hirer_id) });
     }
     throw e;
@@ -224,10 +230,11 @@ async function confirmEngagement(q: Q, offerId: string, actor: "hirer" | "worker
 export function marketplaceRoutes(app: FastifyInstance, db: Db) {
   app.post("/v1/jobs/ai-draft", { preHandler: requireUser }, async (req) => {
     const b = z.object({ category: z.string(), customSkill: z.string().optional(), prompt: z.string().trim().min(5).max(1000), area: z.string().max(80).optional() }).parse(req.body);
-    if (b.category === "custom") return draftJob({ categoryName: cleanCustomSkill(b.customSkill ?? ""), prompt: b.prompt, area: b.area });
+    const area = [b.area, countryName(await countryOf(db, req.user!.id))].filter(Boolean).join(", ");
+    if (b.category === "custom") return draftJob({ categoryName: cleanCustomSkill(b.customSkill ?? ""), prompt: b.prompt, area });
     const cat = await db.one(`SELECT * FROM categories WHERE slug=$1`, [b.category]);
     if (!cat) throw bad("Unknown category");
-    return draftJob({ categoryName: cat.name, prompt: b.prompt, area: b.area });
+    return draftJob({ categoryName: cat.name, prompt: b.prompt, area });
   });
 
   app.post("/v1/jobs", { preHandler: requireUser }, async (req) => {
@@ -276,8 +283,13 @@ export type NewJob = {
   paymentMethod: "wallet" | "cash" | "transfer"; inviteWorkerId?: string; workMode: "onsite" | "remote"; gigId?: string;
 };
 
+/** Where a remote job sits in reports when we don't know where its hirer is: the main city. */
+const MIDDLE: Record<string, { lat: number; lng: number }> = { NG: { lat: 6.5244, lng: 3.3792 }, GH: { lat: 5.545, lng: -0.207 } };
+
 /** Saves a draft job after every check. Used by Post a job, and by buying a worker's gig listing. */
 export async function createJob(db: Db, u: { id: string; deviceId: string }, b: NewJob) {
+    const country = await requireWorkOpen(db, u.id);
+    const fees = rulesFor(country).fees;
     const remote = b.workMode === "remote";
     if (remote) {
       // Online work: nowhere to go, so no address, no cash and no door checks. A city is kept for reports only.
@@ -293,9 +305,10 @@ export async function createJob(db: Db, u: { id: string; deviceId: string }, b: 
       if (b.inviteWorkerId === u.id) throw bad("You can't hire yourself");
       if (b.category === "custom") throw bad("Pick one of this worker's skills");
       const w = await db.one(
-        `SELECT u.kyc_level, u.status, c.high_safety FROM users u JOIN worker_skills ws ON ws.user_id=u.id AND ws.category=$2 JOIN categories c ON c.slug=ws.category
+        `SELECT u.kyc_level, u.status, u.country, c.high_safety FROM users u JOIN worker_skills ws ON ws.user_id=u.id AND ws.category=$2 JOIN categories c ON c.slug=ws.category
           WHERE u.id=$1`, [b.inviteWorkerId, b.category]);
       if (!w || w.status !== "active" || w.kyc_level < 1) throw bad("This worker doesn't offer that skill on Hourpay");
+      assertSameCountry(await countryOf(db, u.id), w.country, "This worker");
       if (needsVerifiedPlus(w.high_safety, w.kyc_level)) throw verifiedPlusError(true);
       if (isDirect(b.paymentMethod)) {
         const ok = await db.one(`SELECT accepts_cash FROM users WHERE id=$1`, [b.inviteWorkerId]);
@@ -319,44 +332,45 @@ export async function createJob(db: Db, u: { id: string; deviceId: string }, b: 
     if (!cat) throw bad("Unknown or retired skill");
     if (remote && cat.high_safety) throw bad("Home, family, driving and security work can't be remote");
     if (remote && b.category !== "custom" && !cat.remote_ok) throw bad(`${cat.name} is on-site work. Choose On-site, or a skill that can be done online`);
-    const floor = Number(cat.rate_floor_kobo);
+    const floor = floorFor(cat.rate_floor_kobo, country);
     if (b.payType === "fixed") {
       // A fixed price still can't work out below the hourly floor for the hours the hirer expects.
       const min = minRateKobo(floor, "fixed", b.hoursPerDay, b.days);
-      if (b.rateKobo < min) throw bad(`For ${b.hoursPerDay} h × ${b.days} day${b.days > 1 ? "s" : ""}, the price can't be below ₦${(min / 100).toLocaleString("en-NG")} (₦${floor / 100}/h minimum wage floor)`);
-    } else if (b.rateKobo < floor) throw bad(`Rate can't be below ₦${floor / 100}/h (minimum wage floor)`);
+      if (b.rateKobo < min) throw bad(`For ${b.hoursPerDay} h × ${b.days} day${b.days > 1 ? "s" : ""}, the price can't be below ${money(min, country)} (${money(floor, country)}/h minimum wage floor)`);
+    } else if (b.rateKobo < floor) throw bad(`Rate can't be below ${money(floor, country)}/h (minimum wage floor)`);
     if (isDirect(b.paymentMethod)) {
       // Cash/transfer: paid day by day, no escrow, so it's kept to smaller days and to hirers who pay.
       b.paymentRule = "daily";
-      const day = directSplit(shiftAmounts(b.rateKobo, Math.round(b.hoursPerDay * 60), b.payType, b.days));
-      if (day.hirerPaysKobo > CASH.dailyCapKobo) throw bad(`Cash and transfer are for days up to ₦${(CASH.dailyCapKobo / 100).toLocaleString("en-NG")} per worker. Use the Hourpay wallet for this job`);
+      const day = directSplit(shiftAmounts(b.rateKobo, Math.round(b.hoursPerDay * 60), b.payType, b.days, fees));
+      const cap = amountsFor(country).cashDailyCapKobo;
+      if (day.hirerPaysKobo > cap) throw bad(`Cash and transfer are for days up to ${money(cap, country)} per worker. Use the Hourpay wallet for this job`);
       if ((await cashRecordFor(db, [u.id])).get(u.id)?.blocked) throw conflict("cash_blocked", "Workers reported not being paid on your earlier jobs. Pay through the Hourpay wallet");
     }
-    if (/(\+?234|0)[789][01]\d{8}|https?:\/\//.test(`${b.title} ${b.description}`)) {
+    if (hasPhone(`${b.title} ${b.description}`) || /https?:\/\//.test(`${b.title} ${b.description}`)) {
       throw bad("Remove phone numbers and links from the description. Contact details are shared after you confirm a worker");
     }
     // State/city: what the hirer picked (validated), else the nearest known city to the pin.
-    if (b.state && !isState(b.state)) throw bad("Unknown state");
+    if (b.state && !isState(b.state, country)) throw bad(isState(b.state) ? "Choose a place in your own country" : "Unknown state");
     if (b.state && b.city && !findCity(b.state, b.city)) throw bad("Unknown city for that state");
     // No GPS pin? Then a state + city is required and the job sits at that city's centre point.
     let { lat, lng } = b;
     if (remote && (lat === undefined || lng === undefined) && !(b.state && b.city)) {
       const home = await db.one(`SELECT base_lat, base_lng FROM users WHERE id=$1`, [u.id]);
-      ({ lat, lng } = home?.base_lat != null ? { lat: Number(home.base_lat), lng: Number(home.base_lng) } : { lat: 6.5244, lng: 3.3792 }); // reports only
+      ({ lat, lng } = home?.base_lat != null ? { lat: Number(home.base_lat), lng: Number(home.base_lng) } : MIDDLE[country] ?? MIDDLE[HOME]); // reports only
     }
     if (lat === undefined || lng === undefined) {
       const c = b.state && b.city ? findCity(b.state, b.city) : undefined;
       if (!c) throw bad("Turn on location, or choose the job's state and city");
       ({ lat, lng } = c);
     }
-    const place = b.state && b.city ? { state: b.state, city: b.city } : nearestPlace(lat, lng);
+    const place = b.state && b.city ? { state: b.state, city: b.city } : nearestPlace(lat, lng, country);
     const j = await db.one(
       `INSERT INTO jobs (hirer_id, category, title, description, ai_drafted, lat, lng, area, address, rate_kobo, hours_per_day, days,
                          headcount, payment_rule, auto_hours, starts_at, state, city, vetted_only, custom_skill, pay_type, payment_method, invited_worker_id, work_mode, gig_id,
-                         employer_fee_bps, worker_fee_bps)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27) RETURNING id`,
+                         employer_fee_bps, worker_fee_bps, country)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28) RETURNING id`,
       [u.id, b.category, b.title, b.description, b.aiDrafted, lat, lng, b.area, b.address, b.rateKobo, b.hoursPerDay, b.days,
-        b.headcount, b.paymentRule, b.autoHours, b.startsAt, place.state, place.city, b.vettedOnly && !customSkill, customSkill, b.payType, b.paymentMethod, b.inviteWorkerId ?? null, b.workMode, b.gigId ?? null, config.fees.employerBps, config.fees.workerBps],
+        b.headcount, b.paymentRule, b.autoHours, b.startsAt, place.state, place.city, b.vettedOnly && !customSkill, customSkill, b.payType, b.paymentMethod, b.inviteWorkerId ?? null, b.workMode, b.gigId ?? null, fees.employerBps, fees.workerBps, country],
     );
     // A hirer we couldn't place yet is placed where they post on-site work.
     if (b.workMode !== "remote") await db.query(`UPDATE users SET place_at=NULL WHERE id=$1 AND (place_source IS NULL OR place_source IN ('none','chosen','job'))`, [u.id]);
@@ -388,12 +402,13 @@ export async function closeJob(q: Q, jobId: string, reason: string) {
   await q.query(`UPDATE offers SET status='expired' WHERE job_id=$1 AND status='pending'`, [jobId]);
   return {
     status: j.filled > 0 ? "filled" as const : "cancelled" as const, refundedKobo: left,
-    placesClosed: j.headcount - j.filled, booked: j.filled as number, title: j.title as string, hirerId: j.hirer_id as string, wasLive: j.status === "live",
+    placesClosed: j.headcount - j.filled, booked: j.filled as number, title: j.title as string, hirerId: j.hirer_id as string, wasLive: j.status === "live", country: j.country as string,
   };
 }
 
 /** Moves the job's money into escrow and lists it (or sends it to the invited worker). */
 export async function fundJob(db: Db, userId: string, id: string) {
+    await requireWorkOpen(db, userId);
     return db.tx(async (q) => {
       const j = await q.one(`SELECT * FROM jobs WHERE id=$1 FOR UPDATE`, [id]);
       if (!j) throw notFound("Job");
@@ -408,7 +423,8 @@ export async function fundJob(db: Db, userId: string, id: string) {
       } catch (e) {
         if (e instanceof ApiError && e.code === "insufficient_funds") {
           if (isDirect(j.payment_method)) {
-            throw conflict("insufficient_funds", `Transfer the ₦${(totalKobo / 100).toLocaleString("en-NG")} service fee to your Hourpay account, then publish`, { ...e.extra, feeKobo: totalKobo, payIn: await payInAccount(q, String(j.hirer_id)) });
+            const payIn = await payInAccount(q, String(j.hirer_id)), fee = money(totalKobo, j.country);
+            throw conflict("insufficient_funds", payIn ? `Transfer the ${fee} service fee to your Hourpay account, then publish` : `Add the ${fee} service fee to your wallet, then publish`, { ...e.extra, feeKobo: totalKobo, payIn });
           }
           throw conflict("insufficient_funds", "Add money to your wallet to fund this job", e.extra);
         }
@@ -419,7 +435,7 @@ export async function fundJob(db: Db, userId: string, id: string) {
         // Direct hire: the hirer's offer at the posted rate, so it's the worker's turn to accept, counter or decline.
         await q.query(
           `INSERT INTO offers (job_id, worker_id, rate_kobo, last_actor, expires_at) VALUES ($1,$2,$3,'hirer', now() + make_interval(mins => $4))`,
-          [id, j.invited_worker_id, j.rate_kobo, config.offerTtlMin]);
+          [id, j.invited_worker_id, j.rate_kobo, rulesFor(j.country).offerTtlMin]);
         return { status: "live", fundedKobo: totalKobo, notify: j.invited_worker_id as string, title: j.title as string };
       }
       return { status: "live", fundedKobo: totalKobo };
@@ -531,11 +547,11 @@ function moreMarketplaceRoutes(app: FastifyInstance, db: Db) {
     const trust = await trustFor(db, [j.hirer_id], "hirer");
     return {
       ...jobView(j, { revealAddress: j.hirer_id === req.user!.id || !!engaged, hirerTrust: trust.get(j.hirer_id) }),
-      myOffer: myOffer ? { ...myOffer, rate_kobo: Number(myOffer.rate_kobo), ...negotiation(myOffer, "worker") } : null,
-      maxCounterRounds: config.maxCounterRounds,
+      myOffer: myOffer ? { ...myOffer, rate_kobo: Number(myOffer.rate_kobo), ...negotiation(myOffer, "worker", j.country) } : null,
+      maxCounterRounds: rulesFor(j.country).maxCounterRounds,
       // For a worker deciding whether to apply: are they booked then already?
       scheduleClash: j.hirer_id !== req.user!.id && !engaged && !myOffer && j.status === "live" ? await clashMessage(db, req.user!.id, jobBlocks(j)) : null,
-      rateGuide: j.pay_type === "fixed" ? null : await rateGuide(db, j.category, placeOf(j).state), // guidance is per hour
+      rateGuide: j.pay_type === "fixed" ? null : await rateGuide(db, j.category, placeOf(j).state, j.country), // guidance is per hour
       media: (await mediaFor(db, "job", [j.id], { [j.hirer_id]: "hirer" })).get(j.id) ?? [],
     };
   });
@@ -546,10 +562,12 @@ function moreMarketplaceRoutes(app: FastifyInstance, db: Db) {
   // Order: a direct hire for me first, then feedScore (ranking.ts), with the reasons the worker sees.
   app.get("/v1/feed", { preHandler: requireUser }, async (req) => {
     const qq = (req.query ?? {}) as Record<string, unknown>;
+    // My own country's jobs, or another country's to look at (?country=): those have no distance from me.
+    const { country, abroad } = await browseCountry(db, req.user!.id, qq.country);
     const { work } = z.object({ work: z.enum(["all", "onsite", "remote"]).default("all") }).parse({ work: qq.work ?? undefined });
     const me = req.user!.id;
     let s: Awaited<ReturnType<typeof resolveSearch>> | null = null;
-    try { s = await resolveSearch(db, me, { ...qq, work: undefined }); } catch (e) {
+    if (!abroad && hasPlaces(country)) try { s = await resolveSearch(db, me, { ...qq, work: undefined }); } catch (e) {
       // No location yet: a remote-only feed doesn't need one.
       if (!(work === "remote" && e instanceof ApiError)) throw e;
     }
@@ -557,27 +575,27 @@ function moreMarketplaceRoutes(app: FastifyInstance, db: Db) {
     const cats = new Map(skills.map((x) => [x.category as string, Number(x.rate_kobo) || 0]));
     const vetted = new Set(skills.filter((x) => x.vetted_until && new Date(x.vetted_until) > new Date()).map((x) => x.category as string));
     const rows = await db.query(
-      `${JOB_SELECT} WHERE j.status='live' AND u.status='active' AND j.hirer_id <> $1
+      `${JOB_SELECT} WHERE j.status='live' AND j.country=$2 AND u.status='active' AND j.hirer_id <> $1
           AND (j.invited_worker_id IS NULL OR j.invited_worker_id = $1)
           AND NOT EXISTS (SELECT 1 FROM user_blocks b WHERE (b.blocker_id=$1 AND b.blocked_id=j.hirer_id) OR (b.blocker_id=j.hirer_id AND b.blocked_id=$1))
         ORDER BY j.created_at DESC LIMIT 500`,
-      [me],
+      [me, country],
     );
     const { pay } = z.object({ pay: z.enum(["all", "wallet", "direct"]).default("all") }).parse({ pay: qq.pay ?? undefined });
     if (pay !== "all") for (let i = rows.length - 1; i >= 0; i--) if (isDirect(rows[i].payment_method) !== (pay === "direct")) rows.splice(i, 1);
     const offers = await db.query(`SELECT id, job_id, status, rate_kobo, last_actor, round, expires_at FROM offers WHERE worker_id=$1`, [me]);
-    const offerBy = new Map(offers.map((o) => [o.job_id, { ...o, rate_kobo: Number(o.rate_kobo), ...negotiation(o, "worker") }]));
+    const offerBy = new Map(offers.map((o) => [o.job_id, { ...o, rate_kobo: Number(o.rate_kobo), ...negotiation(o, "worker", country) }]));
     const found = rows
       .filter((j) => work === "all" || (j.work_mode ?? "onsite") === work)
       .map((j) => {
         const remote = j.work_mode === "remote";
         // Remote jobs show wherever the worker is; a direct hire for me shows wherever I'm searching.
-        const m = remote ? { d: undefined } : s ? s.matches(j.lat, j.lng, placeOf(j)) : null;
+        const m = remote || abroad || !hasPlaces(country) ? { d: undefined } : s ? s.matches(j.lat, j.lng, placeOf(j)) : null;
         return { j, remote, m: !m && j.invited_worker_id === me ? { d: undefined } : m };
       })
       .filter((x): x is { j: any; remote: boolean; m: { d: number | undefined } } => !!x.m)
       // Remote jobs nationwide would flood the feed: keep those in my skills, sent to me, or in skills done online.
-      .filter((x) => !x.remote || cats.has(x.j.category) || x.j.invited_worker_id === me || x.j.category === "custom" || x.j.remote_ok)
+      .filter((x) => !x.remote || abroad || cats.has(x.j.category) || x.j.invited_worker_id === me || x.j.category === "custom" || x.j.remote_ok)
       .map((x) => ({ ...x, mine: cats.has(x.j.category) }))
       .sort((a, b) => Number(b.mine) - Number(a.mine) || (a.m.d ?? 0) - (b.m.d ?? 0))
       .slice(0, 200);
@@ -591,6 +609,7 @@ function moreMarketplaceRoutes(app: FastifyInstance, db: Db) {
         const perHour = j.pay_type === "fixed" ? Number(j.rate_kobo) / Math.max(1, Number(j.hours_per_day) * j.days) : Number(j.rate_kobo);
         const clash = offerBy.has(j.id) ? null : findClash(jobBlocks(j), myBooked);
         const r = feedScore({
+          weights: rulesFor(country).matching,
           clash: clash ? `Clashes with your booking on ${blockText(clash.theirs).split(",")[0]}` : undefined,
           mine: x.mine, remote: x.remote, distanceM: x.m.d, radiusKm: s?.radiusKm ?? 10, payPerHourKobo: perHour, myRateKobo: cats.get(j.category) || undefined,
           hirerTrust: trust.get(j.hirer_id)?.score ?? 0, creator: creators.get(j.hirer_id)?.level ?? null,
@@ -628,7 +647,7 @@ function moreMarketplaceRoutes(app: FastifyInstance, db: Db) {
 
   app.get("/v1/jobs/:id/offers", { preHandler: requireUser }, async (req) => {
     const j = await db.one(
-      `SELECT j.hirer_id, j.rate_kobo, j.lat, j.lng, j.work_mode, CASE WHEN j.category='custom' THEN j.custom_skill ELSE c.name END AS category_name
+      `SELECT j.hirer_id, j.rate_kobo, j.lat, j.lng, j.work_mode, j.country, CASE WHEN j.category='custom' THEN j.custom_skill ELSE c.name END AS category_name
          FROM jobs j JOIN categories c ON c.slug=j.category WHERE j.id=$1`, [(req.params as any).id]);
     if (!j) throw notFound("Job");
     if (j.hirer_id !== req.user!.id) throw forbidden();
@@ -651,6 +670,7 @@ function moreMarketplaceRoutes(app: FastifyInstance, db: Db) {
     const grads = await graduatesOf(db, j.hirer_id, rows.map((o) => o.worker_id));
     // Best fit first (trust, vetting, rating, history with you), never cheapest first. Ties keep who applied first.
     const fit = new Map(rows.map((o) => [o.id, offerFit({
+      rules: rulesFor(j.country).matching,
       trust: trust.get(o.worker_id)?.score ?? 0, vetted: !!o.vetted_until, rating: o.reviews ? o.rating : null, reviews: o.reviews, jobsDone: o.jobs_done,
       workedForYou: o.worked_for_you, trainedByYou: grads.has(o.worker_id), remote: j.work_mode === "remote",
       distanceM: o.base_lat != null ? haversineM(Number(o.base_lat), Number(o.base_lng), j.lat, j.lng) : undefined,
@@ -659,7 +679,7 @@ function moreMarketplaceRoutes(app: FastifyInstance, db: Db) {
     rows.sort((a, b) => fit.get(b.id)!.score - fit.get(a.id)!.score);
     return rows.map((o) => ({
       fit: fit.get(o.id)!, trainedByYou: grads.has(o.worker_id),
-      trust: trustChip(trust.get(o.worker_id)), ...negotiation(o, "hirer"),
+      trust: trustChip(trust.get(o.worker_id)), ...negotiation(o, "hirer", j.country),
       id: o.id, workerId: o.worker_id, workerName: o.worker_name ?? "Worker", avatarUrl: avatarUrl(o.worker_id, o.avatar_at), kycLevel: o.kyc_level, shiftsDone: o.shifts_done,
       rateKobo: Number(o.rate_kobo), deltaKobo: Number(o.rate_kobo) - Number(j.rate_kobo), round: o.round,
       lastActor: o.last_actor, status: o.status === "pending" && new Date(o.expires_at) < new Date() ? "expired" : o.status, expiresAt: o.expires_at, vettedUntil: o.vetted_until ?? null,
@@ -685,7 +705,7 @@ function moreMarketplaceRoutes(app: FastifyInstance, db: Db) {
     if (b.action === "accept") {
       const gate = await db.one(`SELECT c.high_safety, w.kyc_level FROM jobs j JOIN categories c ON c.slug=j.category JOIN users w ON w.id=$2 WHERE j.id=$1`, [o.job_id, o.worker_id]);
       if (needsVerifiedPlus(gate.high_safety, gate.kyc_level)) throw verifiedPlusError(actor === "hirer");
-      const cj = await db.one(`SELECT j.starts_at, j.hours_per_day, j.days, j.work_mode, j.pay_type, w.name FROM jobs j JOIN users w ON w.id=$2 WHERE j.id=$1`, [o.job_id, o.worker_id]);
+      const cj = await db.one(`SELECT j.starts_at, j.hours_per_day, j.days, j.work_mode, j.pay_type, j.country, w.name FROM jobs j JOIN users w ON w.id=$2 WHERE j.id=$1`, [o.job_id, o.worker_id]);
       await assertNoClash(db, o.worker_id, jobBlocks(cj), actor, { workerName: shortWorkerName(cj.name ?? "This worker") });
     }
     // A direct hire's first answer from the worker gets the same checks as making an offer on a listed job.
@@ -702,7 +722,7 @@ function moreMarketplaceRoutes(app: FastifyInstance, db: Db) {
     }
 
     // Tell the other side what happened. Workers land on the job; hirers on My jobs.
-    const info = await db.one(`SELECT j.title, j.pay_type, h.name AS hirer_name, w.name AS worker_name FROM jobs j JOIN users h ON h.id=j.hirer_id JOIN users w ON w.id=$2 WHERE j.id=$1`, [o.job_id, o.worker_id]);
+    const info = await db.one(`SELECT j.title, j.pay_type, j.country, h.name AS hirer_name, w.name AS worker_name FROM jobs j JOIN users h ON h.id=j.hirer_id JOIN users w ON w.id=$2 WHERE j.id=$1`, [o.job_id, o.worker_id]);
     const otherId = actor === "hirer" ? o.worker_id : o.hirer_id;
     const myName = shortWorkerName(actor === "hirer" ? info.hirer_name ?? "The hirer" : info.worker_name ?? "The worker");
     const linkFor = (to: "hirer" | "worker") => (to === "worker" ? `/jobs/${o.job_id}` : "/hire");
@@ -715,7 +735,7 @@ function moreMarketplaceRoutes(app: FastifyInstance, db: Db) {
       const gig = actor === "worker" ? await db.one(`SELECT gig_id FROM jobs WHERE id=$1 AND gig_id IS NOT NULL AND filled=0`, [o.job_id]) : null;
       const closed = gig ? await db.tx((q) => closeJob(q, o.job_id, "The worker declined the gig booking")) : null;
       if (closed) {
-        await tell(`Gig booking declined: "${info.title}"`, `${myName} can't take this one. ${naira(closed.refundedKobo)} is back in your wallet. Other gigs are in Hire → Nearby → Gigs.`, { kind: "payment", link: "/hire/workers?view=gigs", outside: "always" });
+        await tell(`Gig booking declined: "${info.title}"`, `${myName} can't take this one. ${money(closed.refundedKobo, info.country)} is back in your wallet. Other gigs are in Hire → Nearby → Gigs.`, { kind: "payment", link: "/hire/workers?view=gigs", outside: "always" });
         return { status: "declined", refundedKobo: closed.refundedKobo };
       }
       await tell(`Offer declined: "${info.title}"`, `${myName} declined. ${actor === "hirer" ? "Other jobs are waiting in Find work." : "Other workers can still offer."}`);
@@ -723,20 +743,20 @@ function moreMarketplaceRoutes(app: FastifyInstance, db: Db) {
     }
     if (b.action === "counter") {
       if (!b.rateKobo) throw bad("Enter your counter rate");
-      const cj = await db.one(`SELECT j.pay_type, j.hours_per_day, j.days, c.rate_floor_kobo FROM jobs j JOIN categories c ON c.slug=j.category WHERE j.id=$1`, [o.job_id]);
-      const cmin = minRateKobo(Number(cj.rate_floor_kobo), cj.pay_type, Number(cj.hours_per_day), cj.days);
-      if (b.rateKobo < cmin) throw belowFloor(cmin, cj.pay_type);
-      if (o.round >= config.maxCounterRounds) throw conflict("max_rounds", "No more counters. Accept or decline");
+      const cj = await db.one(`SELECT j.pay_type, j.hours_per_day, j.days, j.country, c.rate_floor_kobo FROM jobs j JOIN categories c ON c.slug=j.category WHERE j.id=$1`, [o.job_id]);
+      const cmin = minRateKobo(floorFor(cj.rate_floor_kobo, cj.country), cj.pay_type, Number(cj.hours_per_day), cj.days);
+      if (b.rateKobo < cmin) throw belowFloor(cmin, cj.pay_type, cj.country);
+      if (o.round >= rulesFor(cj.country).maxCounterRounds) throw conflict("max_rounds", "No more counters. Accept or decline");
       await db.query(
         `UPDATE offers SET rate_kobo=$2, round=round+1, last_actor=$3, expires_at = now() + make_interval(mins => $4) WHERE id=$1`,
-        [o.id, b.rateKobo, actor, config.offerTtlMin],
+        [o.id, b.rateKobo, actor, rulesFor(cj.country).offerTtlMin],
       );
-      await tell(`New counter on "${info.title}"`, `${myName} countered at ₦${(b.rateKobo / 100).toLocaleString("en-NG")}${info.pay_type === "fixed" ? "" : "/h"}. Accept, counter or decline before it expires.`);
+      await tell(`New counter on "${info.title}"`, `${myName} countered at ${money(b.rateKobo, info.country)}${info.pay_type === "fixed" ? "" : "/h"}. Accept, counter or decline before it expires.`);
       return { status: "pending", rateKobo: b.rateKobo, round: o.round + 1 };
     }
     const eng = await db.tx((q) => confirmEngagement(q, o.id, actor));
     // Their other offers for the same time can't go ahead now: withdraw them, and tell those hirers.
-    const bj = await db.one(`SELECT starts_at, hours_per_day, days, work_mode, pay_type FROM jobs WHERE id=$1`, [o.job_id]);
+    const bj = await db.one(`SELECT starts_at, hours_per_day, days, work_mode, pay_type, country FROM jobs WHERE id=$1`, [o.job_id]);
     const withdrawn = await withdrawClashingOffers(db, o.worker_id, jobBlocks(bj), (hirerId, title) => notify(db, hirerId, {
       kind: "offer", ref: `busy:${eng.id}:${title}`, title: `${shortWorkerName(info.worker_name ?? "A worker")} is no longer available`,
       body: `They were booked for another job at the same time, so their offer on "${title}" is withdrawn. Other offers are in My jobs.`, link: "/hire",

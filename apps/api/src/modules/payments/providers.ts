@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { config } from "../../config.js";
 import { ApiError } from "../../lib/util.js";
+import { HOME } from "../../lib/countries.js";
 
 /**
  * Payment service providers (PSPs) for money in (deposits) and money out (withdrawals to a Nigerian bank account).
@@ -8,6 +9,10 @@ import { ApiError } from "../../lib/util.js";
  *  - Paystack    https://paystack.com/docs/api   amounts in kobo; webhook signed with HMAC-SHA512 of the raw body
  *  - Flutterwave https://developer.flutterwave.com/docs  (v3) amounts in naira; webhook carries the "secret hash" you set
  *  - Sandbox     no keys set (dev and tests): everything succeeds at once, nothing leaves the machine
+ *
+ * Ghana runs on Paystack only: a Paystack business registered in Ghana has its own keys (PAYSTACK_SECRET_KEY_GH), its own
+ * balance in cedis and its own webhook (/v1/webhooks/paystack/gh). Amounts are in pesewas; payouts go to a bank account
+ * or a mobile money wallet.
  *
  * Test keys (sk_test_…, FLWSECK_TEST-…) talk to each provider's own sandbox, so the same code is used for testing
  * and live; only the keys change. Whatever the provider says, a deposit is only credited after we verify it with
@@ -17,8 +22,10 @@ export type ProviderName = "paystack" | "flutterwave" | "sandbox";
 export type PayStatus = "success" | "failed" | "pending";
 
 export interface DepositInit { reference: string; amountKobo: number; email: string; name: string | null; phone: string; callbackUrl: string }
-export interface Bank { code: string; name: string }
-export interface TransferInit { reference: string; amountKobo: number; bankCode: string; accountNo: string; accountName: string; narration: string }
+export type PayoutMethod = "bank" | "mobile_money";
+/** Where a payout can go: a bank, or a mobile money network (then the account number is the wallet's phone number). */
+export interface Bank { code: string; name: string; type?: PayoutMethod }
+export interface TransferInit { reference: string; amountKobo: number; bankCode: string; accountNo: string; accountName: string; narration: string; method?: PayoutMethod }
 /** What a provider's webhook told us, after its signature checked out. */
 export type WebhookEvent =
   | { type: "deposit"; reference: string; status: PayStatus }
@@ -72,18 +79,30 @@ const sameText = (a: string, b: string) => {
 };
 
 // ---------------------------------------------------------------------------------------------------------------
+const PAYSTACK_MARKET = {
+  NG: { currency: "NGN", channels: ["bank_transfer", "ussd", "card", "bank"], recipient: "nuban" },
+  GH: { currency: "GHS", channels: ["mobile_money", "card", "bank_transfer"], recipient: "ghipss" },
+} as const;
+/** Paystack lists these Ghanaian banks but says it can't send transfers to them. */
+const GH_NO_TRANSFERS = /^(absa|ecobank|bank of ghana|omnibsic|societe generale|société générale)/i;
+
 export class PaystackProvider implements PaymentProvider {
   name = "paystack" as const;
   private base = "https://api.paystack.co";
-  constructor(private secret: string) {}
+  private m: (typeof PAYSTACK_MARKET)[keyof typeof PAYSTACK_MARKET];
+  createPayInAccount?: PaymentProvider["createPayInAccount"];
+  constructor(private secret: string, private country: keyof typeof PAYSTACK_MARKET = "NG") {
+    this.m = PAYSTACK_MARKET[country];
+    if (country === "NG") this.createPayInAccount = (u) => this.dedicatedAccount(u); // not offered in Ghana yet: people pay in at checkout
+  }
   private req(path: string, init: RequestInit = {}) { return callJson("Paystack", this.base + path, { ...init, secret: this.secret }); }
 
   async initDeposit(d: DepositInit) {
     const r = await this.req("/transaction/initialize", {
       method: "POST",
       body: JSON.stringify({
-        email: d.email, amount: d.amountKobo, currency: "NGN", reference: d.reference, callback_url: d.callbackUrl,
-        channels: ["bank_transfer", "ussd", "card", "bank"], metadata: { phone: d.phone, name: d.name },
+        email: d.email, amount: d.amountKobo, currency: this.m.currency, reference: d.reference, callback_url: d.callbackUrl,
+        channels: this.m.channels, metadata: { phone: d.phone, name: d.name },
       }),
     });
     return { checkoutUrl: r.data.authorization_url as string, providerRef: r.data.access_code as string };
@@ -91,10 +110,17 @@ export class PaystackProvider implements PaymentProvider {
   async verifyDeposit(reference: string) {
     const r = await this.req(`/transaction/verify/${encodeURIComponent(reference)}`);
     const s = r.data?.status as string;
-    const ok = s === "success" && r.data.currency === "NGN";
+    const ok = s === "success" && r.data.currency === this.m.currency;
     return { status: ok ? "success" : s === "failed" || s === "abandoned" || s === "reversed" ? "failed" : "pending", amountKobo: Number(r.data?.amount ?? 0), providerRef: String(r.data?.id ?? ""), channel: r.data?.channel } as const;
   }
-  async listBanks() {
+  async listBanks(): Promise<Bank[]> {
+    if (this.country === "GH") {
+      const [banks, momo] = await Promise.all([this.req("/bank?country=ghana&currency=GHS&perPage=200"), this.req("/bank?country=ghana&currency=GHS&type=mobile_money")]);
+      const wallets = (momo.data as any[]).filter((b) => b.active !== false).map((b) => ({ code: String(b.code), name: String(b.name), type: "mobile_money" as const }));
+      const isWallet = new Set(wallets.map((w) => w.code));
+      return [...wallets, ...(banks.data as any[]).filter((b) => b.active !== false && b.type !== "mobile_money" && !isWallet.has(String(b.code)) && !GH_NO_TRANSFERS.test(b.name))
+        .map((b) => ({ code: String(b.code), name: String(b.name), type: "bank" as const }))];
+    }
     const r = await this.req("/bank?country=nigeria&currency=NGN&perPage=200");
     return (r.data as any[]).filter((b) => b.active !== false).map((b) => ({ code: String(b.code), name: String(b.name) }));
   }
@@ -105,11 +131,11 @@ export class PaystackProvider implements PaymentProvider {
   async transfer(t: TransferInit) {
     const rec = await this.req("/transferrecipient", {
       method: "POST",
-      body: JSON.stringify({ type: "nuban", name: t.accountName, account_number: t.accountNo, bank_code: t.bankCode, currency: "NGN" }),
+      body: JSON.stringify({ type: t.method === "mobile_money" ? "mobile_money" : this.m.recipient, name: t.accountName, account_number: t.accountNo, bank_code: t.bankCode, currency: this.m.currency }),
     });
     const r = await this.req("/transfer", {
       method: "POST",
-      body: JSON.stringify({ source: "balance", amount: t.amountKobo, recipient: rec.data.recipient_code, reference: t.reference, reason: t.narration, currency: "NGN" }),
+      body: JSON.stringify({ source: "balance", amount: t.amountKobo, recipient: rec.data.recipient_code, reference: t.reference, reason: t.narration, currency: this.m.currency }),
     });
     return { status: mapPaystackTransfer(r.data?.status), providerRef: String(r.data?.transfer_code ?? "") };
   }
@@ -122,7 +148,7 @@ export class PaystackProvider implements PaymentProvider {
    * business. PAYSTACK_DVA_BANK picks the bank ("wema-bank", "titan-paystack"; test keys: "test-bank").
    * NOTE: written from Paystack's API as we know it; confirm the fields in test mode before going live.
    */
-  async createPayInAccount(u: { email: string; firstName: string; lastName: string; phone: string }): Promise<PayInAccount> {
+  private async dedicatedAccount(u: { email: string; firstName: string; lastName: string; phone: string }): Promise<PayInAccount> {
     const c = await this.req("/customer", { method: "POST", body: JSON.stringify({ email: u.email, first_name: u.firstName, last_name: u.lastName, phone: u.phone }) });
     const customer = String(c.data?.customer_code ?? "");
     if (!customer) throw pspError("Paystack", "Paystack didn't create the customer");
@@ -226,7 +252,9 @@ function mapFlwTransfer(s: string | undefined): PayStatus {
 /** No keys: money "arrives" and "leaves" at once. Dev and tests only; refused in production. */
 export class SandboxProvider implements PaymentProvider {
   name = "sandbox" as const;
-  async createPayInAccount(u: { phone: string; firstName: string; lastName: string }): Promise<PayInAccount> {
+  createPayInAccount?: PaymentProvider["createPayInAccount"];
+  constructor(private country = "NG") { if (country === "NG") this.createPayInAccount = (u) => this.madeUpAccount(u); }
+  private async madeUpAccount(u: { phone: string; firstName: string; lastName: string }): Promise<PayInAccount> {
     const n = createHmac("sha256", "payin").update(u.phone).digest().readUInt32BE(0) % 1_000_000_000;
     return { bankName: config.payInBank, accountNo: `9${String(n).padStart(9, "0")}`, accountName: `Hourpay / ${u.firstName} ${u.lastName}`.trim(), customerRef: `sbx_${u.phone}` };
   }
@@ -234,6 +262,10 @@ export class SandboxProvider implements PaymentProvider {
     { code: "058", name: "Guaranty Trust Bank" }, { code: "044", name: "Access Bank" }, { code: "011", name: "First Bank of Nigeria" },
     { code: "033", name: "United Bank For Africa" }, { code: "057", name: "Zenith Bank" }, { code: "035", name: "Wema Bank" },
     { code: "50515", name: "Moniepoint MFB" }, { code: "999992", name: "OPay" }, { code: "50211", name: "Kuda Bank" }, { code: "100004", name: "PalmPay" },
+  ];
+  static ghanaBanks: Bank[] = [
+    { code: "MTN", name: "MTN MoMo", type: "mobile_money" }, { code: "VOD", name: "Telecel Cash", type: "mobile_money" }, { code: "ATL", name: "AirtelTigo Money", type: "mobile_money" },
+    { code: "040100", name: "GCB Bank", type: "bank" }, { code: "130100", name: "Fidelity Bank Ghana", type: "bank" }, { code: "190100", name: "Stanbic Bank Ghana", type: "bank" },
   ];
   /** The sandbox account name is whoever the API says owns the account (set per test), else "Test Account". */
   static names = new Map<string, string>();
@@ -244,7 +276,7 @@ export class SandboxProvider implements PaymentProvider {
     return { checkoutUrl: u.toString() };
   }
   async verifyDeposit(reference: string) { return { status: "success" as const, amountKobo: -1, providerRef: `sbx_${reference}`, channel: "sandbox" }; }
-  async listBanks() { return SandboxProvider.banks; }
+  async listBanks() { return this.country === "GH" ? SandboxProvider.ghanaBanks : SandboxProvider.banks; }
   async resolveAccount(accountNo: string) { return { accountName: SandboxProvider.names.get(accountNo) ?? "Test Account" }; }
   async transfer(t: TransferInit) { return { status: "success" as const, providerRef: `sbx_${t.reference}` }; }
   async verifyTransfer() { return { status: "success" as const }; }
@@ -253,22 +285,28 @@ export class SandboxProvider implements PaymentProvider {
 
 // ---------------------------------------------------------------------------------------------------------------
 const cache = new Map<string, PaymentProvider>();
-export function providers(): PaymentProvider[] {
+/** The payment accounts set up for a country. */
+export function providers(country = HOME): PaymentProvider[] {
   const out: PaymentProvider[] = [];
   const p = config.payments;
+  if (country !== HOME) {
+    if (country === "GH" && p.paystackSecretGh) out.push(cache.get("paystack:GH") ?? cache.set("paystack:GH", new PaystackProvider(p.paystackSecretGh, "GH")).get("paystack:GH")!);
+    if (country === "GH" && out.length === 0 && !config.isProd) out.push(cache.get("sandbox:GH") ?? cache.set("sandbox:GH", new SandboxProvider("GH")).get("sandbox:GH")!);
+    return out;
+  }
   if (p.paystackSecret) out.push(cache.get("paystack") ?? cache.set("paystack", new PaystackProvider(p.paystackSecret)).get("paystack")!);
   if (p.flutterwaveSecret) out.push(cache.get("flutterwave") ?? cache.set("flutterwave", new FlutterwaveProvider(p.flutterwaveSecret, p.flutterwaveWebhookHash)).get("flutterwave")!);
   if (out.length === 0 && !config.isProd) out.push(cache.get("sandbox") ?? cache.set("sandbox", new SandboxProvider()).get("sandbox")!);
   return out;
 }
-export function provider(name?: string | null): PaymentProvider {
-  const all = providers();
+export function provider(name?: string | null, country = HOME): PaymentProvider {
+  const all = providers(country);
   if (all.length === 0) throw new ApiError(503, "payments_not_configured", "Payments aren't set up yet. Contact Hourpay support");
   return (name && all.find((p) => p.name === name)) || all[0];
 }
 /** Withdrawals go through the payout provider (PAYOUT_PROVIDER), else the first configured. */
-export function payoutProvider(): PaymentProvider {
-  return provider(config.payments.payoutProvider);
+export function payoutProvider(country = HOME): PaymentProvider {
+  return provider(config.payments.payoutProvider, country);
 }
 /** Tests only: forget built providers after changing keys in config. */
 export function resetProviders() { cache.clear(); }

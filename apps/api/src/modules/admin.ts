@@ -1,5 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import { adminCountry, inCountry } from "./countries.js";
+import { currencyOf, HOME } from "../lib/countries.js";
 import type { Db } from "../db.js";
 import { config } from "../config.js";
 import { bad, conflict, notFound } from "../lib/util.js";
@@ -34,49 +36,57 @@ const catView = (c: any) => ({
 });
 
 export function adminRoutes(app: FastifyInstance, db: Db) {
-  app.get("/v1/admin/overview", { preHandler: requireAdmin }, async () => {
+  app.get("/v1/admin/overview", { preHandler: requireAdmin }, async (req) => {
+    // With a country chosen, every count is that country's (by the person's country, or the job's).
+    const country = adminCountry(req.query);
+    const U = "($1::text IS NULL OR country=$1)", J = U, of = (col: string) => inCountry(col, 1);
+    const SHIFT = "($1::text IS NULL OR engagement_id IN (SELECT e.id FROM engagements e JOIN jobs j ON j.id=e.job_id WHERE j.country=$1))";
     const c = await db.one(`
-      SELECT (SELECT count(*)::int FROM users) AS users,
-             (SELECT count(*)::int FROM users WHERE kyc_level >= 1) AS verified,
-             (SELECT count(DISTINCT user_id)::int FROM worker_skills) AS workers,
-             (SELECT count(*)::int FROM worker_skills WHERE vetted_until > now()) AS vetted_skills,
-             (SELECT count(*)::int FROM jobs WHERE status='live') AS live_jobs,
-             (SELECT count(*)::int FROM businesses WHERE status='pending') AS businesses_pending,
-             (SELECT count(*)::int FROM businesses WHERE status='approved') AS businesses_approved,
-             (SELECT count(*)::int FROM assessments WHERE status IN ('paid','online_in_progress','online_passed','booked','checked_in')) AS assessments_open,
-             (SELECT count(*)::int FROM assessments WHERE audit_status='pending') AS centre_audits,
-             (SELECT count(*)::int FROM vetting_reviews WHERE status='open') AS vetting_reviews,
-             (SELECT count(*)::int FROM businesses b WHERE b.status='suspended' AND EXISTS (
+      SELECT (SELECT count(*)::int FROM users WHERE ${U}) AS users,
+             (SELECT count(*)::int FROM users WHERE kyc_level >= 1 AND ${U}) AS verified,
+             (SELECT count(DISTINCT user_id)::int FROM worker_skills WHERE ${of("user_id")}) AS workers,
+             (SELECT count(*)::int FROM worker_skills WHERE vetted_until > now() AND ${of("user_id")}) AS vetted_skills,
+             (SELECT count(*)::int FROM jobs WHERE status='live' AND ${J}) AS live_jobs,
+             (SELECT count(*)::int FROM businesses WHERE status='pending' AND ${of("owner_id")}) AS businesses_pending,
+             (SELECT count(*)::int FROM businesses WHERE status='approved' AND ${of("owner_id")}) AS businesses_approved,
+             (SELECT count(*)::int FROM assessments WHERE status IN ('paid','online_in_progress','online_passed','booked','checked_in') AND ${of("user_id")}) AS assessments_open,
+             (SELECT count(*)::int FROM assessments WHERE audit_status='pending' AND ${of("user_id")}) AS centre_audits,
+             (SELECT count(*)::int FROM vetting_reviews WHERE status='open' AND ${of("user_id")}) AS vetting_reviews,
+             (SELECT count(*)::int FROM businesses b WHERE b.status='suspended' AND ${of("b.owner_id")} AND EXISTS (
                 SELECT 1 FROM jsonb_array_elements(b.reinstate_conditions) x WHERE NOT (x->>'met')::boolean AND x->>'ownerNote' IS NOT NULL
                   AND (x->>'ownerAt') > COALESCE(x->>'staffAt', ''))) AS centre_replies,
-             (SELECT count(*)::int FROM assessments WHERE status='passed') AS assessments_passed,
-             (SELECT count(*)::int FROM assessments WHERE status IN ('failed','online_failed')) AS assessments_failed,
-             (SELECT count(*)::int FROM training_enrollments WHERE status='enrolled') AS learners_active,
-             (SELECT count(*)::int FROM support_tickets WHERE status='open') AS tickets_open,
+             (SELECT count(*)::int FROM assessments WHERE status='passed' AND ${of("user_id")}) AS assessments_passed,
+             (SELECT count(*)::int FROM assessments WHERE status IN ('failed','online_failed') AND ${of("user_id")}) AS assessments_failed,
+             (SELECT count(*)::int FROM training_enrollments WHERE status='enrolled' AND ${of("learner_id")}) AS learners_active,
+             (SELECT count(*)::int FROM support_tickets WHERE status='open' AND ${of("user_id")}) AS tickets_open,
              (SELECT count(*)::int FROM categories WHERE active) AS skills_active,
-             (SELECT count(*)::int FROM users WHERE status='suspended') AS users_suspended,
-             (SELECT count(*)::int FROM jobs WHERE created_at > now() - interval '7 days') AS jobs_week,
+             (SELECT count(*)::int FROM users WHERE status='suspended' AND ${U}) AS users_suspended,
+             (SELECT count(*)::int FROM jobs WHERE created_at > now() - interval '7 days' AND ${J}) AS jobs_week,
              -- First paid work: workers whose first face check passed 14–104 days ago, and how many were paid within 14 days of it.
-             (SELECT count(*)::int FROM (SELECT l.user_id, min(l.decided_at) AS at FROM liveness_checks l WHERE l.result='pass' AND EXISTS (SELECT 1 FROM worker_skills ws WHERE ws.user_id=l.user_id) GROUP BY l.user_id) v
+             (SELECT count(*)::int FROM (SELECT l.user_id, min(l.decided_at) AS at FROM liveness_checks l WHERE l.result='pass' AND ${of("l.user_id")} AND EXISTS (SELECT 1 FROM worker_skills ws WHERE ws.user_id=l.user_id) GROUP BY l.user_id) v
                WHERE v.at < now() - interval '14 days' AND v.at > now() - interval '104 days') AS new_workers_cohort,
-             (SELECT count(*)::int FROM (SELECT l.user_id, min(l.decided_at) AS at FROM liveness_checks l WHERE l.result='pass' AND EXISTS (SELECT 1 FROM worker_skills ws WHERE ws.user_id=l.user_id) GROUP BY l.user_id) v
+             (SELECT count(*)::int FROM (SELECT l.user_id, min(l.decided_at) AS at FROM liveness_checks l WHERE l.result='pass' AND ${of("l.user_id")} AND EXISTS (SELECT 1 FROM worker_skills ws WHERE ws.user_id=l.user_id) GROUP BY l.user_id) v
                WHERE v.at < now() - interval '14 days' AND v.at > now() - interval '104 days'
                  AND EXISTS (SELECT 1 FROM shifts s JOIN engagements e ON e.id=s.engagement_id WHERE e.worker_id=v.user_id AND s.status='approved' AND s.approved_at <= v.at + interval '14 days')) AS new_workers_paid_14d,
-             (SELECT count(*)::int FROM shifts WHERE status='disputed') AS disputes_open,
-             (SELECT count(*)::int FROM shifts WHERE status='awaiting_approval') AS shifts_awaiting,
-             (SELECT count(*)::int FROM safety_events WHERE status <> 'resolved') AS safety_open,
-             (SELECT count(*)::int FROM chat_reports WHERE status='open') AS chat_reports_open,
-             (SELECT count(*)::int FROM safety_events WHERE status='open' AND kind IN ('sos','whatsapp_sos','handshake_mismatch')) AS safety_urgent,
-             (SELECT count(*)::int FROM withdrawals WHERE status='processing') AS payouts_processing,
+             (SELECT count(*)::int FROM shifts WHERE status='disputed' AND ${SHIFT}) AS disputes_open,
+             (SELECT count(*)::int FROM shifts WHERE status='awaiting_approval' AND ${SHIFT}) AS shifts_awaiting,
+             (SELECT count(*)::int FROM safety_events WHERE status <> 'resolved' AND ${of("user_id")}) AS safety_open,
+             (SELECT count(*)::int FROM chat_reports WHERE status='open' AND ${of("reported_id")}) AS chat_reports_open,
+             (SELECT count(*)::int FROM safety_events WHERE status='open' AND kind IN ('sos','whatsapp_sos','handshake_mismatch') AND ${of("user_id")}) AS safety_urgent,
+             (SELECT count(*)::int FROM withdrawals WHERE status='processing' AND ${of("user_id")}) AS payouts_processing,
              (SELECT count(*)::int FROM social_posts WHERE status IN ('draft','failed')) AS social_drafts,
              (SELECT count(*)::int FROM crm_activities WHERE status='open' AND due_at < now()) AS crm_overdue,
-             (SELECT count(*)::int FROM support_tickets WHERE status='open' AND priority='urgent') AS tickets_urgent,
-             (SELECT count(DISTINCT lower(custom_skill))::int FROM jobs WHERE category='custom' AND status IN ('live','filled','completed')) AS custom_skills,
+             (SELECT count(*)::int FROM support_tickets WHERE status='open' AND priority='urgent' AND ${of("user_id")}) AS tickets_urgent,
+             (SELECT count(DISTINCT lower(custom_skill))::int FROM jobs WHERE category='custom' AND status IN ('live','filled','completed') AND ${J}) AS custom_skills,
              (SELECT count(*)::int FROM training_enrollments e JOIN training_programs p ON p.id=e.program_id
-               WHERE e.status='enrolled' AND (e.issue IS NOT NULL OR e.created_at + make_interval(days => p.duration_weeks * 7 + ${config.training.overdueGraceDays}) < now())) AS training_attention`);
-    const rev = await db.query(`SELECT kind, abs(balance_kobo)::bigint AS kobo FROM ledger_accounts WHERE owner_type='platform' AND kind IN ('fee_revenue','assessment_revenue','training_revenue')`);
+               WHERE e.status='enrolled' AND ${of("e.learner_id")} AND (e.issue IS NOT NULL OR e.created_at + make_interval(days => p.duration_weeks * 7 + ${config.training.overdueGraceDays}) < now())) AS training_attention`, [country]);
+    // Income is shown in one currency: the chosen country's, else naira. Another country's money isn't added in.
+    const moneyCountry = country ?? HOME;
+    const rev = await db.query(`SELECT kind, abs(balance_kobo)::bigint AS kobo FROM ledger_accounts WHERE owner_type='platform' AND kind IN ('fee_revenue','assessment_revenue','training_revenue') AND currency=$1`, [currencyOf(moneyCountry)]);
     const revenue = Object.fromEntries(["fee_revenue", "assessment_revenue", "training_revenue"].map((k) => [k, Number(rev.find((r) => r.kind === k)?.kobo ?? 0)]));
-    return { counts: c, revenueKobo: revenue };
+    // Someone in danger must not be hidden by a filter: how many urgent alerts are in other countries.
+    const urgent = await db.one(`SELECT count(*)::int AS n FROM safety_events WHERE status='open' AND kind IN ('sos','whatsapp_sos','handshake_mismatch')`);
+    return { counts: c, urgentElsewhere: urgent.n - c.safety_urgent, revenueKobo: revenue, moneyCountry };
   });
 
   // ---- Skills catalogue ----
@@ -143,14 +153,14 @@ export function adminRoutes(app: FastifyInstance, db: Db) {
               a.retake_program_id, a.subsidy_kobo, a.offer_from,
               (SELECT p.title FROM training_programs p WHERE p.id=a.retake_program_id) AS retake_program,
               (SELECT n.id FROM assessments n WHERE n.user_id=a.user_id AND n.category=a.category AND n.created_at > a.created_at AND n.status <> 'cancelled' LIMIT 1) AS newer_id,
-              a.user_id, u.name AS candidate, u.phone, b.name AS centre
+              a.user_id, u.name AS candidate, u.phone, u.country, b.name AS centre
          FROM assessments a JOIN categories c ON c.slug=a.category JOIN users u ON u.id=a.user_id LEFT JOIN businesses b ON b.id=a.center_id
-        WHERE ($1::text IS NULL OR a.status=$1) AND ($2::text IS NULL OR a.category=$2)
+        WHERE ($1::text IS NULL OR a.status=$1) AND ($2::text IS NULL OR a.category=$2) AND ($3::text IS NULL OR u.country=$3)
         ORDER BY a.created_at DESC LIMIT 200`,
-      [q.status ?? null, q.category ?? null],
+      [q.status ?? null, q.category ?? null, adminCountry(req.query)],
     );
     return rows.map((r) => ({
-      id: r.id, category: r.category, categoryName: r.category_name, mode: r.mode, status: r.status, feeKobo: Number(r.fee_kobo),
+      id: r.id, country: r.country, category: r.category, categoryName: r.category_name, mode: r.mode, status: r.status, feeKobo: Number(r.fee_kobo),
       onlineScore: r.online_score, practicalScore: r.practical_score, assessorNotes: r.assessor_notes, centre: r.centre,
       auditStatus: r.audit_status, centrePaid: !!r.centre_paid_at, questionsSource: r.questions_source,
       candidate: { id: r.user_id, name: r.candidate, phone: r.phone }, createdAt: r.created_at, decidedAt: r.decided_at,

@@ -59,9 +59,11 @@ export function haversineM(lat1: number, lng1: number, lat2: number, lng2: numbe
 }
 
 /** Basis-point percentage of a kobo amount, rounded half-up to the kobo. */
-export const bps = (kobo: number, basisPoints: number) => Math.round((kobo * basisPoints) / 10_000);
+/** A Nigerian or Ghanaian mobile number in text people write (jobs, gigs, reviews). */
+export const PHONE_TEXT = /(?:\+?234[\s-]?|0)[789][01](?:[\s-]?\d){8}|(?:\+?233[\s-]?|0)[25]\d(?:[\s-]?\d){7}(?!\d)/g;
+export const hasPhone = (text: string) => text.search(PHONE_TEXT) >= 0;
 
-export const naira = (kobo: number) => `₦${(kobo / 100).toLocaleString("en-NG", { maximumFractionDigits: 2 })}`;
+export const bps = (kobo: number, basisPoints: number) => Math.round((kobo * basisPoints) / 10_000);
 
 /** Rotating 6-digit code (TOTP-style, 30 s steps) for the hirer's on-site QR. */
 export function rotatingCode(secret: string, at = Date.now(), stepOffset = 0): string {

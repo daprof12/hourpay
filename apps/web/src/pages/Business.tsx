@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { Loading } from "../Loading";
 import { BackButton } from "../Back";
-import { api, ApiError, naira, when } from "../api";
+import { amountText, api, ApiError, koboOf, naira, RegionWord, symbolOf, when } from "../api";
 import { useApp } from "../App";
 import { useStates } from "../Location";
 import { SkillPicker, useCategories } from "../Skills";
@@ -112,7 +113,7 @@ export function BusinessConsole() {
   const [registering, setRegistering] = useState(false);
   const load = () => api<Biz[]>("GET", "/v1/businesses/mine").then(setList);
   useEffect(() => { load(); api<typeof memberOf>("GET", "/v1/centre/memberships").then(setMemberOf).catch(() => {}); }, []);
-  if (!list) return <p className="muted">Loading…</p>;
+  if (!list) return <Loading as="cards" />;
   const ownsCentre = list.some((b) => b.status === "approved" && b.offersAssessment);
   return (
     <section className="stack">
@@ -138,6 +139,7 @@ export function BusinessConsole() {
 
 function Register({ onDone, onCancel }: { onDone: () => void; onCancel?: () => void }) {
   const states = useStates();
+  const ng = (useApp().me?.country.code ?? "NG") === "NG";
   const fees = useFees();
   const cats = useCats();
   const { toast } = useApp();
@@ -153,7 +155,7 @@ function Register({ onDone, onCancel }: { onDone: () => void; onCancel?: () => v
     setBusy(true);
     try {
       await api("POST", "/v1/businesses", { ...f, about: f.about || undefined });
-      toast("Submitted. We'll check your CAC details, usually within 2 working days");
+      toast("Submitted. We'll check your registration, usually within 2 working days");
       onDone();
     } catch (e) { setErr(errOf(e, "Couldn't register")); } finally { setBusy(false); }
   }
@@ -161,11 +163,11 @@ function Register({ onDone, onCancel }: { onDone: () => void; onCancel?: () => v
   return (
     <div className="card stack">
       <h2>Register your business</h2>
-      <p className="muted small">For training schools, workshops and trade associations. We verify your CAC registration and do a face check on you as the owner. Learners and candidates only ever see approved businesses.</p>
-      <label className="field"><span>Business name (as on CAC certificate)</span><input className="input" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></label>
-      <label className="field"><span>CAC number</span><input className="input mono" placeholder="RC 1234567 or BN 3456789" value={f.cacNumber} onChange={(e) => setF({ ...f, cacNumber: e.target.value })} /></label>
+      <p className="muted small">For training schools, workshops and trade associations. We verify your {ng ? "CAC " : ""}registration and do a face check on you as the owner. Learners and candidates only ever see approved businesses.</p>
+      <label className="field"><span>Business name (as on {ng ? "CAC" : "the registration"} certificate)</span><input className="input" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></label>
+      <label className="field"><span>{ng ? "CAC number" : "Business registration number"}</span><input className="input mono" placeholder={ng ? "RC 1234567 or BN 3456789" : "As on your certificate"} value={f.cacNumber} onChange={(e) => setF({ ...f, cacNumber: e.target.value })} /></label>
       <div className="grid2">
-        <label className="field"><span>State</span>
+        <label className="field"><span>{RegionWord()}</span>
           <select className="input" value={f.state} onChange={(e) => setF({ ...f, state: e.target.value, city: "" })}>
             <option value="">Choose…</option>{states.map((s) => <option key={s.state}>{s.state}</option>)}
           </select>
@@ -253,7 +255,7 @@ function BizCard({ b, reload }: { b: Biz; reload: () => void }) {
           {b.offersTraining && <span className="chip">Training</span>}
           {b.offersAssessment && <span className="chip">Assessment centre · {b.assessmentCategories.length} trades</span>}
         </div>
-        {b.status === "pending" && <p className="banner info small">We're checking your CAC registration. You can list courses and accept candidates once approved.</p>}
+        {b.status === "pending" && <p className="banner info small">We're checking your business registration. You can list courses and accept candidates once approved.</p>}
         {b.reviewNote && <p className="small"><b>Note from Hourpay:</b> {b.reviewNote}</p>}
         {approved && <BizPage b={b} reload={reload} />}
       </div>
@@ -363,7 +365,7 @@ function Programs({ b, reload }: { b: Biz; reload: () => void }) {
     try {
       await api("POST", `/v1/businesses/${b.id}/programs`, {
         category: f.category, title: f.title, description: f.description, mode: f.mode, durationWeeks: f.durationWeeks,
-        priceKobo: Number(f.price || 0) * 100, seats: f.seats ? Number(f.seats) : null, placementHours: Number(f.placementHours || 0),
+        priceKobo: koboOf(f.price), seats: f.seats ? Number(f.seats) : null, placementHours: Number(f.placementHours || 0),
       });
       toast("Course listed");
       setAdding(false);
@@ -377,7 +379,7 @@ function Programs({ b, reload }: { b: Biz; reload: () => void }) {
       reload();
     } catch (e) { toast(errOf(e, "Couldn't mark complete")); }
   }
-  const price = Number(f.price || 0) * 100;
+  const price = koboOf(f.price);
   return (
     <div className="card stack">
       <div className="row-between"><h2>Courses</h2>{!adding && <button className="btn secondary sm" onClick={() => setAdding(true)}>+ Add course</button>}</div>
@@ -389,7 +391,7 @@ function Programs({ b, reload }: { b: Biz; reload: () => void }) {
           <div className="grid2">
             <label className="field"><span>Format</span><select className="input" value={f.mode} onChange={(e) => setF({ ...f, mode: e.target.value })}><option value="in_person">In person</option><option value="online">Online</option><option value="hybrid">Hybrid</option></select></label>
             <label className="field"><span>Weeks</span><input className="input mono" type="number" min={1} max={104} value={f.durationWeeks} onChange={(e) => setF({ ...f, durationWeeks: Number(e.target.value) })} /></label>
-            <label className="field"><span>Price (₦)</span><input className="input mono" inputMode="numeric" value={f.price} onChange={(e) => setF({ ...f, price: e.target.value.replace(/\D/g, "") })} placeholder="0 for free" /></label>
+            <label className="field"><span>Price ({symbolOf()})</span><input className="input mono" inputMode="decimal" value={f.price} onChange={(e) => setF({ ...f, price: amountText(e.target.value) })} placeholder="0 for free" /></label>
             <label className="field"><span>Seats (optional)</span><input className="input mono" inputMode="numeric" value={f.seats} onChange={(e) => setF({ ...f, seats: e.target.value.replace(/\D/g, "") })} /></label>
             <label className="field"><span>Paid hours you pledge each graduate (optional)</span><input className="input mono" inputMode="numeric" value={f.placementHours} onChange={(e) => setF({ ...f, placementHours: e.target.value.replace(/\D/g, "").slice(0, 3) })} placeholder="e.g. 40" /></label>
           </div>

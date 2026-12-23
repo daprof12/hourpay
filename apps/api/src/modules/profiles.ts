@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { Db } from "../db.js";
+import { countryOf } from "../lib/countries.js";
 import { conflict, notFound } from "../lib/util.js";
 import { nearestPlace } from "../lib/ngLocations.js";
 import { requireUser } from "./auth.js";
@@ -95,7 +96,7 @@ export function profileShareRoutes(app: FastifyInstance, db: Db) {
     const place = lat != null ? nearestPlace(lat, u.base_lng ?? skills[0]?.lng) : null;
     const now = new Date();
     return {
-      handle: u.handle,
+      handle: u.handle, country: u.country,
       name: u.show_full_name ? u.name : shortName(u.name), avatarUrl: avatarUrl(u.id, u.avatar_at),
       headline: u.headline, bio: u.bio,
       verified: u.kyc_level >= 1, level: u.kyc_level, verifiedPlus: u.kyc_level >= 3,
@@ -134,7 +135,7 @@ export function profileShareRoutes(app: FastifyInstance, db: Db) {
       [b.id],
     );
     return {
-      id: b.id, name: b.name, about: b.about, website: b.website, city: b.city, state: b.state, address: b.address,
+      id: b.id, country: await countryOf(db, b.owner_id), name: b.name, about: b.about, website: b.website, city: b.city, state: b.state, address: b.address,
       cacRegistered: true, verifiedSince: b.reviewed_at,
       offersTraining: b.offers_training, offersAssessment: b.offers_assessment, assessmentTrades: trades.map((t) => t.name),
       programs: programs.map((p) => ({

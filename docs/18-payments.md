@@ -80,6 +80,7 @@ APP_URL=http://localhost:5173
 | Withdrawals | Transfers need a funded test balance. Turn off "OTP for transfers" in Settings → Preferences, or they stay pending. | Sandbox transfers can be completed from the dashboard |
 
 **Local development:**
+- Ghana has its own Paystack business: key `PAYSTACK_SECRET_KEY_GH`, webhook `/v1/webhooks/paystack/gh`. See [Countries](23-countries.md).
 - Webhooks can't reach `localhost`. That's fine: the return page and the sweep verify payments directly.
 - To test webhooks, expose the API with a tunnel (e.g. `cloudflared` or `ngrok`) and register that URL.
 - **With no keys at all**, dev uses a local **sandbox**: "Add money" succeeds at once, and withdrawals settle at once using the user's own name. Production refuses to start payments without real keys.

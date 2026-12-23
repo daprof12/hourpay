@@ -3,6 +3,8 @@ import { feesOf, JOB_FEES } from "../lib/fees.js";
 import type { Db } from "../db.js";
 import { config } from "../config.js";
 import { notFound } from "../lib/util.js";
+import { countryOf, timeZoneOf } from "../lib/countries.js";
+import { money } from "../lib/money.js";
 import { requireUser } from "./auth.js";
 import { costPreview } from "./marketplace.js";
 import { shiftAmounts } from "./work.js";
@@ -17,7 +19,7 @@ export const receiptRef = (entryId: string) => `HP-${String(entryId).slice(0, 8)
 
 const TITLE: Record<string, string> = {
   funding: "Money added", job_funding: "Job funded", engagement_escrow: "Rate agreed with worker", shift_release: "Shift paid",
-  escrow_refund: "Unused job money returned", withdrawal: "Withdrawal to bank", payout_reversed: "Withdrawal returned",
+  escrow_refund: "Unused job money returned", withdrawal: "Withdrawal", payout_reversed: "Withdrawal returned",
   training_payment: "Training fee", training_refund: "Training refunded", training_payout: "Training payout",
   commission_payment: "Commission paid to Hourpay", direct_settlement: "Cash/transfer day settled",
   assessment_fee: "Skill assessment fee", assessment_refund: "Assessment refunded", assessment_settled: "Assessment centre share",
@@ -32,8 +34,6 @@ interface Receipt {
   note: string | null;
 }
 
-const naira = (k: number) => `₦${(k / 100).toLocaleString("en-NG", { maximumFractionDigits: 2 })}`;
-const dt = (d: string | Date | null) => (d ? new Date(d).toLocaleString("en-NG", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "–");
 const hrs = (m: number) => `${(m / 60).toFixed(2).replace(/\.?0+$/, "")} h`;
 const pct = (bps: number) => `${bps / 100}%`;
 /** The share `part` is of `whole`, as a label: from the amounts actually booked, not today's rate. */
@@ -57,6 +57,9 @@ export function receiptRoutes(app: FastifyInstance, db: Db) {
       [id, uid],
     );
     if (!je) throw notFound("Transaction");
+    const country = await countryOf(db, uid), timeZone = timeZoneOf(country);
+    const naira = (k: number) => money(k, country); // a wallet only ever has its own country's money in it
+    const dt = (d: string | Date | null) => (d ? new Date(d).toLocaleString("en-NG", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone }) : "–");
     const amount = Number(je.mine);
     const r: Receipt = {
       id: je.id, ref: receiptRef(je.id), kind: je.kind, title: TITLE[je.kind] ?? je.kind.replace(/_/g, " "),
@@ -82,8 +85,8 @@ export function receiptRoutes(app: FastifyInstance, db: Db) {
         d("Skill", s.skill);
         d(worker ? "Hirer" : "Worker", short(worker ? s.hirer : s.worker));
         d("Where", [s.area, s.city].filter(Boolean).join(", "));
-        d("Shift", `Day ${s.day_index + 1} · ${new Date(s.scheduled_start).toLocaleDateString("en-NG", { weekday: "short", day: "numeric", month: "short" })}`);
-        if (s.clock_in_at) d("Clocked in – out", `${new Date(s.clock_in_at).toLocaleTimeString("en-NG", { hour: "2-digit", minute: "2-digit" })} – ${s.clock_out_at ? new Date(s.clock_out_at).toLocaleTimeString("en-NG", { hour: "2-digit", minute: "2-digit" }) : "–"}`);
+        d("Shift", `Day ${s.day_index + 1} · ${new Date(s.scheduled_start).toLocaleDateString("en-NG", { weekday: "short", day: "numeric", month: "short", timeZone })}`);
+        if (s.clock_in_at) d("Clocked in – out", `${new Date(s.clock_in_at).toLocaleTimeString("en-NG", { hour: "2-digit", minute: "2-digit", timeZone })} – ${s.clock_out_at ? new Date(s.clock_out_at).toLocaleTimeString("en-NG", { hour: "2-digit", minute: "2-digit", timeZone }) : "–"}`);
         d("Approved", s.approved_by === s.hirer_id ? `By the hirer, ${dt(s.approved_at)}` : `Automatically, ${dt(s.approved_at)}`);
         b(`${hrs(s.billable_minutes ?? 0)} × ${naira(Number(s.rate_kobo))}/h`, a.gross);
         if (worker) {
@@ -134,11 +137,12 @@ export function receiptRoutes(app: FastifyInstance, db: Db) {
       case "withdrawal": {
         const w = await db.one(`SELECT * FROM withdrawals WHERE id=$1`, [je.ref_id]);
         if (!w) break;
-        d("Bank", w.bank_name);
-        d("Account", `•••••• ${String(w.account_no).slice(-4)}`, true);
+        const momo = w.method === "mobile_money";
+        d(momo ? "Mobile money" : "Bank", w.bank_name);
+        d(momo ? "Number" : "Account", `•••••• ${String(w.account_no).slice(-4)}`, true);
         d("Account name", w.account_name);
         if (je.kind === "withdrawal") {
-          r.status = w.status === "settled" ? { label: "Paid to bank", tone: "ok" } : w.status === "failed" ? { label: "Failed · money returned", tone: "danger" } : { label: "Processing", tone: "pending" };
+          r.status = w.status === "settled" ? { label: momo ? "Paid to mobile money" : "Paid to bank", tone: "ok" } : w.status === "failed" ? { label: "Failed · money returned", tone: "danger" } : { label: "Processing", tone: "pending" };
           r.note = w.status === "processing" ? "Banks usually credit within minutes. If it hasn't arrived in 24 hours, contact support with this reference." : w.failure_reason ? `The bank couldn't pay it: ${w.failure_reason}` : null;
         } else {
           d("Reason", w.failure_reason ?? "The bank couldn't complete the transfer");
@@ -188,7 +192,7 @@ export function receiptRoutes(app: FastifyInstance, db: Db) {
       default:
         if (je.kind === "funding") {
           d("Method", config.isProd ? "Bank transfer to your Hourpay account" : "Sandbox top-up (test money)");
-          r.note = "Money in your wallet can fund jobs, pay for training and assessments, or be withdrawn to your bank.";
+          r.note = "Money in your wallet can fund jobs, pay for training and assessments, or be withdrawn.";
         }
     }
     return r;

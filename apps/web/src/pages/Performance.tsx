@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { Loading } from "../Loading";
 import { api, naira } from "../api";
 import { Logo } from "../Logo";
 
@@ -27,7 +28,7 @@ const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 export function Performance() {
   const [p, setP] = useState<Perf | null>(null);
   useEffect(() => { api<Perf>("GET", "/v1/me/performance").then(setP); }, []);
-  if (!p) return <p className="muted">Loading…</p>;
+  if (!p) return <Loading as="stats" />;
   const w = p.worker, h = p.hirer;
   const c = h?.creator;
   return (
@@ -102,7 +103,7 @@ export function ImpactPage() {
         <Link to="/welcome" aria-label="Hourpay home"><Logo /></Link>
         <h1>Hourpay impact</h1>
         <p className="muted">Real totals from paid, approved work on Hourpay. Updated every 10 minutes. 93% of employment in Nigeria is informal (NBS Labour Force Survey, Q2 2024): this is what pay-per-hour work with escrow and reviews adds to that.</p>
-        {!d && <p className="muted">Loading…</p>}
+        {!d && <Loading as="stats" />}
         {d && !d.ready && <div className="card"><b>Not enough data yet</b><p className="muted small">{d.message} We publish once at least {d.minWorkers} different people have been paid.</p></div>}
         {d?.ready && d.allTime && d.last30Days && <>
           <div className="stat-grid">

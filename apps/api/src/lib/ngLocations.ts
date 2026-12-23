@@ -2,6 +2,7 @@
 // Used to label jobs/workers by city, to filter by chosen areas, and to place a job pin when GPS is off.
 // No external geocoder: the nearest centre point wins, which is good enough at city level.
 import { haversineM } from "./util.js";
+import { GH_LOCATIONS } from "./ghLocations.js";
 
 export interface Place { name: string; lat: number; lng: number }
 export interface StateEntry { state: string; cities: Place[] }
@@ -66,13 +67,19 @@ export const NG_LOCATIONS: StateEntry[] = [
   { state: "Zamfara", cities: [p("Gusau", 12.1704, 6.6641), p("Kaura Namoda", 12.59, 6.59)] },
 ];
 
-const ALL = NG_LOCATIONS.flatMap((s) => s.cities.map((c) => ({ ...c, state: s.state })));
+/** Every country whose places we know. State and region names don't repeat across countries, so a name alone is enough. */
+const BY_COUNTRY: Record<string, StateEntry[]> = { NG: NG_LOCATIONS, GH: GH_LOCATIONS };
+export const locationsOf = (country: string): StateEntry[] => BY_COUNTRY[country] ?? [];
+const EVERY = Object.values(BY_COUNTRY).flat();
+const ALL = Object.entries(BY_COUNTRY).flatMap(([country, list]) => list.flatMap((s) => s.cities.map((c) => ({ ...c, state: s.state, country }))));
+export const countryOfState = (state: string) => ALL.find((c) => c.state === state)?.country ?? null;
 
-/** Nearest known city to a point. */
-export function nearestPlace(lat: number, lng: number): { state: string; city: string; distanceM: number } {
-  let best = ALL[0];
+/** Nearest known city to a point (of this country, when one is given and we know its places). */
+export function nearestPlace(lat: number, lng: number, country?: string): { state: string; city: string; distanceM: number } {
+  const own = country && BY_COUNTRY[country] ? ALL.filter((c) => c.country === country) : ALL;
+  let best = own[0];
   let bestD = Infinity;
-  for (const c of ALL) {
+  for (const c of own) {
     const d = haversineM(lat, lng, c.lat, c.lng);
     if (d < bestD) (best = c), (bestD = d);
   }
@@ -80,9 +87,10 @@ export function nearestPlace(lat: number, lng: number): { state: string; city: s
 }
 
 export function findCity(state: string, city: string): Place | undefined {
-  return NG_LOCATIONS.find((s) => s.state === state)?.cities.find((c) => c.name === city);
+  return EVERY.find((s) => s.state === state)?.cities.find((c) => c.name === city);
 }
-export const isState = (state: string) => NG_LOCATIONS.some((s) => s.state === state);
+/** A known state or region (in this country, when one is given). */
+export const isState = (state: string, country?: string) => (country ? locationsOf(country) : EVERY).some((s) => s.state === state);
 
 export interface Area { state: string; city: string | null }
 /** A place matches an area when the state matches and the area's city is empty (whole state) or equal. */

@@ -42,7 +42,7 @@ export interface PolicyCtx {
 }
 
 const REASONS: Record<Action, string> = {
-  onboarding: "We confirm you are the person on this NIN, once, to keep everyone on Hourpay safe.",
+  onboarding: "We confirm you are the person on this ID, once, to keep everyone on Hourpay safe.",
   withdrawal: "This withdrawal is protected by your Large Transaction Shield. A quick face check confirms it's really you.",
   release: "Something about this payment looks unusual, so we check it's really you first.",
   raise_shield: "Raising your shield limit needs a quick face check.",

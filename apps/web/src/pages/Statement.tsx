@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
+import { Loading } from "../Loading";
 import { BackButton } from "../Back";
+import { useApp } from "../App";
 import { api, ApiError, naira } from "../api";
 import { Logo } from "../Logo";
 
@@ -10,18 +12,19 @@ interface StatementData {
 }
 const KIND: Record<string, string> = {
   funding: "Money added", job_funding: "Job funded", engagement_escrow: "Rate agreed with worker", shift_release: "Shift paid",
-  escrow_refund: "Unused job money returned", withdrawal: "Withdrawal to bank", payout_reversed: "Withdrawal returned",
+  escrow_refund: "Unused job money returned", withdrawal: "Withdrawal", payout_reversed: "Withdrawal returned",
   training_payment: "Training fee", training_refund: "Training refunded", training_payout: "Training payout",
   assessment_fee: "Skill assessment fee", assessment_refund: "Assessment refunded", assessment_settled: "Assessment centre share",
 };
-const thisMonth = () => new Date().toLocaleDateString("en-CA", { timeZone: "Africa/Lagos" }).slice(0, 7);
+const thisMonth = (timeZone = "Africa/Lagos") => new Date().toLocaleDateString("en-CA", { timeZone }).slice(0, 7);
 const monthName = (m: string) => new Date(`${m}-15T12:00:00Z`).toLocaleDateString("en-NG", { month: "long", year: "numeric" });
 const shift = (m: string, by: number) => { const [y, mo] = m.split("-").map(Number); const d = new Date(Date.UTC(y, mo - 1 + by, 15)); return d.toISOString().slice(0, 7); };
 
 /** Wallet → Statement: one month of the available balance, opening to closing. Print to save as PDF, or download CSV. */
 export function Statement() {
   const [q, setQ] = useSearchParams();
-  const month = q.get("month") ?? thisMonth();
+  const { me } = useApp();
+  const month = q.get("month") ?? thisMonth(me?.country.timeZone);
   const [s, setS] = useState<StatementData | null>(null);
   const [err, setErr] = useState("");
   useEffect(() => {
@@ -48,10 +51,10 @@ export function Statement() {
       <BackButton to="/wallet" label="Wallet" className="no-print" />
       <div className="row-between no-print">
         <button className="btn ghost sm" onClick={() => setQ({ month: shift(month, -1) })} aria-label="Previous month">‹ {monthName(shift(month, -1))}</button>
-        {next <= thisMonth() && <button className="btn ghost sm" onClick={() => setQ({ month: next })} aria-label="Next month">{monthName(next)} ›</button>}
+        {next <= thisMonth(me?.country.timeZone) && <button className="btn ghost sm" onClick={() => setQ({ month: next })} aria-label="Next month">{monthName(next)} ›</button>}
       </div>
       {err && <p className="err">{err}</p>}
-      {!s && !err && <div className="skeleton-list"><div /><div /></div>}
+      {!s && !err && <Loading as="list" n={5} />}
       {s && (
         <article className="card stack">
           <header className="row-between">
@@ -59,7 +62,7 @@ export function Statement() {
             <span className="overline">Wallet statement</span>
           </header>
           <h1>{monthName(s.month)}</h1>
-          <p className="small muted">{s.holder.name} · {s.holder.phone} · times are Lagos time</p>
+          <p className="small muted">{s.holder.name} · {s.holder.phone} · times are {me?.country.name ?? "Nigeria"} time</p>
           <div className="stat-row">
             <div><span className="lbl">Opening</span><b className="mono">{naira(s.openingKobo)}</b></div>
             <div><span className="lbl">Money in</span><b className="mono ok-text">+{naira(s.inKobo)}</b></div>

@@ -1,3 +1,6 @@
+import { adminCountry } from "./countries.js";
+import { rulesFor } from "../lib/rules.js";
+import { HOME, isCountry } from "../lib/countries.js";
 import { crmInbound } from "./crm/core.js";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
@@ -156,10 +159,13 @@ export function supportRoutes(app: FastifyInstance, db: Db) {
   }));
 
   // Today's fees, for the app's wording ("Service fee (10%)"). A posted job carries its own rates in its cost/payment.
-  app.get("/v1/public/fees", async () => ({
-    employerPct: config.fees.employerBps / 100, workerPct: config.fees.workerBps / 100,
-    trainingCommissionPct: config.training.commissionBps / 100, centreSharePct: config.vetting.centreShareBps / 100,
-  }));
+  app.get("/v1/public/fees", async (req) => {
+    const c = String((req.query as any)?.country ?? HOME), { fees } = rulesFor(isCountry(c) ? c : HOME);
+    return {
+      employerPct: fees.employerBps / 100, workerPct: fees.workerBps / 100,
+      trainingCommissionPct: config.training.commissionBps / 100, centreSharePct: config.vetting.centreShareBps / 100,
+    };
+  });
 
   // In-app: deep link that opens WhatsApp with a prefilled message carrying a non-sensitive reference.
   app.get("/v1/support/contact", { preHandler: requireUser }, async (req) => {
@@ -179,8 +185,8 @@ export function supportRoutes(app: FastifyInstance, db: Db) {
       `SELECT t.*, (SELECT body FROM support_messages m WHERE m.ticket_id=t.id ORDER BY created_at DESC LIMIT 1) AS last_message,
               u.name AS user_name, u.kyc_level
          FROM support_tickets t LEFT JOIN users u ON u.id=t.user_id
-        WHERE t.status=$1 ORDER BY (t.priority='urgent') DESC, t.updated_at DESC LIMIT 100`,
-      [status],
+        WHERE t.status=$1 AND ($2::text IS NULL OR u.country=$2) ORDER BY (t.priority='urgent') DESC, t.updated_at DESC LIMIT 100`,
+      [status, adminCountry(req.query)],
     );
   });
 

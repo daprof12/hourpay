@@ -1,16 +1,16 @@
 import { useEffect, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { api, ApiError, naira } from "./api";
+import { Loading } from "./Loading";
+import { api, ApiError, cachedGet, naira } from "./api";
 import { useApp } from "./App";
 
 /** Kept for older API responses; the app now adds money through the payment provider's checkout instead. */
 export interface PayInAccount { bankName: string; accountNo: string; accountName: string; sandbox: boolean }
 
 interface Options { providers: { name: "paystack" | "flutterwave" | "sandbox"; label: string }[]; sandbox: boolean; payout: string | null }
-let optionsCache: Promise<Options> | null = null;
 const useOptions = () => {
   const [o, setO] = useState<Options | null>(null);
-  useEffect(() => { (optionsCache ??= api<Options>("GET", "/v1/payments/options")).then(setO).catch(() => { optionsCache = null; }); }, []);
+  useEffect(() => { cachedGet<Options>("/v1/payments/options").then(setO).catch(() => {}); }, []);
   return o;
 };
 
@@ -33,8 +33,9 @@ export function AddMoney({ amountKobo, what, returnTo, purpose, label }: {
   const here = useLocation();
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState("");
-  const tooSmall = amountKobo < 100_00;
-  const amount = Math.max(amountKobo, 100_00);
+  const { me } = useApp();
+  const least = me?.limits.minDepositKobo ?? 100_00, tooSmall = amountKobo < least;
+  const amount = Math.max(amountKobo, least);
   async function start(provider: string) {
     setBusy(provider);
     setErr("");
@@ -46,11 +47,11 @@ export function AddMoney({ amountKobo, what, returnTo, purpose, label }: {
       setBusy(null);
     }
   }
-  if (!opts) return <p className="muted small">Loading payment options…</p>;
+  if (!opts) return <Loading as="lines" />;
   if (opts.providers.length === 0) return <p className="banner warn small">Payments aren't set up yet. Contact Hourpay support.</p>;
   return (
     <div className="payin stack-sm">
-      <span className="small">Add <b className="mono">{naira(amount)}</b>{what ? <> {what}</> : null} by bank transfer, USSD or card.{tooSmall && " (₦100 is the smallest top-up.)"}</span>
+      <span className="small">Add <b className="mono">{naira(amount)}</b>{what ? <> {what}</> : null} by {me?.country.code === "GH" ? "mobile money, card or bank transfer" : "bank transfer, USSD or card"}.{tooSmall && ` (${naira(least)} is the smallest top-up.)`}</span>
       {opts.providers.map((p) => (
         <button key={p.name} className="btn primary" disabled={!!busy} onClick={() => start(p.name)}>
           {busy === p.name ? "Opening…" : label ?? <>Add <span className="mono">{naira(amount)}</span>{opts.providers.length > 1 ? ` with ${p.label}` : p.name === "sandbox" ? " (sandbox)" : ""}</>}
@@ -116,11 +117,11 @@ export function WalletAdded() {
     <section className="stack center-text">
       <h1>Adding money</h1>
       {err && <p className="err">{err}</p>}
-      {!r && !err && <p className="muted">Checking with your bank…</p>}
+      {!r && !err && <p className="muted">Checking the payment…</p>}
       {r?.status === "success" && <p className="banner ok"><b className="mono">{naira(r.creditedKobo ?? r.amountKobo)}</b> is in your wallet. Taking you back…</p>}
       {r?.status === "pending" && (cancelled
         ? <p className="banner warn">The payment was cancelled. Nothing was taken.</p>
-        : <p className="banner info">Waiting for your bank to confirm <b className="mono">{naira(r.amountKobo)}</b>. Bank transfers can take a minute or two. You can leave this page: it lands in your wallet as soon as it's confirmed.</p>)}
+        : <p className="banner info">Waiting for confirmation of <b className="mono">{naira(r.amountKobo)}</b>. It can take a minute or two. You can leave this page: it lands in your wallet as soon as it's confirmed.</p>)}
       {r?.status === "failed" && <p className="banner warn">This payment didn't go through, and nothing was added. You can try again.</p>}
       {r && r.status !== "success" && <button className="btn" onClick={() => nav(r.returnTo, { replace: true })}>Back</button>}
     </section>

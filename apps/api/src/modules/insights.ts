@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { Db } from "../db.js";
 import { bad } from "../lib/util.js";
 import { isState, nearestPlace } from "../lib/ngLocations.js";
+import { browseCountry, countryName, hasPlaces } from "../lib/countries.js";
 import { requireUser } from "./auth.js";
 import { shortName } from "./locations.js";
 
@@ -25,7 +26,8 @@ const mostCommon = (xs: string[]) => Object.entries(countBy(xs, (x) => x)).sort(
 export function insightsRoutes(app: FastifyInstance, db: Db) {
   app.get("/v1/insights", { preHandler: requireUser }, async (req) => {
     const { state } = z.object({ state: z.string().optional() }).parse(req.query ?? {});
-    if (state && !isState(state)) throw bad(`Unknown state: ${state}`);
+    const { country } = await browseCountry(db, req.user!.id, (req.query as any)?.country);
+    if (state && (!isState(state, country))) throw bad(`Unknown state: ${state}`);
     const inScope = (r: Row) => !state || placeOf(r).state === state;
     const now = Date.now();
 
@@ -35,7 +37,7 @@ export function insightsRoutes(app: FastifyInstance, db: Db) {
         `SELECT j.id, j.hirer_id, j.category, CASE WHEN j.category='custom' THEN j.custom_skill ELSE c.name END AS category_name, CASE WHEN j.pay_type='fixed' THEN round(j.rate_kobo / greatest(j.hours_per_day * j.days, 1))::bigint ELSE j.rate_kobo END AS rate_kobo, j.hours_per_day, j.days, j.headcount,
                 j.status, j.created_at, j.state, j.city, j.lat, j.lng
            FROM jobs j JOIN categories c ON c.slug = j.category
-          WHERE j.status IN ('live','filled','completed') AND j.created_at > now() - interval '30 days'`,
+          WHERE j.status IN ('live','filled','completed') AND j.created_at > now() - interval '30 days' AND j.country=$1`, [country],
       )
     ).filter(inScope);
     const age = (r: Row) => now - new Date(r.created_at).getTime();
@@ -58,7 +60,7 @@ export function insightsRoutes(app: FastifyInstance, db: Db) {
     const workers = (
       await db.query(
         `SELECT ws.category, ws.lat, ws.lng, u.base_lat, u.base_lng FROM worker_skills ws JOIN users u ON u.id = ws.user_id
-          WHERE u.kyc_level >= 1 AND u.status = 'active'`,
+          WHERE u.kyc_level >= 1 AND u.status = 'active' AND u.country=$1`, [country],
       )
     ).filter((w) => inScope({ lat: w.base_lat ?? w.lat, lng: w.base_lng ?? w.lng }));
     const workersByCat = countBy(workers, (w) => w.category);
@@ -120,7 +122,7 @@ export function insightsRoutes(app: FastifyInstance, db: Db) {
       await db.query(
         `SELECT sh.billable_minutes, sh.approved_by, e.worker_id, e.hirer_id, CASE WHEN e.pay_type='fixed' THEN round(e.rate_kobo / greatest(e.hours_per_day * e.days, 1))::bigint ELSE e.rate_kobo END AS rate_kobo, j.category, CASE WHEN j.category='custom' THEN j.custom_skill ELSE c.name END AS category_name, j.state, j.city, j.lat, j.lng
            FROM shifts sh JOIN engagements e ON e.id = sh.engagement_id JOIN jobs j ON j.id = e.job_id JOIN categories c ON c.slug = j.category
-          WHERE sh.status = 'approved' AND sh.approved_at > now() - interval '7 days'`,
+          WHERE sh.status = 'approved' AND sh.approved_at > now() - interval '7 days' AND j.country=$1`, [country],
       )
     ).filter(inScope);
     const disputed = await db.query(
@@ -167,6 +169,6 @@ export function insightsRoutes(app: FastifyInstance, db: Db) {
       };
     }
 
-    return { scope: { state: state ?? null }, generatedAt: new Date().toISOString(), trending, demanding, highestPaying, topHirers, employerOfWeek, employeeOfWeek };
+    return { scope: { country, countryName: countryName(country), state: state ?? null }, generatedAt: new Date().toISOString(), trending, demanding, highestPaying, topHirers, employerOfWeek, employeeOfWeek };
   });
 }

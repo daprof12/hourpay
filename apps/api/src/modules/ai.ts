@@ -2,6 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
 import { config } from "../config.js";
+import { PHONE_TEXT } from "../lib/util.js";
 
 /** Structured job description draft. The hirer always reviews and edits before posting. */
 export const JobDraft = z.object({
@@ -32,7 +33,7 @@ const getClient = () => (client ??= new Anthropic());
 /** Strip obvious PII before sending text to the model (docs/09 §5.4). */
 export function redact(text: string): string {
   return text
-    .replace(/(\+?234|0)[789][01]\d{8}/g, "[phone]")
+    .replace(PHONE_TEXT, "[phone]")
     .replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, "[email]")
     .replace(/\b\d{11}\b/g, "[number]");
 }

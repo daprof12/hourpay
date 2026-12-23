@@ -89,7 +89,15 @@ export async function apiBlob(method: string, path: string, body?: unknown): Pro
   return res.blob();
 }
 
+// Admin's country filter (the picker in the console's top bar): added to every admin read, so each list and count follows it.
+let adminCountry = sessionStorage.getItem("hp.adminCountry") ?? "";
+export const getAdminCountry = () => adminCountry;
+export function setAdminCountry(code: string) { adminCountry = code; sessionStorage.setItem("hp.adminCountry", code); }
+
 export async function api<T = any>(method: string, path: string, body?: unknown, opts: { idempotent?: boolean } = {}): Promise<T> {
+  // Minimum pay, places and test fees differ by country: ask for this person's own.
+  if (method === "GET" && BY_COUNTRY.has(path) && moneyCountry() !== "NG") path += `?country=${moneyCountry()}`;
+  if (adminCountry && method === "GET" && path.startsWith("/v1/admin/")) path += `${path.includes("?") ? "&" : "?"}country=${adminCountry}`;
   // One key per logical action, reused across the face-check retry so money never moves twice.
   const headers: Record<string, string> = opts.idempotent ? { "Idempotency-Key": crypto.randomUUID() } : {};
   // Up to a face check plus a few PIN tries; the server locks after 5 wrong PINs anyway.
@@ -135,12 +143,61 @@ export async function api<T = any>(method: string, path: string, body?: unknown,
   throw new ApiError({ code: "liveness_loop", title: "Please try again", status: 428 });
 }
 
-export const naira = (kobo: number, opts: { perHour?: boolean } = {}) =>
-  `₦${(kobo / 100).toLocaleString("en-NG", { minimumFractionDigits: kobo % 100 ? 2 : 0, maximumFractionDigits: kobo % 100 ? 2 : 0 })}${opts.perHour ? "/h" : ""}`;
+// ---------------------------------------------------------------- money, by country
+// Amounts are always whole numbers of the smallest unit of that country's currency (kobo, pesewas), in fields called *Kobo.
+const BY_COUNTRY = new Set(["/v1/categories", "/v1/locations", "/v1/vetting/catalog", "/v1/impact"]);
+const SYMBOL: Record<string, string> = { NG: "₦", GH: "GH₵" };
+let homeCountry = "NG";
+/** Set when the signed-in person loads: prices are in their country's money unless a screen says otherwise. */
+export function setHomeCountry(code: string) { homeCountry = code; }
+/** Whose money to show by default: the person's own country; in Admin, the one chosen in the top bar (else Nigeria). */
+export const moneyCountry = () => (location.pathname.startsWith("/admin") ? adminCountry || "NG" : homeCountry);
+export const symbolOf = (country?: string | null) => SYMBOL[country || moneyCountry()] ?? "₦";
+/** What a country calls its largest areas, and a neighbourhood people there know, for labels and examples. */
+export const regionWord = () => (moneyCountry() === "GH" ? "region" : "state");
+export const RegionWord = () => (moneyCountry() === "GH" ? "Region" : "State");
+export const areaExample = () => (moneyCountry() === "GH" ? "e.g. East Legon" : "e.g. Lekki Phase 1");
+export const currencyWord = (country?: string | null) => ((country || moneyCountry()) === "GH" ? "cedis" : "naira");
+
+interface MoneyOpts { perHour?: boolean; country?: string | null }
+/** "₦2,500" or "GH₵25.50/h", in the money of `country` (by default the person's own). */
+export const naira = (kobo: number, opts: MoneyOpts = {}) =>
+  `${symbolOf(opts.country)}${(kobo / 100).toLocaleString("en-NG", { minimumFractionDigits: kobo % 100 ? 2 : 0, maximumFractionDigits: kobo % 100 ? 2 : 0 })}${opts.perHour ? "/h" : ""}`;
+/** naira() fixed to one country, for a screen about a job, gig or person that may be elsewhere. */
+export const moneyIn = (country?: string | null) => (kobo: number, opts: MoneyOpts = {}) => naira(kobo, { country, ...opts });
+
+/** Sensible steps and starting amounts for price forms. */
+const STEPS = {
+  NG: { hour: 100_00, fixed: 1000_00, startRate: 3000_00, startGig: 20_000_00, roundFixed: 500_00, fallbackFloor: 400_00, topUps: [5_000, 10_000, 20_000, 50_000], gigExample: "₦25,000" },
+  GH: { hour: 1_00, fixed: 10_00, startRate: 25_00, startGig: 200_00, roundFixed: 5_00, fallbackFloor: 3_20, topUps: [50, 100, 200, 500], gigExample: "GH₵250" },
+};
+export const moneySteps = () => STEPS[moneyCountry() as "NG" | "GH"] ?? STEPS.NG;
+/** What someone typed as an amount: whole naira, or cedis with up to two decimals. */
+export function amountText(s: string, max = 7) {
+  if (moneyCountry() !== "GH") return s.replace(/\D/g, "").slice(0, max);
+  const [whole, ...rest] = s.replace(/[^\d.]/g, "").split(".");
+  return rest.length ? `${whole.slice(0, max)}.${rest.join("").slice(0, 2)}` : whole.slice(0, max);
+}
+export const koboOf = (typed: string) => Math.round(Number(typed || 0) * 100) || 0;
+/** The typed amount with its symbol and commas, keeping an unfinished decimal ("GH₵1,200."). */
+export function shownAmount(typed: string) {
+  if (!typed) return "";
+  const [whole, dec] = typed.split(".");
+  return `${symbolOf()}${Number(whole || 0).toLocaleString("en-NG")}${dec === undefined ? "" : `.${dec}`}`;
+}
+
+const kept = new Map<string, Promise<unknown>>();
+/** A list that rarely changes, fetched once per country. */
+export function cachedGet<T>(path: string): Promise<T> {
+  const key = `${moneyCountry()}:${path}`;
+  if (!kept.has(key)) kept.set(key, api<T>("GET", path).catch((e) => { kept.delete(key); throw e; }));
+  return kept.get(key) as Promise<T>;
+}
+export function dropCached(path: string) { for (const k of [...kept.keys()]) if (k.endsWith(`:${path}`)) kept.delete(k); }
 
 export type PayType = "hourly" | "fixed";
 /** "₦3,000/h", or for a fixed-price job "₦30,000 fixed". */
-export const price = (kobo: number, payType?: PayType | string) => (payType === "fixed" ? `${naira(kobo)} fixed` : naira(kobo, { perHour: true }));
+export const price = (kobo: number, payType?: PayType | string, country?: string | null) => (payType === "fixed" ? `${naira(kobo, { country })} fixed` : naira(kobo, { perHour: true, country }));
 /** A fixed price is paid in equal daily shares; the total is the sum of those shares (matches the server). */
 export const fixedGross = (kobo: number, days: number) => Math.round(kobo / Math.max(1, days)) * Math.max(1, days);
 

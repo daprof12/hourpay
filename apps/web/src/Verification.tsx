@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api, ApiError } from "./api";
+import { PayoutFields, useBanks, usePayoutName } from "./Payout";
 import { useApp } from "./App";
 import { fmtPhone } from "./pages/Login";
 import { LevelStamp } from "./Trust";
@@ -25,21 +26,12 @@ const PARTS: [keyof Trust["parts"], string, number, string][] = [
 /** My Profile → Verification & trust: the three levels, what's left to do, and how the trust score is made up. */
 export function VerificationCard({ onChange }: { onChange?: () => void }) {
   const { toast, me } = useApp();
+  const idName = me?.country.idName ?? "NIN";
   const [v, setV] = useState<V | null>(null);
   const [l2, setL2] = useState({ address: "", bankCode: "", accountNo: "" });
-  const [bankList, setBankList] = useState<{ code: string; name: string }[] | null>(null);
-  const [acct, setAcct] = useState<{ key: string; accountName?: string; matchesYou?: boolean; error?: string } | null>(null);
-  const acctKey = `${l2.bankCode}:${l2.accountNo}`;
-  useEffect(() => { if (v?.level === 1 && !bankList) api<{ code: string; name: string }[]>("GET", "/v1/wallet/banks").then(setBankList).catch(() => setBankList([])); }, [v?.level]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Ask the bank whose account it is as soon as it's complete, so the user sees the name before sending.
-  useEffect(() => {
-    if (!l2.bankCode || l2.accountNo.length !== 10) return;
-    setAcct({ key: acctKey });
-    api<{ accountName: string; matchesYou: boolean }>("POST", "/v1/wallet/resolve-account", { bankCode: l2.bankCode, accountNo: l2.accountNo })
-      .then((r) => setAcct({ key: acctKey, ...r }))
-      .catch((e) => setAcct({ key: acctKey, error: (e as ApiError).problem?.title ?? "Couldn't find that account" }));
-  }, [acctKey]); // eslint-disable-line react-hooks/exhaustive-deps
-  const looked = acct?.key === acctKey ? acct : null;
+  const { banks } = useBanks(v?.level === 1);
+  // Whose account it is shows before sending.
+  const { ready, looked } = usePayoutName(banks, l2);
   const [g, setG] = useState({ name: "", phone: "", relation: "" });
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
@@ -75,8 +67,8 @@ export function VerificationCard({ onChange }: { onChange?: () => void }) {
     <div className="card stack" id="verification">
       <div className="row-between"><h2>Verification & trust</h2><LevelStamp level={v.level} /></div>
       <ol className="levels">
-        <li className={v.level >= 1 ? "done" : ""}><b>Level 1 · Verified</b><span className="small muted">NIN and a live face check</span></li>
-        <li className={v.level >= 2 ? "done" : v.level === 1 ? "next" : ""}><b>Level 2</b><span className="small muted">{v.level2.done ? `${v.level2.address} · ${v.level2.bank}` : "Your home address and a bank account in your own name"}</span></li>
+        <li className={v.level >= 1 ? "done" : ""}><b>Level 1 · Verified</b><span className="small muted">{idName} and a live face check</span></li>
+        <li className={v.level >= 2 ? "done" : v.level === 1 ? "next" : ""}><b>Level 2</b><span className="small muted">{v.level2.done ? `${v.level2.address} · ${v.level2.bank}` : `Your home address and a bank account${idName === "NIN" ? "" : " or mobile money"} in your own name`}</span></li>
         <li className={v.level >= 3 ? "done" : v.level === 2 ? "next" : ""}><b>Level 3 · Verified+</b><span className="small muted">Two guarantors who know you confirm it by text. Needed for home cleaning, childcare, caregiving, driving, security and home tutoring jobs</span></li>
       </ol>
 
@@ -85,19 +77,13 @@ export function VerificationCard({ onChange }: { onChange?: () => void }) {
           <h3>Get to Level 2</h3>
           <label className="field"><span>Home address</span><input className="input" value={l2.address} onChange={(e) => setL2({ ...l2, address: e.target.value })} placeholder="House number, street, area, city" required /></label>
           <div className="grid2">
-            <label className="field"><span>Bank</span>
-              <select className="input" value={l2.bankCode} onChange={(e) => setL2({ ...l2, bankCode: e.target.value })} required>
-                <option value="">{bankList === null ? "Loading banks…" : "Choose your bank"}</option>
-                {bankList?.map((b) => <option key={b.code} value={b.code}>{b.name}</option>)}
-              </select>
-            </label>
-            <label className="field"><span>Account number</span><input className="input mono" inputMode="numeric" maxLength={10} value={l2.accountNo} onChange={(e) => setL2({ ...l2, accountNo: e.target.value.replace(/\D/g, "") })} required /></label>
+            <PayoutFields banks={banks} value={l2} onChange={(v) => setL2({ ...l2, ...v })} />
           </div>
-          {looked && (looked.error ? <p className="err small" role="alert">{looked.error}</p>
-            : !looked.accountName ? <p className="small muted">Checking with your bank…</p>
-            : <p className={`banner small ${looked.matchesYou ? "ok" : "danger"}`}>Account name: <b>{looked.accountName}</b>{looked.matchesYou ? "" : `. This doesn't match the name on your NIN (${me?.name ?? "your name"}). Use an account in your own name.`}</p>)}
-          <small className="muted">The account must be in the same name as your NIN. Your address is never shown to anyone; hirers only see your level.</small>
-          <button className="btn secondary" disabled={busy || l2.accountNo.length !== 10 || !l2.bankCode || !looked?.matchesYou}>Continue</button>
+          {ready && (looked?.error ? <p className="err small" role="alert">{looked.error}</p>
+            : !looked?.accountName ? <p className="small muted">Checking the account…</p>
+            : <p className={`banner small ${looked.matchesYou ? "ok" : "danger"}`}>Account name: <b>{looked.accountName}</b>{looked.matchesYou ? "" : `. This doesn't match the name on your ${idName} (${me?.name ?? "your name"}). Use an account in your own name.`}</p>)}
+          <small className="muted">The account must be in the same name as your {idName}. Your address is never shown to anyone; hirers only see your level.</small>
+          <button className="btn secondary" disabled={busy || !looked?.matchesYou}>Continue</button>
         </form>
       )}
 

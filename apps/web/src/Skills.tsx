@@ -1,13 +1,12 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { api, naira } from "./api";
+import { cachedGet, dropCached, naira } from "./api";
 
 export interface Category { slug: string; name: string; group: string; highSafety: boolean; rateFloorKobo: number }
 
-let cache: Promise<Category[]> | null = null;
-export const refreshCategories = () => { cache = null; };
+export const refreshCategories = () => dropCached("/v1/categories");
 export function useCategories() {
   const [c, setC] = useState<Category[]>([]);
-  useEffect(() => { (cache ??= api<Category[]>("GET", "/v1/categories")).then(setC).catch(() => (cache = null)); }, []);
+  useEffect(() => { cachedGet<Category[]>("/v1/categories").then(setC).catch(() => {}); }, []);
   return c;
 }
 

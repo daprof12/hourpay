@@ -50,6 +50,7 @@ export const config = {
   // sandbox (dev and tests only). See modules/payments/providers.ts.
   payments: {
     paystackSecret: env.PAYSTACK_SECRET_KEY ?? "",
+    paystackSecretGh: env.PAYSTACK_SECRET_KEY_GH ?? "",        // a Paystack business registered in Ghana has its own keys
     paystackPublic: env.PAYSTACK_PUBLIC_KEY ?? "",
     flutterwaveSecret: env.FLUTTERWAVE_SECRET_KEY ?? "",
     flutterwavePublic: env.FLUTTERWAVE_PUBLIC_KEY ?? "",
@@ -95,6 +96,10 @@ export const config = {
   matching: {
     newcomerAlertSlots: 10,   // of the 50 alert places for each new job, kept for workers with fewer than 3 paid jobs
     travelBufferMin: 60,      // gap needed between two on-site bookings
+    alertsPerJob: 50,         // workers alerted about each new job, best fit first
+    alertsPerHour: 10,        // most job alerts one worker gets in an hour
+    // How much each thing counts when jobs, workers and offers are ordered (ranking.ts): 100 = as designed, 0 = ignored, 200 = double.
+    distancePct: 100, trustPct: 100, vettedPct: 100, payPct: 100,
     firstJobBoost: 6,         // points added for a worker with no paid job yet, in the offers a hirer sees
   },
 

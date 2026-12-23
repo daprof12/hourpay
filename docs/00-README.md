@@ -27,6 +27,7 @@
 | 19 | [Go-to-market](19-go-to-market.md) | The #EverySkillPays movement: objectives, sourced Nigeria data, problem/solution, positioning, audiences and pitches, case studies, platform playbook, 30-day countdown, build journey, ads, safety, and the autopilot social engine |
 | 20 | [Online work, gigs and matching](20-online-gigs-and-matching.md) | How Fiverr, Upwork and PeoplePerHour work and what we took; remote jobs and work logs; gig listings; the ranking before and after (feed, offers, alerts); job-creator levels; partner training; what each user sees; the impact report |
 | 21 | [CRM and outreach](21-crm.md) | Contacts, two pipelines, calls with kit scripts, templates, cadences, automations and campaigns across email, SMS, WhatsApp and phone; consent and quiet-hour rules; the Social kit library |
+| 23 | [Countries](23-countries.md) | One home country each, looking at others, what staff can filter and change per country, and what a new country needs before paid work opens |
 
 ## Design system assets
 - [`design-system/tokens.css`](../design-system/tokens.css): CSS variables, light + dark

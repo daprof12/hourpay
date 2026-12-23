@@ -29,7 +29,7 @@ export async function applyResult(q: Q, r: ProviderResult) {
 
   if (result === "pass" && check.action === "onboarding") {
     const u = await q.one(`SELECT nin_verified FROM users WHERE id=$1`, [check.user_id]);
-    if (!u?.nin_verified) [result, reason] = ["fail", "Verify your NIN first"];
+    if (!u?.nin_verified) [result, reason] = ["fail", "Verify your ID first"];
     else await q.query(`UPDATE users SET kyc_level = GREATEST(kyc_level, 1), reference_ref = $2 WHERE id=$1`, [check.user_id, r.providerRef]);
   }
   return q.one(

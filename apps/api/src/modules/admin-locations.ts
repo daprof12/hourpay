@@ -2,7 +2,9 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { Db } from "../db.js";
 import { bad } from "../lib/util.js";
-import { findCity, isState, NG_LOCATIONS } from "../lib/ngLocations.js";
+import { countryOfState, findCity, isState, locationsOf } from "../lib/ngLocations.js";
+import { HOME } from "../lib/countries.js";
+import { adminCountry } from "./countries.js";
 import { refreshUserPlaces } from "../lib/userPlace.js";
 import { requireAdmin } from "./auth.js";
 
@@ -39,9 +41,14 @@ export function adminLocationRoutes(app: FastifyInstance, db: Db) {
     // Remote jobs have no real place (they carry a placeholder point), so they get their own row, and only when no
     // state is chosen.
     const jkey = (a: string) => `CASE WHEN ${a}.work_mode='remote' THEN '${REMOTE}' ELSE ${key(a)} END`;
-    const jwhere = (a: string) => `($1::text IS NULL OR (${a}.state=$1 AND ${a}.work_mode='onsite')) AND ($2::text IS NULL OR ${a}.city=$2)`;
-    const where = (a: string) => `($1::text IS NULL OR ${a}.state=$1) AND ($2::text IS NULL OR ${a}.city=$2)`;
-    const p = [state, city, category, since];
+    const jwhere = (a: string) => `($1::text IS NULL OR (${a}.state=$1 AND ${a}.work_mode='onsite')) AND ($2::text IS NULL OR ${a}.city=$2) AND ($5::text IS NULL OR ${a}.country=$5)`;
+    const where = (a: string) => `($1::text IS NULL OR ${a}.state=$1) AND ($2::text IS NULL OR ${a}.city=$2) AND ($5::text IS NULL OR ${a}.country=$5)`;
+    const country = adminCountry(req.query);
+    if (state && country && !isState(state, country)) throw bad("That state isn't in the country you chose. Clear the state");
+    // Money can't be added up across currencies: with no country (or state) chosen, amounts are Nigeria's only.
+    const moneyCountry = country ?? (state ? countryOfState(state) : null) ?? HOME;
+    const inMoney = (a: string) => `${a}.country='${moneyCountry}'`;
+    const p = [state, city, category, since, country];
     await refreshUserPlaces(db, { limit: 2000 }); // anyone not placed yet (the sweep normally keeps up)
 
     const [users, workers, jobs, paid, safety, disputes] = await Promise.all([
@@ -63,12 +70,12 @@ export function adminLocationRoutes(app: FastifyInstance, db: Db) {
                 count(*) FILTER (WHERE j.status='live')::int AS live,
                 COALESCE(sum(j.headcount) FILTER (WHERE $4::timestamptz IS NULL OR j.created_at >= $4),0)::int AS headcount,
                 COALESCE(sum(j.filled) FILTER (WHERE $4::timestamptz IS NULL OR j.created_at >= $4),0)::int AS filled,
-                avg(j.rate_kobo) FILTER (WHERE j.pay_type='hourly' AND ($4::timestamptz IS NULL OR j.created_at >= $4)) AS avg_rate
+                avg(j.rate_kobo) FILTER (WHERE j.pay_type='hourly' AND ${inMoney("j")} AND ($4::timestamptz IS NULL OR j.created_at >= $4)) AS avg_rate
            FROM jobs j WHERE j.status <> 'draft' AND ${jwhere("j")} AND ($3::text IS NULL OR j.category=$3)
           GROUP BY 1`, p),
       db.query(
         `SELECT ${jkey("j")} AS k,
-                COALESCE(sum(CASE WHEN e.pay_type='fixed' THEN e.rate_kobo / GREATEST(e.days,1) ELSE e.rate_kobo * sh.billable_minutes / 60 END),0)::bigint AS paid
+                COALESCE(sum(CASE WHEN e.pay_type='fixed' THEN e.rate_kobo / GREATEST(e.days,1) ELSE e.rate_kobo * sh.billable_minutes / 60 END) FILTER (WHERE ${inMoney("j")}),0)::bigint AS paid
            FROM shifts sh JOIN engagements e ON e.id=sh.engagement_id JOIN jobs j ON j.id=e.job_id
           WHERE sh.status='approved' AND ${jwhere("j")} AND ($3::text IS NULL OR j.category=$3) AND ($4::timestamptz IS NULL OR sh.approved_at >= $4)
           GROUP BY 1`, p),
@@ -78,7 +85,7 @@ export function adminLocationRoutes(app: FastifyInstance, db: Db) {
            FROM safety_events s LEFT JOIN shifts sh ON sh.id=s.shift_id LEFT JOIN engagements e ON e.id=sh.engagement_id
            LEFT JOIN jobs j ON j.id=e.job_id LEFT JOIN users u ON u.id=s.user_id
           WHERE ($4::timestamptz IS NULL OR s.created_at >= $4) AND ($3::text IS NULL OR j.category=$3)
-            AND (($1::text IS NULL OR COALESCE(CASE WHEN j.work_mode='onsite' THEN j.state END, u.state)=$1) AND ($2::text IS NULL OR COALESCE(CASE WHEN j.work_mode='onsite' THEN j.city END, u.city)=$2))
+            AND (($1::text IS NULL OR COALESCE(CASE WHEN j.work_mode='onsite' THEN j.state END, u.state)=$1) AND ($2::text IS NULL OR COALESCE(CASE WHEN j.work_mode='onsite' THEN j.city END, u.city)=$2)) AND ($5::text IS NULL OR COALESCE(j.country, u.country)=$5)
           GROUP BY 1`, p),
       db.query(
         `SELECT ${jkey("j")} AS k, count(*)::int AS disputes
@@ -122,12 +129,12 @@ export function adminLocationRoutes(app: FastifyInstance, db: Db) {
     // Supply and demand by skill in the chosen area: where to recruit, test or advertise.
     const [supply, demand] = await Promise.all([
       db.query(
-        `SELECT s.category, count(DISTINCT s.user_id)::int AS workers, count(DISTINCT s.user_id) FILTER (WHERE s.vetted_until > now())::int AS vetted, avg(s.rate_kobo) AS ask
+        `SELECT s.category, count(DISTINCT s.user_id)::int AS workers, count(DISTINCT s.user_id) FILTER (WHERE s.vetted_until > now())::int AS vetted, avg(s.rate_kobo) FILTER (WHERE ${inMoney("u")}) AS ask
            FROM worker_skills s JOIN users u ON u.id=s.user_id WHERE u.status='active' AND ${where("u")} AND ($3::text IS NULL OR s.category=$3) AND ($4::timestamptz IS NULL OR true)
           GROUP BY 1`, p),
       db.query(
         `SELECT j.category, count(*) FILTER (WHERE $4::timestamptz IS NULL OR j.created_at >= $4)::int AS jobs, count(*) FILTER (WHERE j.status='live')::int AS live,
-                avg(j.rate_kobo) FILTER (WHERE j.pay_type='hourly') AS offer,
+                avg(j.rate_kobo) FILTER (WHERE j.pay_type='hourly' AND ${inMoney("j")}) AS offer,
                 COALESCE(sum(j.headcount) FILTER (WHERE $4::timestamptz IS NULL OR j.created_at >= $4),0)::int AS headcount,
                 COALESCE(sum(j.filled) FILTER (WHERE $4::timestamptz IS NULL OR j.created_at >= $4),0)::int AS filled
            FROM jobs j WHERE j.status <> 'draft' AND j.category <> 'custom' AND ${jwhere("j")} AND ($3::text IS NULL OR j.category=$3)
@@ -147,14 +154,14 @@ export function adminLocationRoutes(app: FastifyInstance, db: Db) {
       };
     }).filter((x) => x.workers || x.jobs || x.live).sort((a, b) => b.jobs + b.workers - (a.jobs + a.workers));
 
-    const placed = await db.one(`SELECT count(*) FILTER (WHERE state IS NOT NULL)::int AS placed, count(*)::int AS total FROM users WHERE role='user'`);
+    const placed = await db.one(`SELECT count(*) FILTER (WHERE state IS NOT NULL)::int AS placed, count(*)::int AS total FROM users WHERE role='user' AND ($1::text IS NULL OR country=$1)`, [country]);
     return {
       level: state ? (city ? "city-only" : "city") : "state",
-      filters: { state, city, category, period: f.period },
+      moneyCountry, filters: { country, state, city, category, period: f.period },
       rows: city ? known.filter((r) => r.key === city) : known,
       unknown, totals, skills,
       coverage: { placed: n(placed.placed), total: n(placed.total) },
-      states: NG_LOCATIONS.map((s) => ({ state: s.state, cities: s.cities.map((c) => c.name) })),
+      states: locationsOf(country ?? moneyCountry).map((s) => ({ state: s.state, cities: s.cities.map((c) => c.name) })),
     };
   });
 }

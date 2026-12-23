@@ -1,5 +1,8 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import { adminCountry } from "./countries.js";
+import { COUNTRIES, countryName, currencyOf, HOME, idKindOf } from "../lib/countries.js";
+import { money } from "../lib/money.js";
 import type { Db } from "../db.js";
 import { config } from "../config.js";
 import { bad, conflict, forbidden, notFound } from "../lib/util.js";
@@ -32,7 +35,7 @@ export function adminOpsRoutes(app: FastifyInstance, db: Db) {
     if (q.state || q.unplaced) await refreshUserPlaces(db, { limit: 2000 });
     const term = q.q && q.q.length >= 2 ? q.q : null;
     const rows = await db.query(
-      `SELECT u.id, u.name, u.phone, u.role, u.kyc_level, u.status, u.handle, u.created_at, u.state, u.city, u.place_source,
+      `SELECT u.id, u.name, u.phone, u.role, u.kyc_level, u.status, u.handle, u.created_at, u.state, u.city, u.place_source, u.country,
               (SELECT count(*)::int FROM worker_skills s WHERE s.user_id=u.id) AS skills,
               (SELECT count(*)::int FROM jobs j WHERE j.hirer_id=u.id) AS jobs_posted,
               (SELECT count(*)::int FROM shifts sh JOIN engagements e ON e.id=sh.engagement_id WHERE e.worker_id=u.id AND sh.status='approved') AS shifts_paid,
@@ -40,14 +43,15 @@ export function adminOpsRoutes(app: FastifyInstance, db: Db) {
          FROM users u
         WHERE ($1::text IS NULL OR u.name ILIKE '%'||$1||'%' OR u.phone LIKE '%'||$2||'%' OR u.handle ILIKE $1||'%')
           AND ($3::text IS NULL OR u.status=$3) AND ($4::text IS NULL OR u.role=$4) AND ($5::int IS NULL OR u.kyc_level >= $5)
-          AND ($6::text IS NULL OR u.state=$6) AND ($7::text IS NULL OR u.city=$7) AND ($8::boolean IS NOT TRUE OR u.state IS NULL)
+          AND ($6::text IS NULL OR u.state=$6) AND ($7::text IS NULL OR u.city=$7) AND ($8::boolean IS NOT TRUE OR u.state IS NULL) AND ($9::text IS NULL OR u.country=$9)
         ORDER BY u.created_at DESC LIMIT 100`,
-      [term, term?.replace(/\D/g, "") || "x", q.status ?? null, q.role ?? null, q.kyc ? Number(q.kyc) : null, q.state || null, q.state && q.city ? q.city : null, q.unplaced === "1"],
+      [term, term?.replace(/\D/g, "") || "x", q.status ?? null, q.role ?? null, q.kyc ? Number(q.kyc) : null, q.state || null, q.state && q.city ? q.city : null, q.unplaced === "1", adminCountry(req.query)],
     );
     return rows.map((r) => ({
       id: r.id, name: r.name, phone: r.phone, role: r.role, kycLevel: r.kyc_level, status: r.status, handle: r.handle, createdAt: r.created_at,
       skills: r.skills, jobsPosted: r.jobs_posted, shiftsPaid: r.shifts_paid, availableKobo: n(r.available),
       place: r.state ? { state: r.state, city: r.city, source: r.place_source } : null,
+      country: { code: r.country, name: countryName(r.country) },
     }));
   });
 
@@ -75,6 +79,7 @@ export function adminOpsRoutes(app: FastifyInstance, db: Db) {
     ]);
     return {
       id: u.id, name: u.name, phone: u.phone, role: u.role, kycLevel: u.kyc_level, ninLast4: u.nin_last4, status: u.status,
+      country: { code: u.country, name: countryName(u.country) }, idName: idKindOf(u.country).name,
       place: u.state ? { state: u.state, city: u.city, source: u.place_source, at: u.place_at } : null,
       suspendedAt: u.suspended_at, suspendedReason: u.suspended_reason, handle: u.handle, profilePublic: u.profile_public, createdAt: u.created_at,
       protectedAdmin: config.adminPhones.includes(u.phone),
@@ -151,18 +156,18 @@ export function adminOpsRoutes(app: FastifyInstance, db: Db) {
     const q = z.object({ q: z.string().trim().max(60).optional(), status: z.string().optional(), state: z.string().trim().max(40).optional(), city: z.string().trim().max(60).optional(),
       mode: z.enum(["onsite", "remote"]).optional(), category: z.string().trim().max(60).optional() }).parse(req.query ?? {});
     const rows = await db.query(
-      `SELECT j.id, j.title, j.status, j.rate_kobo, j.pay_type, j.hours_per_day, j.days, j.headcount, j.filled, j.area, j.city, j.state, j.created_at, j.starts_at, j.removed_reason, j.payment_method, j.invited_worker_id IS NOT NULL AS direct_hire, j.work_mode,
+      `SELECT j.id, j.title, j.status, j.rate_kobo, j.pay_type, j.hours_per_day, j.days, j.headcount, j.filled, j.area, j.city, j.state, j.country, j.created_at, j.starts_at, j.removed_reason, j.payment_method, j.invited_worker_id IS NOT NULL AS direct_hire, j.work_mode,
               CASE WHEN j.category='custom' THEN j.custom_skill ELSE c.name END AS category_name, j.category = 'custom' AS custom, u.id AS hirer_id, u.name AS hirer, u.phone AS hirer_phone, u.status AS hirer_status,
               (SELECT count(*)::int FROM offers o WHERE o.job_id=j.id AND o.status='pending') AS pending_offers,
               (SELECT balance_kobo FROM ledger_accounts a WHERE a.owner_type='job' AND a.owner_id=j.id::text AND a.kind='escrow') AS escrow
          FROM jobs j JOIN categories c ON c.slug=j.category JOIN users u ON u.id=j.hirer_id
         WHERE ($1::text IS NULL OR j.status=$1) AND ($2::text IS NULL OR j.title ILIKE '%'||$2||'%' OR u.name ILIKE '%'||$2||'%' OR j.area ILIKE '%'||$2||'%')
-          AND ($3::text IS NULL OR (j.state=$3 AND j.work_mode='onsite')) AND ($4::text IS NULL OR j.city=$4) AND ($5::text IS NULL OR j.work_mode=$5) AND ($6::text IS NULL OR j.category=$6)
+          AND ($3::text IS NULL OR (j.state=$3 AND j.work_mode='onsite')) AND ($4::text IS NULL OR j.city=$4) AND ($5::text IS NULL OR j.work_mode=$5) AND ($6::text IS NULL OR j.category=$6) AND ($7::text IS NULL OR j.country=$7)
         ORDER BY j.created_at DESC LIMIT 100`,
-      [q.status || null, q.q && q.q.length >= 2 ? q.q : null, q.state || null, q.state && q.city ? q.city : null, q.mode ?? null, q.category || null],
+      [q.status || null, q.q && q.q.length >= 2 ? q.q : null, q.state || null, q.state && q.city ? q.city : null, q.mode ?? null, q.category || null, adminCountry(req.query)],
     );
     return rows.map((r) => ({
-      id: r.id, title: r.title, status: r.status, categoryName: r.category_name, custom: r.custom, rateKobo: n(r.rate_kobo), payType: r.pay_type, hoursPerDay: Number(r.hours_per_day), days: r.days,
+      id: r.id, title: r.title, status: r.status, country: { code: r.country, name: countryName(r.country) }, categoryName: r.category_name, custom: r.custom, rateKobo: n(r.rate_kobo), payType: r.pay_type, hoursPerDay: Number(r.hours_per_day), days: r.days,
       headcount: r.headcount, filled: r.filled, place: r.work_mode === "remote" ? "Remote (online)" : [...new Set([r.area, r.city, r.state].filter(Boolean))].join(", "), remote: r.work_mode === "remote", createdAt: r.created_at, startsAt: r.starts_at,
       removedReason: r.removed_reason, pendingOffers: r.pending_offers, escrowKobo: n(r.escrow), paymentMethod: r.payment_method, directHire: r.direct_hire,
       hirer: { id: r.hirer_id, name: r.hirer, phone: r.hirer_phone, status: r.hirer_status },
@@ -188,9 +193,9 @@ export function adminOpsRoutes(app: FastifyInstance, db: Db) {
       await q.query(`UPDATE jobs SET status='cancelled', removed_reason=$2 WHERE id=$1`, [id, reason]);
       await q.query(`UPDATE offers SET status='expired' WHERE job_id=$1 AND status='pending'`, [id]);
       await audit(q, req.user!.id, "job.remove", id, { reason, refundedKobo: left });
-      return { phone: j.phone as string, title: j.title as string, refundedKobo: left };
+      return { phone: j.phone as string, title: j.title as string, country: j.country as string, refundedKobo: left };
     });
-    await textUser(db, r.phone, `Hourpay removed your job "${r.title}" because it broke our rules.${r.refundedKobo > 0 ? ` ₦${(r.refundedKobo / 100).toLocaleString("en-NG")} is back in your wallet.` : ""} Questions? WhatsApp +${config.whatsapp.supportNumber}`);
+    await textUser(db, r.phone, `Hourpay removed your job "${r.title}" because it broke our rules.${r.refundedKobo > 0 ? ` ${money(r.refundedKobo, r.country)} is back in your wallet.` : ""} Questions? WhatsApp +${config.whatsapp.supportNumber}`);
     return { ok: true, refundedKobo: r.refundedKobo };
   });
 
@@ -199,7 +204,7 @@ export function adminOpsRoutes(app: FastifyInstance, db: Db) {
     const { status } = z.object({ status: z.enum(["open", "decided"]).default("open") }).parse(req.query ?? {});
     const rows = await db.query(
       `SELECT sh.id, sh.status, sh.day_index, sh.clock_in_at, sh.clock_out_at, sh.billable_minutes, sh.clock_in_proof,
-              e.id AS engagement_id, e.rate_kobo, e.hours_per_day, e.pay_type, e.days AS eng_days, j.id AS job_id, j.title, j.description, j.area, j.payment_method, j.proof_required, j.work_mode,
+              e.id AS engagement_id, e.rate_kobo, e.hours_per_day, e.pay_type, e.days AS eng_days, j.id AS job_id, j.title, j.country, j.description, j.area, j.payment_method, j.proof_required, j.work_mode,
               sh.pay_problem_at, sh.work_log, sh.work_links, ${JOB_FEES},
               w.id AS worker_id, w.name AS worker, w.phone AS worker_phone, h.id AS hirer_id, h.name AS hirer, h.phone AS hirer_phone,
               (SELECT l.detail->>'reason' FROM audit_log l WHERE l.target=sh.id::text AND l.action='shift.dispute' ORDER BY l.id DESC LIMIT 1) AS reason,
@@ -209,8 +214,8 @@ export function adminOpsRoutes(app: FastifyInstance, db: Db) {
          FROM shifts sh JOIN engagements e ON e.id=sh.engagement_id JOIN jobs j ON j.id=e.job_id
          JOIN users w ON w.id=e.worker_id JOIN users h ON h.id=e.hirer_id
          LEFT JOIN dispute_decisions d ON d.shift_id=sh.id LEFT JOIN users a ON a.id=d.admin_id
-        WHERE ${status === "open" ? "sh.status='disputed'" : "d.id IS NOT NULL"}
-        ORDER BY ${status === "open" ? "raised_at ASC NULLS LAST" : "d.created_at DESC"} LIMIT 100`,
+        WHERE ${status === "open" ? "sh.status='disputed'" : "d.id IS NOT NULL"} AND ($1::text IS NULL OR j.country=$1)
+        ORDER BY ${status === "open" ? "raised_at ASC NULLS LAST" : "d.created_at DESC"} LIMIT 100`, [adminCountry(req.query)],
     );
     const roles: Record<string, string> = {};
     for (const r of rows) Object.assign(roles, { [r.worker_id]: "worker", [r.hirer_id]: "hirer" });
@@ -223,7 +228,7 @@ export function adminOpsRoutes(app: FastifyInstance, db: Db) {
         issue: (dayMedia.get(r.id) ?? []).filter((m) => m.stage === "issue"),
         workLog: r.work_log ?? null, workLinks: r.work_links ?? [],
       },
-      shiftId: r.id, status: r.status, day: r.day_index + 1, title: r.title, area: r.area, clockInAt: r.clock_in_at, clockOutAt: r.clock_out_at,
+      shiftId: r.id, country: r.country, status: r.status, day: r.day_index + 1, title: r.title, area: r.area, clockInAt: r.clock_in_at, clockOutAt: r.clock_out_at,
       billableMinutes: r.billable_minutes ?? 0, maxMinutes: Math.round(Number(r.hours_per_day) * 60), clockInProof: r.clock_in_proof,
       rateKobo: n(r.rate_kobo), payType: r.pay_type, paymentMethod: r.payment_method, notPaid: !!r.pay_problem_at, amounts: shiftAmounts(n(r.rate_kobo), r.billable_minutes ?? 0, r.pay_type, r.eng_days, feesOf(r)), workerFeeBps: feesOf(r).workerBps,
       worker: { id: r.worker_id, name: r.worker, phone: r.worker_phone }, hirer: { id: r.hirer_id, name: r.hirer, phone: r.hirer_phone },
@@ -241,7 +246,7 @@ export function adminOpsRoutes(app: FastifyInstance, db: Db) {
     const b = z.object({ outcome: z.enum(["pay_full", "pay_partial", "refund", "cash_paid", "cash_unpaid"]), minutes: z.number().int().min(1).optional(), note: Reason }).parse(req.body);
     const out = await db.tx(async (q) => {
       const s = await q.one(
-        `SELECT sh.*, e.hours_per_day, e.rate_kobo, e.pay_type, e.days AS eng_days, e.worker_id, e.hirer_id, j.title, w.phone AS worker_phone, h.phone AS hirer_phone, ${JOB_FEES}
+        `SELECT sh.*, e.hours_per_day, e.rate_kobo, e.pay_type, e.days AS eng_days, e.worker_id, e.hirer_id, j.title, j.country, w.phone AS worker_phone, h.phone AS hirer_phone, ${JOB_FEES}
            FROM shifts sh JOIN engagements e ON e.id=sh.engagement_id JOIN jobs j ON j.id=e.job_id JOIN users w ON w.id=e.worker_id JOIN users h ON h.id=e.hirer_id
           WHERE sh.id=$1 FOR UPDATE OF sh`, [id]);
       if (!s) throw notFound("Shift");
@@ -279,10 +284,9 @@ export function adminOpsRoutes(app: FastifyInstance, db: Db) {
       await audit(q, req.user!.id, `dispute.${b.outcome}`, id, { minutes, note: b.note });
       return { s, minutes, amounts: shiftAmounts(n(s.rate_kobo), minutes, s.pay_type, s.eng_days, feesOf(s)) };
     });
-    const naira = (k: number) => `₦${(k / 100).toLocaleString("en-NG")}`;
     const what = b.outcome === "cash_paid" ? "we found the worker was paid, so the day is closed"
       : b.outcome === "cash_unpaid" ? "we found the worker wasn't paid. This counts against the hirer, who can no longer use cash or transfer after repeated reports"
-      : b.outcome === "refund" ? "the shift won't be paid and the money returns to the hirer" : `${naira(out.amounts.workerNet)} has been paid to the worker for ${(out.minutes / 60).toFixed(2)} h`;
+      : b.outcome === "refund" ? "the shift won't be paid and the money returns to the hirer" : `${money(out.amounts.workerNet, out.s.country)} has been paid to the worker for ${(out.minutes / 60).toFixed(2)} h`;
     const msg = `Hourpay decision on "${out.s.title}" day ${out.s.day_index + 1}: ${what}. Reply to support on WhatsApp +${config.whatsapp.supportNumber} with any questions.`;
     await Promise.all([textUser(db, out.s.worker_phone, msg), textUser(db, out.s.hirer_phone, msg)]);
     return { ok: true, outcome: b.outcome, minutes: out.minutes, amounts: out.amounts };
@@ -298,9 +302,9 @@ export function adminOpsRoutes(app: FastifyInstance, db: Db) {
          FROM safety_events s LEFT JOIN users u ON u.id=s.user_id LEFT JOIN users a ON a.id=s.handled_by
          LEFT JOIN shifts sh ON sh.id=s.shift_id LEFT JOIN engagements e ON e.id=sh.engagement_id LEFT JOIN jobs j ON j.id=e.job_id
          LEFT JOIN users w ON w.id=e.worker_id LEFT JOIN users h ON h.id=e.hirer_id
-        WHERE ${status === "active" ? "s.status <> 'resolved'" : "s.status=$1"}
+        WHERE ${status === "active" ? "s.status <> 'resolved'" : "s.status=$2"} AND ($1::text IS NULL OR COALESCE(j.country, u.country)=$1)
         ORDER BY (s.kind IN ('sos','whatsapp_sos','handshake_mismatch')) DESC, s.created_at DESC LIMIT 100`,
-      status === "active" ? [] : [status],
+      status === "active" ? [adminCountry(req.query)] : [adminCountry(req.query), status],
     );
     return rows.map((r) => ({
       id: r.id, kind: r.kind, status: r.status, note: r.note, createdAt: r.created_at, lat: r.lat, lng: r.lng,
@@ -328,11 +332,11 @@ export function adminOpsRoutes(app: FastifyInstance, db: Db) {
   app.get("/v1/admin/withdrawals", { preHandler: requireAdmin }, async (req) => {
     const { status } = z.object({ status: z.enum(["processing", "settled", "failed"]).optional() }).parse(req.query ?? {});
     const rows = await db.query(
-      `SELECT w.*, u.name, u.phone FROM withdrawals w JOIN users u ON u.id=w.user_id WHERE ($1::text IS NULL OR w.status=$1) ORDER BY w.created_at DESC LIMIT 100`,
-      [status ?? null],
+      `SELECT w.*, u.name, u.phone FROM withdrawals w JOIN users u ON u.id=w.user_id WHERE ($1::text IS NULL OR w.status=$1) AND ($2::text IS NULL OR u.country=$2) ORDER BY w.created_at DESC LIMIT 100`,
+      [status ?? null, adminCountry(req.query)],
     );
     return rows.map((w) => ({
-      id: w.id, amountKobo: n(w.amount_kobo), bankName: w.bank_name, accountNo: w.account_no, accountName: w.account_name, status: w.status,
+      id: w.id, amountKobo: n(w.amount_kobo), bankName: w.bank_name, accountNo: w.account_no, accountName: w.account_name, method: w.method, country: w.country, status: w.status,
       failureReason: w.failure_reason, createdAt: w.created_at, updatedAt: w.updated_at, user: { id: w.user_id, name: w.name, phone: w.phone },
     }));
   });
@@ -348,7 +352,7 @@ export function adminOpsRoutes(app: FastifyInstance, db: Db) {
       const amt = n(w.amount_kobo);
       if (b.action === "settle") {
         await post(q, {
-          kind: "payout_settled", idempotencyKey: `wd-settle:${id}`, refType: "withdrawal", refId: id,
+          country: w.country, kind: "payout_settled", idempotencyKey: `wd-settle:${id}`, refType: "withdrawal", refId: id,
           lines: [{ account: platform("payout_in_transit"), amountKobo: -amt }, { account: platform("psp_clearing"), amountKobo: amt }],
         });
         await q.query(`UPDATE withdrawals SET status='settled', updated_at=now() WHERE id=$1`, [id]);
@@ -362,21 +366,27 @@ export function adminOpsRoutes(app: FastifyInstance, db: Db) {
       await audit(q, req.user!.id, `payout.${b.action}`, id, { reason: b.reason, amountKobo: amt });
       return w;
     });
-    if (b.action === "fail") await textUser(db, w.phone, `Your Hourpay withdrawal of ₦${(n(w.amount_kobo) / 100).toLocaleString("en-NG")} didn't go through. The money is back in your Hourpay wallet.`);
+    if (b.action === "fail") await textUser(db, w.phone, `Your Hourpay withdrawal of ${money(n(w.amount_kobo), w.country)} didn't go through. The money is back in your Hourpay wallet.`);
     return { ok: true };
   });
 
-  app.get("/v1/admin/finance", { preHandler: requireAdmin }, async () => {
-    const totals = await db.query(`SELECT owner_type, kind, COALESCE(SUM(balance_kobo),0)::bigint AS kobo FROM ledger_accounts GROUP BY owner_type, kind`);
+  // One currency at a time (the chosen country's, else naira): amounts in different money are never added together.
+  app.get("/v1/admin/finance", { preHandler: requireAdmin }, async (req) => {
+    const moneyCountry = adminCountry(req.query) ?? HOME, currency = currencyOf(moneyCountry);
+    const totals = await db.query(`SELECT owner_type, kind, COALESCE(SUM(balance_kobo),0)::bigint AS kobo FROM ledger_accounts WHERE currency=$1 GROUP BY owner_type, kind`, [currency]);
+    const others = await db.query(`SELECT currency, COALESCE(SUM(balance_kobo) FILTER (WHERE owner_type='user' AND kind='available'),0)::bigint AS wallets, COALESCE(SUM(balance_kobo) FILTER (WHERE kind='escrow'),0)::bigint AS escrow
+         FROM ledger_accounts WHERE currency <> $1 GROUP BY currency ORDER BY currency`, [currency]);
     const t = (ot: string, k: string) => n(totals.find((r) => r.owner_type === ot && r.kind === k)?.kobo);
     const mismatches = await verifyBalances(db);
     const entries = await db.query(
       `SELECT je.id, je.kind, je.memo, je.ref_type, je.ref_id, je.created_at,
               (SELECT COALESCE(SUM(p.amount_kobo),0)::bigint FROM postings p WHERE p.entry_id=je.id AND p.amount_kobo > 0) AS amount
-         FROM journal_entries je ORDER BY je.created_at DESC LIMIT 50`,
+         FROM journal_entries je WHERE EXISTS (SELECT 1 FROM postings p JOIN ledger_accounts a ON a.id=p.account_id WHERE p.entry_id=je.id AND a.currency=$1)
+        ORDER BY je.created_at DESC LIMIT 50`, [currency],
     );
-    const processing = await db.one(`SELECT count(*)::int AS n, COALESCE(SUM(amount_kobo),0)::bigint AS kobo FROM withdrawals WHERE status='processing'`);
+    const processing = await db.one(`SELECT count(*)::int AS n, COALESCE(SUM(amount_kobo),0)::bigint AS kobo FROM withdrawals WHERE status='processing' AND country=$1`, [moneyCountry]);
     return {
+      moneyCountry, currency, others: others.map((o) => ({ currency: o.currency, country: COUNTRIES.find((c) => c.currency === o.currency)?.code ?? null, userWalletsKobo: n(o.wallets), escrowKobo: n(o.escrow) })),
       balances: {
         userWallets: t("user", "available"),
         jobEscrow: t("job", "escrow"),
@@ -412,19 +422,19 @@ export function adminOpsRoutes(app: FastifyInstance, db: Db) {
 
   // ---------------------------------------------------------------- Custom requests
   // Skills hirers asked for that aren't on the list. Grouped by wording so staff can spot demand and add the skill.
-  app.get("/v1/admin/custom-requests", { preHandler: requireAdmin }, async () => {
+  app.get("/v1/admin/custom-requests", { preHandler: requireAdmin }, async (req) => {
     const rows = await db.query(
       `SELECT lower(j.custom_skill) AS key, (array_agg(j.custom_skill ORDER BY j.created_at DESC))[1] AS skill,
               count(*)::int AS jobs, count(*) FILTER (WHERE j.status='live')::int AS live, count(DISTINCT j.hirer_id)::int AS hirers,
-              round(avg(j.rate_kobo))::bigint AS avg_rate, max(j.rate_kobo) AS top_rate, max(j.created_at) AS latest,
+              round(avg(j.rate_kobo) FILTER (WHERE j.country=$2))::bigint AS avg_rate, max(j.rate_kobo) FILTER (WHERE j.country=$2) AS top_rate, max(j.created_at) AS latest,
               (array_agg(DISTINCT coalesce(j.city, j.area)))[1:4] AS places,
               (SELECT count(*)::int FROM offers o JOIN jobs jj ON jj.id=o.job_id WHERE jj.category='custom' AND lower(jj.custom_skill)=lower(min(j.custom_skill))) AS offers
-         FROM jobs j WHERE j.category='custom' AND j.status <> 'draft'
-        GROUP BY lower(j.custom_skill) ORDER BY count(*) DESC, max(j.created_at) DESC LIMIT 200`,
+         FROM jobs j WHERE j.category='custom' AND j.status <> 'draft' AND ($1::text IS NULL OR j.country=$1)
+        GROUP BY lower(j.custom_skill) ORDER BY count(*) DESC, max(j.created_at) DESC LIMIT 200`, [adminCountry(req.query), adminCountry(req.query) ?? HOME],
     );
     return rows.map((r) => ({
       key: r.key, skill: r.skill, jobs: r.jobs, live: r.live, hirers: r.hirers, offers: r.offers,
-      avgRateKobo: n(r.avg_rate), topRateKobo: n(r.top_rate), latest: r.latest, places: (r.places ?? []).filter(Boolean),
+      avgRateKobo: r.avg_rate === null ? null : n(r.avg_rate), topRateKobo: r.top_rate === null ? null : n(r.top_rate), latest: r.latest, places: (r.places ?? []).filter(Boolean),
     }));
   });
 
@@ -441,7 +451,7 @@ export function adminOpsRoutes(app: FastifyInstance, db: Db) {
     return { moved: moved.length, category: cat.slug, name: cat.name };
   });
 
-  app.get("/v1/admin/settings", { preHandler: requireAdmin }, async () => ({
+  app.get("/v1/admin/settings", { preHandler: requireAdmin }, async (req) => ({
     support: { whatsappNumber: `+${config.whatsapp.supportNumber}`, whatsappConnected: Boolean(config.whatsapp.token && config.whatsapp.phoneNumberId) },
     fees: { employerPct: config.fees.employerBps / 100, workerPct: config.fees.workerBps / 100, trainingCommissionPct: config.training.commissionBps / 100, centreSharePct: config.vetting.centreShareBps / 100 },
     vetting: { validityMonths: config.vetting.validityMonths, retakeCooldownDays: config.vetting.retakeCooldownDays, onlineQuestions: config.vetting.onlineQuestions, onlineMinutes: config.vetting.onlineMinutes, minBankSize: config.vetting.minBankSize },
@@ -449,6 +459,6 @@ export function adminOpsRoutes(app: FastifyInstance, db: Db) {
     marketplace: { offerTtlHours: config.offerTtlMin / 60, maxCounterRounds: config.maxCounterRounds },
     admins: (await db.query(`SELECT id, name, phone FROM users WHERE role='admin' ORDER BY name`)).map((a) => ({ ...a, founding: config.adminPhones.includes(a.phone) })),
     ai: { enabled: config.ai.enabled, model: config.ai.model },
-    edit: await settingsEditView(db),
+    edit: await settingsEditView(db, adminCountry(req.query)),
   }));
 }

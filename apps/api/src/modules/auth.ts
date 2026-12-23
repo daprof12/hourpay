@@ -4,7 +4,9 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { Db } from "../db.js";
 import { config } from "../config.js";
-import { ApiError, bad, normalizeNgPhone, randomDigits, randomToken, sha256 } from "../lib/util.js";
+import { ApiError, bad, randomDigits, randomToken, sha256 } from "../lib/util.js";
+import { amountsFor } from "../lib/money.js";
+import { codesPerHour, countryName, readPhone, signupOpen } from "../lib/countries.js";
 import { codeChannel, codeHash, codeNotSent, sendCode } from "./codes.js";
 
 export interface AuthUser {
@@ -72,21 +74,37 @@ export async function requireAdmin(req: FastifyRequest) {
   if (req.user!.role !== "admin") throw new ApiError(403, "forbidden", "Admins only");
 }
 
+/** The number as typed, with the country picked next to it. No country (older app versions): a Nigerian number. */
+const PhoneBody = z.object({ phone: z.string().max(40), country: z.string().trim().toUpperCase().length(2).optional() });
+/** Someone new from a country staff closed to sign-ups. People already registered can always sign in. */
+async function assertCanJoin(db: Db, phone: string, country: string) {
+  if (!signupOpen(country) && !(await db.one(`SELECT 1 FROM users WHERE phone=$1`, [phone]))) {
+    throw new ApiError(403, "signup_closed", `Hourpay isn't taking new sign-ups in ${countryName(country)} right now`);
+  }
+}
+
 export function authRoutes(app: FastifyInstance, db: Db) {
   authDb = db;
   // Limits: 60 s per phone, 5 attempts per code, and per caller IP + a platform-wide hourly cap (SMS pumping).
   // Cloudflare WAF rate rules sit in front of this in production; these hold even if the edge is bypassed.
   app.post("/v1/auth/otp/request", async (req) => {
-    const { phone: raw, channel } = z.object({ phone: z.string(), channel: codeChannel }).parse(req.body);
-    const phone = normalizeNgPhone(raw);
+    const { phone: raw, country: chosen, channel } = PhoneBody.extend({ channel: codeChannel }).parse(req.body);
+    const { phone, country } = readPhone(raw, chosen);
+    await assertCanJoin(db, phone, country);
     const prev = await db.one(`SELECT sent_at FROM otps WHERE phone=$1 AND sent_at > now() - interval '60 seconds'`, [phone]);
     if (prev) throw new ApiError(429, "otp_cooldown", "Please wait a minute before requesting another code");
     const lim = config.otpLimits;
-    const use = await db.one<{ ip10: number; ipday: number; hour: number }>(
+    const use = await db.one<{ ip10: number; ipday: number; hour: number; country: number }>(
       `SELECT count(*) FILTER (WHERE ip=$1 AND sent_at > now() - interval '10 minutes')::int AS ip10,
               count(*) FILTER (WHERE ip=$1)::int AS ipday,
-              count(*) FILTER (WHERE sent_at > now() - interval '1 hour')::int AS hour
-         FROM otp_sends WHERE sent_at > now() - interval '1 day'`, [req.ip]);
+              count(*) FILTER (WHERE sent_at > now() - interval '1 hour')::int AS hour,
+              count(*) FILTER (WHERE country=$2 AND sent_at > now() - interval '1 hour')::int AS country
+         FROM otp_sends WHERE sent_at > now() - interval '1 day'`, [req.ip, country]);
+    const perCountry = codesPerHour(country);
+    if (perCountry !== null && use!.country >= perCountry) {
+      req.log.error({ country, hour: use!.country }, "otp country hourly cap reached");
+      throw new ApiError(503, "otp_busy", "Sign-in codes are busy right now. Please try again in a few minutes");
+    }
     if (use!.hour >= lim.globalHour) {
       req.log.error({ hour: use!.hour }, "otp global hourly cap reached");
       throw new ApiError(503, "otp_busy", "Sign-in codes are busy right now. Please try again in a few minutes");
@@ -95,7 +113,7 @@ export function authRoutes(app: FastifyInstance, db: Db) {
       req.log.warn({ ip: req.ip }, "otp per-ip limit");
       throw new ApiError(429, "otp_ip_limit", "Too many codes requested from this network. Please try again later");
     }
-    await db.query(`INSERT INTO otp_sends (ip) VALUES ($1)`, [req.ip]);
+    await db.query(`INSERT INTO otp_sends (ip, country) VALUES ($1,$2)`, [req.ip, country]);
     const code = randomDigits(6);
     await db.query(
       `INSERT INTO otps (phone, code_hash, expires_at, attempts, sent_at) VALUES ($1,$2, now() + interval '5 minutes', 0, now())
@@ -111,8 +129,8 @@ export function authRoutes(app: FastifyInstance, db: Db) {
   });
 
   app.post("/v1/auth/otp/verify", async (req) => {
-    const body = z.object({ phone: z.string(), code: z.string().regex(/^\d{6}$/) }).parse(req.body);
-    const phone = normalizeNgPhone(body.phone);
+    const body = PhoneBody.extend({ code: z.string().regex(/^\d{6}$/) }).parse(req.body);
+    const { phone, country } = readPhone(body.phone, body.country);
     const deviceId = deviceIdOf(req);
     const otp = await db.one(`SELECT * FROM otps WHERE phone=$1`, [phone]);
     if (!otp || new Date(otp.expires_at) < new Date()) throw new ApiError(400, "otp_expired", "That code has expired. Request a new one");
@@ -122,12 +140,13 @@ export function authRoutes(app: FastifyInstance, db: Db) {
       throw new ApiError(400, "otp_invalid", "That code is not correct");
     }
     await db.query(`DELETE FROM otps WHERE phone=$1`, [phone]);
+    await assertCanJoin(db, phone, country);
     const role = config.adminPhones.includes(phone) ? "admin" : "user";
     const user = await db.one<{ id: string; role: string; status: string }>(
-      `INSERT INTO users (phone, role) VALUES ($1,$2)
+      `INSERT INTO users (phone, role, country, shield_kobo) VALUES ($1,$2,$3,$4)
        ON CONFLICT (phone) DO UPDATE SET role = CASE WHEN $2='admin' THEN 'admin' ELSE users.role END
        RETURNING id, role, status`,
-      [phone, role],
+      [phone, role, country, amountsFor(country).defaultShieldKobo],
     );
     if (user!.status === "suspended") throw new ApiError(403, "account_suspended", "This account is suspended. Contact Hourpay support on WhatsApp");
     const dev = await db.one(

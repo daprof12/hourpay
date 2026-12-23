@@ -68,7 +68,7 @@ export function CertificateDoc({ c }: { c: Certificate }) {
           <div><dt>First issued</dt><dd>{day(c.firstIssuedAt)}</dd></div>
           {c.issuedAt.slice(0, 10) !== c.firstIssuedAt.slice(0, 10) && <div><dt>Renewed</dt><dd>{day(c.issuedAt)}</dd></div>}
           <div><dt>{c.status === "expired" ? "Expired" : "Valid until"}</dt><dd>{day(c.validUntil)}</dd></div>
-          <div><dt>Identity</dt><dd>{c.verifiedPlus ? "Verified+ (NIN, face, guarantors)" : c.idVerified ? "NIN and live face check" : "Not verified"}</dd></div>
+          <div><dt>Identity</dt><dd>{c.verifiedPlus ? "Verified+ (ID, face, guarantors)" : c.idVerified ? "National ID and live face check" : "Not verified"}</dd></div>
         </dl>
         <figure className="cert-qr">
           <QrCode text={verifyUrl} label={`QR code to check certificate ${c.number}`} />
@@ -143,7 +143,7 @@ export function MyCertificates() {
         <p className="muted small">Pass a Hourpay skills assessment to get a Vetted certificate you can share with hirers and print. <Link to="/grow">Get vetted</Link></p>
       ) : (
         <>
-          <p className="muted small">Each has a QR code and a link anyone can open to check it's genuine. It shows your full name, never your phone or NIN.</p>
+          <p className="muted small">Each has a QR code and a link anyone can open to check it's genuine. It shows your full name, never your phone or ID number.</p>
           <ul className="cert-list">
             {list.map((c) => (
               <li key={c.number} className="stack-tight">

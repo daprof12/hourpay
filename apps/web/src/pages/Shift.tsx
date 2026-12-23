@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
+import { Loading } from "../Loading";
 import { BackButton } from "../Back";
 import { api, ApiError, naira } from "../api";
 import { useApp, usePosition } from "../App";
@@ -130,7 +131,7 @@ export function ShiftPage() {
   }, [live, s?.role, pos.real, pos.lat, pos.lng, id]);
 
   if (err) return <div className="empty"><h3>Shift not found</h3><p className="muted">{err}</p><Link className="btn secondary" to="/work">Back to Work</Link></div>;
-  if (!s) return <div className="skeleton-list"><div /><div /><div /></div>;
+  if (!s) return <Loading as="detail" />;
 
   const worker = s.role === "worker";
   const elapsed = s.clockInAt ? Math.max(0, ((s.clockOutAt ? new Date(s.clockOutAt).getTime() : now) - new Date(s.clockInAt).getTime()) / 60_000) : 0;

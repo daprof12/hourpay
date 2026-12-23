@@ -1,5 +1,8 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import { adminCountry } from "./countries.js";
+import { countryOf } from "../lib/countries.js";
+import { money } from "../lib/money.js";
 import type { Db, Q } from "../db.js";
 import { config } from "../config.js";
 import { bad, conflict, notFound } from "../lib/util.js";
@@ -83,7 +86,7 @@ export async function integrityRoutes(app: FastifyInstance, db: Db) {
          FROM vetting_reviews v JOIN users u ON u.id=v.user_id JOIN categories c ON c.slug=v.category
          LEFT JOIN businesses b ON b.id=v.centre_id LEFT JOIN assessments a ON a.id=v.assessment_id LEFT JOIN users s ON s.id=a.assessor_id
          LEFT JOIN worker_skills ws ON ws.user_id=v.user_id AND ws.category=v.category LEFT JOIN users d ON d.id=v.decided_by
-        WHERE v.status=$1 ORDER BY v.created_at ${status === "open" ? "ASC" : "DESC"} LIMIT 100`, [status]);
+        WHERE v.status=$1 AND ($2::text IS NULL OR u.country=$2) ORDER BY v.created_at ${status === "open" ? "ASC" : "DESC"} LIMIT 100`, [status, adminCountry(req.query)]);
     return Promise.all(rows.map(async (r: any) => ({
       id: r.id, status: r.status, source: r.source, reason: r.reason, createdAt: r.created_at, paused: !!r.paused_at && r.status === "open",
       worker: { id: r.user_id, name: fullName(r), phone: r.phone }, category: r.category, categoryName: r.category_name,
@@ -173,7 +176,7 @@ export async function integrityRoutes(app: FastifyInstance, db: Db) {
     return {
       id: b.id, name: b.name, city: b.city, state: b.state, status: b.status, reviewNote: b.review_note, suspendedAt: b.suspended_at,
       owner: { id: b.owner_id, name: b.owner_name, phone: b.owner_phone }, conditions: condView(b.reinstate_conditions), probationLeft: Number(b.probation_left),
-      owedKobo: await owedByOwner(db, b.owner_id), heldFeesKobo: Number(held.k), heldShareKobo: Math.round((Number(held.k) * config.vetting.centreShareBps) / 10_000),
+      country: await countryOf(db, b.owner_id), owedKobo: await owedByOwner(db, b.owner_id), heldFeesKobo: Number(held.k), heldShareKobo: Math.round((Number(held.k) * config.vetting.centreShareBps) / 10_000),
       people: people.map((p: any) => ({ userId: p.user_id, name: fullName(p), phone: p.phone, role: p.role, status: p.status, results: p.results, passes: p.passes, voided: p.voided, banned: p.banned_at ? { reason: p.ban_reason, at: p.banned_at } : null })),
     };
   });
@@ -224,10 +227,10 @@ export async function integrityRoutes(app: FastifyInstance, db: Db) {
     await db.query(`INSERT INTO audit_log (actor_id, action, target, detail) VALUES ($1,$2,$3,$4)`,
       [req.user!.id, `centre.recheck_${b.action}`, centre.id, JSON.stringify({ ...b, count: done, clawedKobo: clawed, forfeitedKobo: forfeited })]);
     if (b.action === "void" && done) {
-      const owed = await owedByOwner(db, centre.owner_id);
+      const owed = await owedByOwner(db, centre.owner_id), country = await countryOf(db, centre.owner_id);
       await notify(db, centre.owner_id, {
         kind: "safety", title: `${done} result${done === 1 ? "" : "s"} at ${centre.name} voided`, chat: true, outside: "always", link: "/business", ref: `recheck:${centre.id}:${Date.now()}`,
-        body: `${b.note} Shares held for these are forfeited${clawed ? ` and ₦${(clawed / 100).toLocaleString("en-NG")} already paid was taken back` : ""}.${owed > 0 ? ` You owe ₦${(owed / 100).toLocaleString("en-NG")}: repay it from Business.` : ""}`,
+        body: `${b.note} Shares held for these are forfeited${clawed ? ` and ${money(clawed, country)} already paid was taken back` : ""}.${owed > 0 ? ` You owe ${money(owed, country)}: repay it from Business.` : ""}`,
       });
     }
     return { action: b.action, count: done, clawedKobo: clawed, forfeitedKobo: forfeited };

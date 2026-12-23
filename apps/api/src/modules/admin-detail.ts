@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import type { Db, Q } from "../db.js";
+import { COUNTRIES, HOME } from "../lib/countries.js";
 import { notFound } from "../lib/util.js";
 import { feesOf, JOB_FEES } from "../lib/fees.js";
 import { requireAdmin } from "./auth.js";
@@ -68,7 +69,7 @@ export function adminDetailRoutes(app: FastifyInstance, db: Db) {
     const engIds = engagements.map((e) => e.id as string);
     const fees = feesOf(j);
     return {
-      id: j.id, title: j.title, description: j.description, status: j.status, categoryName: j.category_name, custom: j.category === "custom",
+      id: j.id, country: j.country, title: j.title, description: j.description, status: j.status, categoryName: j.category_name, custom: j.category === "custom",
       area: j.area, address: j.address, city: j.city, state: j.state, workMode: j.work_mode ?? "onsite",
       rateKobo: n(j.rate_kobo), payType: j.pay_type ?? "hourly", hoursPerDay: n(j.hours_per_day), days: j.days, headcount: j.headcount, filled: j.filled,
       paymentMethod: j.payment_method ?? "wallet", paymentRule: j.payment_rule, startsAt: j.starts_at, createdAt: j.created_at,
@@ -98,7 +99,7 @@ export function adminDetailRoutes(app: FastifyInstance, db: Db) {
     const id = uuid((req.params as any).id, "Visit");
     const s = await db.one(
       `SELECT sh.*, e.id AS eng_id, e.rate_kobo, e.pay_type, e.days AS eng_days, e.hours_per_day, e.status AS eng_status, e.worker_id, e.hirer_id,
-              j.id AS job_id, j.title, j.area, j.city, j.payment_method, j.work_mode, ${JOB_FEES},
+              j.id AS job_id, j.title, j.country, j.area, j.city, j.payment_method, j.work_mode, ${JOB_FEES},
               w.name AS worker_name, w.phone AS worker_phone, h.name AS hirer_name, h.phone AS hirer_phone
          FROM shifts sh JOIN engagements e ON e.id=sh.engagement_id JOIN jobs j ON j.id=e.job_id
          JOIN users w ON w.id=e.worker_id JOIN users h ON h.id=e.hirer_id WHERE sh.id=$1`, [id]);
@@ -112,7 +113,7 @@ export function adminDetailRoutes(app: FastifyInstance, db: Db) {
     const minutes = s.billable_minutes ?? null;
     const a = minutes != null ? shiftAmounts(n(s.rate_kobo), minutes, s.pay_type, s.eng_days, feesOf(s)) : null;
     return {
-      id: s.id, day: s.day_index + 1, days: days.length, status: s.status, scheduledStart: s.scheduled_start,
+      id: s.id, country: s.country, day: s.day_index + 1, days: days.length, status: s.status, scheduledStart: s.scheduled_start,
       clockInAt: s.clock_in_at, clockOutAt: s.clock_out_at, clockInProof: s.clock_in_proof, billableMinutes: minutes, maxMinutes: Math.round(n(s.hours_per_day) * 60),
       autoApproveAt: s.auto_approve_at, approvedAt: s.approved_at, approvedBy: s.approved_by,
       cancelledAt: s.cancelled_at ?? null, cancelledBy: s.cancelled_by ?? null, cancelReason: s.cancel_reason ?? null,
@@ -142,7 +143,7 @@ export function adminDetailRoutes(app: FastifyInstance, db: Db) {
       `SELECT id, amount_kobo, status, created_at FROM withdrawals WHERE user_id=$1 AND id <> $2 ORDER BY created_at DESC LIMIT 5`, [w.user_id, id]);
     return {
       id: w.id, amountKobo: n(w.amount_kobo), status: w.status, failureReason: w.failure_reason, createdAt: w.created_at, updatedAt: w.updated_at,
-      bank: { name: w.bank_name, code: w.bank_code ?? null, accountNo: w.account_no, accountName: w.account_name },
+      country: w.country, bank: { method: w.method, name: w.bank_name, code: w.bank_code ?? null, accountNo: w.account_no, accountName: w.account_name },
       provider: w.provider ?? null, reference: w.reference ?? null, providerRef: w.provider_ref ?? null,
       user: { id: w.user_id, name: w.name, phone: w.phone, kycLevel: w.kyc_level },
       walletKobo: await balance(db, "user", w.user_id, "available"),
@@ -158,7 +159,7 @@ export function adminDetailRoutes(app: FastifyInstance, db: Db) {
     const je = await db.one(`SELECT * FROM journal_entries WHERE id=$1`, [id]);
     if (!je) throw notFound("Ledger entry");
     const postings = await db.query(
-      `SELECT p.id, p.amount_kobo, a.owner_type, a.owner_id, a.kind, u.name AS user_name
+      `SELECT p.id, p.amount_kobo, a.owner_type, a.owner_id, a.kind, a.currency, u.name AS user_name
          FROM postings p JOIN ledger_accounts a ON a.id=p.account_id
          LEFT JOIN users u ON a.owner_type='user' AND u.id::text=a.owner_id
         WHERE p.entry_id=$1 ORDER BY p.amount_kobo, p.id`, [id]);
@@ -170,6 +171,7 @@ export function adminDetailRoutes(app: FastifyInstance, db: Db) {
     return {
       refJobId: je.ref_type === "engagement" ? engJob.get(je.ref_id) ?? null : null,
       id: je.id, kind: je.kind, memo: je.memo, refType: je.ref_type, refId: je.ref_id, at: je.created_at, key: je.idempotency_key,
+      currency: postings[0]?.currency ?? "NGN", country: COUNTRIES.find((c) => c.currency === postings[0]?.currency)?.code ?? HOME,
       totalKobo: postings.filter((p) => n(p.amount_kobo) > 0).reduce((t, p) => t + n(p.amount_kobo), 0),
       balanced: postings.reduce((t, p) => t + n(p.amount_kobo), 0) === 0,
       postings: postings.map((p) => ({ id: Number(p.id), amountKobo: n(p.amount_kobo), ownerType: p.owner_type, ownerId: p.owner_id, kind: p.kind, ownerName: p.user_name ?? null, jobId: p.owner_type === "engagement" ? engJob.get(p.owner_id) ?? null : null })),

@@ -9,7 +9,7 @@ import { VerificationCard } from "../Verification";
 import { MyCertificates } from "./Certificate";
 import { LevelStamp } from "../Trust";
 import { fmtPhone } from "./Login";
-import { api, ApiError, naira, when } from "../api";
+import { amountText, api, ApiError, koboOf, naira, symbolOf, when } from "../api";
 import { PinSettings } from "../Pin";
 import { AlertSettings } from "./Alerts";
 import { MyGigs } from "./Gigs";
@@ -32,7 +32,7 @@ export function Me() {
   const { me, reload, toast, logout } = useApp();
   const pos = usePosition();
   const [cats, setCats] = useState<Category[]>([]);
-  const [shield, setShield] = useState((me?.shieldKobo ?? 5_000_000) / 100);
+  const [shield, setShield] = useState(String((me?.shieldKobo ?? 5_000_000) / 100));
   const [skill, setSkill] = useState({ category: new URLSearchParams(location.search).get("add") ?? "", rate: "" });
   const [theme, setTheme] = useState(localStorage.getItem("hp.theme") ?? "system");
   const [activity, setActivity] = useState<{ action: string; result: string; createdAt: string }[]>([]);
@@ -67,7 +67,7 @@ export function Me() {
     const c = cats.find((x) => x.slug === skill.category);
     if (!c) return;
     try {
-      await api("PUT", `/v1/me/skills/${c.slug}`, { rateKobo: Math.round(Number(skill.rate) * 100), ...(pos.real ? { lat: pos.lat, lng: pos.lng } : {}) });
+      await api("PUT", `/v1/me/skills/${c.slug}`, { rateKobo: koboOf(skill.rate), ...(pos.real ? { lat: pos.lat, lng: pos.lng } : {}) });
       await reload();
       setSkill({ category: "", rate: "" });
       toast(`${c.name} added`);
@@ -118,7 +118,7 @@ export function Me() {
         {adding && skill.category === adding && <p className="banner info">Add your hourly rate for this skill, then get vetted in Grow.</p>}
         <div className="grid2">
           <SkillPicker options={catOptions(cats, true)} value={skill.category} onChange={(category) => setSkill({ ...skill, category })} exclude={me.skills.map((s) => s.category)} placeholder="Add a skill: type plumber, figma, tailor…" />
-          <input className="input mono" inputMode="numeric" placeholder="Your rate ₦/h" value={skill.rate} onChange={(e) => setSkill({ ...skill, rate: e.target.value.replace(/\D/g, "") })} aria-label="Rate per hour" />
+          <input className="input mono" inputMode="decimal" placeholder={`Your rate ${symbolOf()}/h`} value={skill.rate} onChange={(e) => setSkill({ ...skill, rate: amountText(e.target.value) })} aria-label="Rate per hour" />
         </div>
         <button className="btn primary" disabled={!skill.category || !skill.rate} onClick={addSkill}>Add trade</button>
       </div>
@@ -140,11 +140,11 @@ export function Me() {
 
       <div className="card stack">
         <h2>Safety & security</h2>
-        <label className="field"><span>Large Transaction Shield (₦)</span>
-          <input className="input mono" inputMode="numeric" value={shield} onChange={(e) => setShield(Number(e.target.value.replace(/\D/g, "")))} />
-          <small className="muted">Withdrawals and payments at or above this need a face check. Lowering is instant; raising needs a face check now (max ₦200,000).</small>
+        <label className="field"><span>Large Transaction Shield ({symbolOf()})</span>
+          <input className="input mono" inputMode="numeric" value={shield} onChange={(e) => setShield(amountText(e.target.value))} />
+          <small className="muted">Withdrawals and payments at or above this need a face check. Lowering is instant; raising needs a face check now (max {naira(me.maxShieldKobo)}).</small>
         </label>
-        <button className="btn secondary" onClick={() => save({ shieldKobo: shield * 100 }, "Shield updated")}>Update shield</button>
+        <button className="btn secondary" onClick={() => save({ shieldKobo: koboOf(shield) }, "Shield updated")}>Update shield</button>
         <label className="check">
           <input type="checkbox" checked={me.extraSafety} onChange={(e) => save({ extraSafety: e.target.checked }, e.target.checked ? "Door Handshake on every visit" : "Extra safety off")} />
           Always use a Door Handshake on my visits (recommended for women working alone)
@@ -202,9 +202,10 @@ export function Support({ inline }: { inline?: boolean }) {
 
 /** Cash and transfer jobs: opt in, and see what's owed to Hourpay from them. */
 function PaymentsCard() {
-  const { toast } = useApp();
+  const { toast, me } = useApp();
+  const gh = me?.country.code === "GH";
   const fees = useFees();
-  const [c, setC] = useState<{ acceptsCash: boolean; owedKobo: number; blocked: boolean; dueBy: string | null } | null>(null);
+  const [c, setC] = useState<{ acceptsCash: boolean; owedKobo: number; limitKobo: number; blocked: boolean; dueBy: string | null } | null>(null);
   const load = () => api("GET", "/v1/me/commission").then(setC).catch(() => {});
   useEffect(() => { load(); }, []);
   if (!c) return null;
@@ -219,7 +220,7 @@ function PaymentsCard() {
         <input type="checkbox" checked={c.acceptsCash} onChange={(e) => toggle(e.target.checked)} />
         Take jobs paid in cash or by bank transfer
       </label>
-      <p className="small muted">The hirer pays you directly at the end of each day, so there's no escrow: get paid before you leave. You then owe Hourpay its {pctText(fees.workerPct)} commission: pay it by transfer to your Hourpay account (bank app, USSD or cash at a POS agent) within 7 days. Over ₦5,000 or 7 days and cash jobs pause until it's paid.</p>
+      <p className="small muted">The hirer pays you directly at the end of each day, so there's no escrow: get paid before you leave. You then owe Hourpay its {pctText(fees.workerPct)} commission: pay it {gh ? "from your wallet" : "by transfer to your Hourpay account (bank app, USSD or cash at a POS agent)"} within 7 days. Over {naira(c.limitKobo)} or 7 days and cash jobs pause until it's paid.</p>
       {c.owedKobo > 0 && <p className={`banner ${c.blocked ? "warn" : "info"} small`}>You owe Hourpay <b className="mono">{naira(c.owedKobo)}</b>{c.dueBy ? ` · due ${when(c.dueBy)}` : ""}. <Link to="/wallet">Pay from your wallet</Link></p>}
     </div>
   );

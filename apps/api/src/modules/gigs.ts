@@ -1,7 +1,9 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { Db } from "../db.js";
-import { ApiError, bad, conflict, haversineM, notFound } from "../lib/util.js";
+import { ApiError, bad, conflict, hasPhone, haversineM, notFound } from "../lib/util.js";
+import { floorFor, money } from "../lib/money.js";
+import { assertSameCountry, browseCountry, countryName, countryOf, hasPlaces, requireWorkOpen } from "../lib/countries.js";
 import { nearestPlace } from "../lib/ngLocations.js";
 import { mediaFor } from "./media.js";
 import { requireAdmin, requireUser } from "./auth.js";
@@ -18,7 +20,7 @@ import { notify } from "./notify.js";
  * Fixed gigs: price is for the whole gig, `hours` is the total work it takes (checked against the hourly wage floor),
  * `deliveryDays` the days it is spread over. Hourly gigs: price per hour, `hours` per session, `deliveryDays` sessions.
  */
-const CONTACT = /(\+?234|0)[789][01]\d{8}|https?:\/\/|www\.|@[a-z0-9-]+\.[a-z]/i;
+const CONTACT = /https?:\/\/|www\.|@[a-z0-9-]+\.[a-z]/i;
 const shortName = (n: string | null) => { if (!n) return "Worker"; const p = n.trim().split(/\s+/); return p.length > 1 ? `${p[0]} ${p[p.length - 1][0]}.` : p[0]; };
 const MAX_ACTIVE = 10;
 
@@ -40,23 +42,25 @@ export const gigSchedule = (g: { pay_type: string; hours: number; delivery_days:
 };
 
 async function checkGig(db: Db, userId: string, b: z.infer<typeof GigBody>) {
+  const country = await countryOf(db, userId);
   const cat = await db.one(`SELECT * FROM categories WHERE slug=$1 AND active`, [b.category]);
   if (!cat) throw bad("Unknown skill");
   const mine = await db.one(`SELECT 1 FROM worker_skills WHERE user_id=$1 AND category=$2`, [userId, b.category]);
   if (!mine) throw bad(`Add ${cat.name} to your skills first, then list a gig for it`);
   if (b.workMode === "remote" && !cat.remote_ok) throw bad(`${cat.name} is on-site work, so the gig must be on-site`);
-  if (CONTACT.test(`${b.title} ${b.description}`)) throw bad("Remove phone numbers, emails and links. Contact details are shared after a booking");
+  if (CONTACT.test(`${b.title} ${b.description}`) || hasPhone(`${b.title} ${b.description}`)) throw bad("Remove phone numbers, emails and links. Contact details are shared after a booking");
   const { hoursPerDay, days } = gigSchedule({ pay_type: b.payType, hours: b.hours, delivery_days: b.deliveryDays });
   if (hoursPerDay > 12) throw bad("That's more than 12 hours a day. Give it more days, or shorter sessions");
-  const min = minRateKobo(Number(cat.rate_floor_kobo), b.payType, b.payType === "fixed" ? Number(b.hours) / days : hoursPerDay, days);
-  if (b.priceKobo < min) throw bad(`The price can't be below ₦${(min / 100).toLocaleString("en-NG")} (the ₦${Number(cat.rate_floor_kobo) / 100}/h minimum wage floor${b.payType === "fixed" ? ` for ${b.hours} h of work` : ""})`);
+  const floor = floorFor(cat.rate_floor_kobo, country);
+  const min = minRateKobo(floor, b.payType, b.payType === "fixed" ? Number(b.hours) / days : hoursPerDay, days);
+  if (b.priceKobo < min) throw bad(`The price can't be below ${money(min, country)} (the ${money(floor, country)}/h minimum wage floor${b.payType === "fixed" ? ` for ${b.hours} h of work` : ""})`);
   return cat;
 }
 
 function gigView(g: any, extra: Record<string, unknown> = {}) {
-  const place = g.base_lat != null ? nearestPlace(Number(g.base_lat), Number(g.base_lng)) : null;
+  const place = g.base_lat != null && hasPlaces(g.country) ? nearestPlace(Number(g.base_lat), Number(g.base_lng), g.country) : null;
   return {
-    id: g.id, category: g.category, categoryName: g.category_name, title: g.title, description: g.description,
+    id: g.id, country: g.country, countryName: countryName(g.country), category: g.category, categoryName: g.category_name, title: g.title, description: g.description,
     workMode: g.work_mode, payType: g.pay_type, priceKobo: Number(g.price_kobo), hours: Number(g.hours), deliveryDays: g.delivery_days,
     active: g.active && !g.admin_hidden, hidden: !!g.admin_hidden, sold: g.sold ?? 0,
     worker: g.worker_name !== undefined ? {
@@ -69,7 +73,7 @@ function gigView(g: any, extra: Record<string, unknown> = {}) {
   };
 }
 
-const GIG_SELECT = `SELECT g.*, c.name AS category_name, u.name AS worker_name, u.avatar_at, u.kyc_level, u.base_lat, u.base_lng, u.handle, u.profile_public,
+const GIG_SELECT = `SELECT g.*, c.name AS category_name, u.name AS worker_name, u.avatar_at, u.kyc_level, u.country, u.base_lat, u.base_lng, u.handle, u.profile_public,
     (SELECT ws.vetted_until > now() FROM worker_skills ws WHERE ws.user_id=g.worker_id AND ws.category=g.category) AS vetted,
     (SELECT avg(r.rating)::float FROM reviews r WHERE r.reviewee_id=g.worker_id AND r.direction='hirer_to_worker' AND NOT r.hidden) AS rating,
     (SELECT count(*)::int FROM reviews r WHERE r.reviewee_id=g.worker_id AND r.direction='hirer_to_worker' AND NOT r.hidden) AS reviews,
@@ -80,9 +84,10 @@ const GIG_SELECT = `SELECT g.*, c.name AS category_name, u.name AS worker_name, 
 export function gigRoutes(app: FastifyInstance, db: Db) {
   // ---- Worker: their shelf ----
   app.post("/v1/gigs", { preHandler: requireUser }, async (req) => {
+    await requireWorkOpen(db, req.user!.id);
     const b = GigBody.parse(req.body);
     const u = await db.one(`SELECT kyc_level, status FROM users WHERE id=$1`, [req.user!.id]);
-    if ((u?.kyc_level ?? 0) < 1) throw new ApiError(403, "kyc_required", "Verify your NIN and complete a face check first", { requiredLevel: 1 });
+    if ((u?.kyc_level ?? 0) < 1) throw new ApiError(403, "kyc_required", "Verify your ID and complete a face check first", { requiredLevel: 1 });
     await checkGig(db, req.user!.id, b);
     const n = await db.one(`SELECT count(*)::int AS n FROM gig_listings WHERE worker_id=$1 AND active`, [req.user!.id]);
     if (n.n >= MAX_ACTIVE) throw conflict("too_many_gigs", `You can have ${MAX_ACTIVE} gigs live at once. Pause one first`);
@@ -127,15 +132,16 @@ export function gigRoutes(app: FastifyInstance, db: Db) {
       category: z.string().optional(), mode: z.enum(["all", "remote", "onsite"]).default("all"), q: z.string().trim().max(60).optional(),
       sort: z.enum(["best", "price"]).default("best"), lat: z.coerce.number().optional(), lng: z.coerce.number().optional(),
     }).parse(req.query ?? {});
-    const params: unknown[] = [req.user!.id];
-    let where = `g.active AND NOT g.admin_hidden AND u.status='active' AND u.kyc_level >= 1 AND g.worker_id <> $1
+    const { country, abroad } = await browseCountry(db, req.user!.id, (req.query as any)?.country);
+    const params: unknown[] = [req.user!.id, country];
+    let where = `g.active AND u.country=$2 AND NOT g.admin_hidden AND u.status='active' AND u.kyc_level >= 1 AND g.worker_id <> $1
       AND NOT EXISTS (SELECT 1 FROM user_blocks b WHERE (b.blocker_id=$1 AND b.blocked_id=g.worker_id) OR (b.blocker_id=g.worker_id AND b.blocked_id=$1))`;
     if (qs.category) where += ` AND g.category = $${params.push(qs.category)}`;
     if (qs.mode !== "all") where += ` AND g.work_mode = $${params.push(qs.mode)}`;
     if (qs.q) where += ` AND (g.title ILIKE $${params.push(`%${qs.q}%`)} OR c.name ILIKE $${params.length})`;
     const rows = await db.query(`${GIG_SELECT} WHERE ${where} LIMIT 300`, params);
     const me = await db.one(`SELECT base_lat, base_lng FROM users WHERE id=$1`, [req.user!.id]);
-    const here = qs.lat !== undefined && qs.lng !== undefined ? { lat: qs.lat, lng: qs.lng } : me?.base_lat != null ? { lat: Number(me.base_lat), lng: Number(me.base_lng) } : null;
+    const here = abroad || !hasPlaces(country) ? null : qs.lat !== undefined && qs.lng !== undefined ? { lat: qs.lat, lng: qs.lng } : me?.base_lat != null ? { lat: Number(me.base_lat), lng: Number(me.base_lng) } : null;
     const kept = rows
       .map((g) => ({ g, d: g.work_mode === "onsite" && here && g.base_lat != null ? haversineM(here.lat, here.lng, Number(g.base_lat), Number(g.base_lng)) : undefined }))
       .filter(({ g, d }) => g.work_mode === "remote" || d === undefined || d <= 50_000);
@@ -178,6 +184,7 @@ export function gigRoutes(app: FastifyInstance, db: Db) {
     const g = await db.one(`${GIG_SELECT} WHERE g.id=$1`, [(req.params as any).id]);
     if (!g || !g.active || g.admin_hidden) throw notFound("Gig");
     if (g.worker_id === req.user!.id) throw bad("You can't buy your own gig");
+    assertSameCountry(await countryOf(db, req.user!.id), g.country, "This gig");
     const remote = g.work_mode === "remote";
     if (!remote && (!b.area || !b.address)) throw bad("Add the area and address where the work happens");
     const { hoursPerDay, days } = gigSchedule(g);

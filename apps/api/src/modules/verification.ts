@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { Db } from "../db.js";
 import { config } from "../config.js";
+import { idKindOf, requireWorkOpen } from "../lib/countries.js";
 import { ApiError, bad, conflict, normalizeNgPhone, notFound, randomToken } from "../lib/util.js";
 import { requireUser } from "./auth.js";
 import { shortName } from "./locations.js";
@@ -9,7 +10,7 @@ import { sendSms } from "./messaging.js";
 import { textUser } from "./outreach.js";
 import { trustOne } from "./trust.js";
 import { namesMatch } from "./wallet.js";
-import { banks } from "./payments/routes.js";
+import { banks, readAccountNo } from "./payments/routes.js";
 import { payoutProvider, SandboxProvider } from "./payments/providers.js";
 
 /**
@@ -42,24 +43,26 @@ export function verificationRoutes(app: FastifyInstance, db: Db) {
   });
 
   app.post("/v1/kyc/level2", { preHandler: requireUser }, async (req) => {
+    await requireWorkOpen(db, req.user!.id);
     const b = z.object({
       address: z.string().trim().min(10, "Enter your full home address").max(200),
       bankCode: z.string().trim().min(2).max(12).optional(),
       bankName: z.string().trim().min(2).max(60).optional(), // older app versions sent a typed bank name
-      accountNo: z.string().regex(/^\d{10}$/, "Account number is 10 digits (NUBAN)"),
+      accountNo: z.string().max(24),
       accountName: z.string().trim().min(3).max(100).optional(),
     }).parse(req.body);
-    const u = await db.one(`SELECT name, kyc_level FROM users WHERE id=$1`, [req.user!.id]);
-    if (u.kyc_level < 1) throw new ApiError(403, "kyc_required", "Verify your NIN and face first");
+    const u = await db.one(`SELECT name, kyc_level, country FROM users WHERE id=$1`, [req.user!.id]);
+    if (u.kyc_level < 1) throw new ApiError(403, "kyc_required", "Verify your ID and face first");
     if (u.kyc_level >= 2) throw conflict("already", "You're already at Level 2");
     // Whose account it is, according to the bank.
     let bankName = b.bankName ?? "";
     let accountName = b.accountName ?? "";
+    const bank = b.bankCode ? (await banks(u.country)).find((x) => x.code === b.bankCode) : undefined;
+    b.accountNo = readAccountNo(u.country, bank, b.accountNo);
     if (b.bankCode) {
-      const bank = (await banks()).find((x) => x.code === b.bankCode);
       if (!bank) throw bad("Choose your bank from the list");
       bankName = bank.name;
-      const p = payoutProvider();
+      const p = payoutProvider(u.country);
       accountName = p.name === "sandbox" ? (SandboxProvider.names.get(b.accountNo) ?? b.accountName ?? u.name ?? "") : (await p.resolveAccount(b.accountNo, b.bankCode)).accountName;
     } else if (config.isProd) {
       throw bad("Choose your bank from the list");
@@ -67,7 +70,7 @@ export function verificationRoutes(app: FastifyInstance, db: Db) {
     if (!bankName || !accountName) throw bad("Choose your bank and enter the account number");
     b.bankName = bankName;
     if (!u.name || !namesMatch(u.name, accountName)) {
-      throw bad("The account name doesn't match the name on your NIN. Use an account in your own name");
+      throw bad(`The account name doesn't match the name on your ${idKindOf(u.country).name}. Use an account in your own name`);
     }
     await db.query(
       `UPDATE users SET kyc_level=2, address=$2, bank_name=$3, bank_account_last4=$4, level2_at=now() WHERE id=$1`,
@@ -77,6 +80,7 @@ export function verificationRoutes(app: FastifyInstance, db: Db) {
   });
 
   app.post("/v1/kyc/guarantors", { preHandler: requireUser }, async (req, reply) => {
+    await requireWorkOpen(db, req.user!.id);
     const b = z.object({
       name: z.string().trim().min(3, "Enter their full name").max(80),
       phone: z.string().trim().min(10).max(20),

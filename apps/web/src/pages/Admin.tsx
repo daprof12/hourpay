@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { api, ApiError, naira, when } from "../api";
+import { Loading } from "../Loading";
+import { api, ApiError, moneyIn, naira, symbolOf, when } from "../api";
 import { useApp } from "../App";
 import { SkillPicker, refreshCategories } from "../Skills";
 import { useAdminCounts } from "../AdminShell";
@@ -21,13 +22,13 @@ export function AdminOverview() {
   const { counts } = useAdminCounts();
   const [rev, setRev] = useState<Record<string, number> | null>(null);
   useEffect(() => { api<{ revenueKobo: Record<string, number> }>("GET", "/v1/admin/overview").then((o) => setRev(o.revenueKobo)); }, []);
-  if (!counts) return <p className="muted">Loading…</p>;
+  if (!counts) return <Loading as="stats" />;
   const c = counts;
   const queue: [number, string, string, boolean?][] = [
     [c.safety_open, "safety alerts to handle", "/admin/safety", c.safety_urgent > 0],
     [c.disputes_open, "disputed shifts waiting for a decision (payment frozen)", "/admin/disputes", true],
     [c.tickets_open, `WhatsApp support tickets open${c.tickets_urgent ? ` (${c.tickets_urgent} urgent)` : ""}`, "/admin/support", c.tickets_urgent > 0],
-    [c.businesses_pending, "businesses waiting for CAC review", "/admin/businesses"],
+    [c.businesses_pending, "businesses waiting for a registration check", "/admin/businesses"],
     [c.payouts_processing, "payouts not yet confirmed by the bank", "/admin/payouts"],
     [c.vetting_reviews, "vetted workers with hirer complaints waiting for a badge decision", "/admin/vetting", true],
     [c.centre_audits, "practical results waiting for a Hourpay audit (centre not paid yet)", "/admin/centres"],
@@ -64,7 +65,7 @@ export function AdminOverview() {
       </div>
       {rev && (
         <div className="card stack">
-          <h2>Platform revenue (to date)</h2>
+          <h2>Platform revenue (to date, {symbolOf()} only)</h2>
           <ul className="ledger">
             <li><span>Job fees (hirers + workers)</span><span className="mono">{naira(rev.fee_revenue)}</span></li>
             <li><span>Assessment fees</span><span className="mono">{naira(rev.assessment_revenue)}</span></li>
@@ -87,7 +88,7 @@ export function AdminSkills() {
   const [err, setErr] = useState("");
   const load = () => api("GET", "/v1/admin/categories").then(setData);
   useEffect(() => { load(); }, []);
-  if (!data) return <p className="muted">Loading…</p>;
+  if (!data) return <Loading as="list" n={5} />;
   const shown = data.categories.filter((c) => !q || `${c.name} ${c.group}`.toLowerCase().includes(q.toLowerCase()));
 
   const open = (c?: AdminCat) => {
@@ -122,7 +123,7 @@ export function AdminSkills() {
               <tr key={c.slug} className={c.active ? "" : "retired"}>
                 <td><b>{c.name}</b>{c.highSafety && <span className="dot-label"> · safety</span>}<div className="small muted">{c.group}{!c.active && " · retired"}</div></td>
                 <td className="small">{MODE[c.assessmentMode]} · {c.passMark}%{c.assessmentMode !== "physical" && c.questions < data.minBankSize && <div className="warn-text small">needs {data.minBankSize}+ questions</div>}</td>
-                <td className="num mono">{naira(c.assessmentFeeKobo)}</td>
+                <td className="num mono">{naira(c.assessmentFeeKobo, { country: "NG" })}</td>
                 <td className="num mono">{c.workers}</td>
                 <td className="num mono">{c.vetted}</td>
                 <td className="num mono"><Link to={`/admin/questions?category=${c.slug}`}>{c.questions}</Link></td>
@@ -492,7 +493,7 @@ export function AdminVetting() {
             <li key={a.id}>
               <div>
                 <UserLink {...a.candidate} /> <span className="small muted mono">{a.candidate.phone}</span>
-                <span className="small muted">{a.categoryName} · {MODE[a.mode as keyof typeof MODE]} · {naira(a.feeKobo)}{a.centre ? ` · ${a.centre}` : ""} · {when(a.createdAt)}</span>
+                <span className="small muted">{a.categoryName} · {MODE[a.mode as keyof typeof MODE]} · {naira(a.feeKobo, { country: a.country })}{a.centre ? ` · ${a.centre}` : ""} · {when(a.createdAt)}</span>
                 {(a.onlineScore !== null || a.practicalScore !== null) && <span className="small">Online {a.onlineScore !== null ? `${a.onlineScore}%` : "–"} · Practical {a.practicalScore !== null ? `${a.practicalScore}%` : "–"}</span>}
                 {a.assessorNotes && <span className="small muted">"{a.assessorNotes}"</span>}
                 {(a.onlineScore !== null || a.practicalScore !== null) && <span><button className="btn ghost sm" onClick={() => setSee(a.id)}>Answers & evidence</button></span>}
@@ -502,7 +503,7 @@ export function AdminVetting() {
                     {a.retakeOffer.openNow ? " · opened early" : ""}{a.retakeOffer.program ? ` · course: ${a.retakeOffer.program}` : ""}{a.retakeOffer.used ? " · used" : a.retakeOffer.until ? ` · until ${new Date(a.retakeOffer.until).toLocaleDateString("en-NG")}` : ""}
                   </span>
                 )}
-                {a.subsidyKobo > 0 && <span className="small muted">Hourpay paid {naira(a.subsidyKobo)} of this attempt (retake offer)</span>}
+                {a.subsidyKobo > 0 && <span className="small muted">Hourpay paid {naira(a.subsidyKobo, { country: a.country })} of this attempt (retake offer)</span>}
               </div>
               <span className="row">
                 {a.centre && (a.status === "passed" || a.status === "failed") && !a.auditStatus && !a.centrePaid && (
@@ -544,7 +545,7 @@ const ENROL_LABEL: Record<string, string> = { enrolled: "Learning", completed: "
 
 interface TrainingSummary { courses: number; live: number; learning: number; completed: number; heldKobo: number; commissionKobo: number; overdue: number; issues: number; commissionPct: number; overdueGraceDays: number }
 interface AdminProgram {
-  id: string; title: string; description: string; mode: string; durationWeeks: number; priceKobo: number; seats: number | null; categoryName: string; createdAt: string;
+  id: string; country: string; title: string; description: string; mode: string; durationWeeks: number; priceKobo: number; seats: number | null; categoryName: string; createdAt: string;
   active: boolean; adminPaused: boolean; adminNote: string | null; live: boolean;
   business: { id: string; name: string; status: string; place: string; owner: { id: string; name: string | null; phone: string } };
   learning: number; completed: number; refunded: number; heldKobo: number; overdue: number; issues: number;
@@ -596,14 +597,14 @@ export function AdminTraining() {
           ))}
         </div>
       </div>
-      {!data ? <p className="muted">Loading…</p> : data.programs.length === 0 ? (
+      {!data ? <Loading as="list" /> : data.programs.length === 0 ? (
         <div className="empty"><h3>{filter === "attention" ? "Nothing stuck" : "No courses"}</h3><p className="muted small">{filter === "attention" ? "No learner has reported a problem and no course is overdue." : "Approved training businesses list courses from their Business console."}</p></div>
       ) : data.programs.map((p) => (
         <div key={p.id} className={`card stack ${p.issues ? "alert-card" : ""}`}>
           <div className="row-between">
             <div>
               <b>{p.title}</b>
-              <div className="small muted">{p.categoryName} · {PROGRAM_MODE[p.mode] ?? p.mode} · {p.durationWeeks} wk{p.durationWeeks === 1 ? "" : "s"} · {p.priceKobo ? naira(p.priceKobo) : "Free"}{p.seats ? ` · ${p.seats} seats` : ""}</div>
+              <div className="small muted">{p.categoryName} · {PROGRAM_MODE[p.mode] ?? p.mode} · {p.durationWeeks} wk{p.durationWeeks === 1 ? "" : "s"} · {p.priceKobo ? naira(p.priceKobo, { country: p.country }) : "Free"}{p.seats ? ` · ${p.seats} seats` : ""}</div>
             </div>
             <span className={`stamp ${p.live ? "approved" : "danger"}`}>{p.adminPaused ? "Paused by Hourpay" : !p.active ? "Paused by provider" : p.business.status !== "approved" ? `Business ${p.business.status}` : "Live"}</span>
           </div>
@@ -611,7 +612,7 @@ export function AdminTraining() {
             <Link to={`/admin/businesses`}>{p.business.name}</Link> · {p.business.place} · owner <UserLink id={p.business.owner.id} name={p.business.owner.name} phone={p.business.owner.phone} />
           </div>
           <div className="small">
-            {p.learning} learning · {p.completed} completed · {p.refunded} refunded · <span className="mono">{naira(p.heldKobo)}</span> held
+            {p.learning} learning · {p.completed} completed · {p.refunded} refunded · <span className="mono">{naira(p.heldKobo, { country: p.country })}</span> held
             {p.issues > 0 && <> · <b className="danger-text">{p.issues} problem{p.issues === 1 ? "" : "s"} reported</b></>}
             {p.overdue > 0 && <> · <b className="danger-text">{p.overdue} overdue</b></>}
           </div>
@@ -638,13 +639,14 @@ export function AdminTraining() {
 
 function CourseLearners({ p, onChange }: { p: AdminProgram; onChange: () => void }) {
   const { toast } = useApp();
+  const naira = moneyIn(p.country);
   const fees = useFees();
   const [list, setList] = useState<AdminEnrolment[] | null>(null);
   const [act, setAct] = useState<null | { e: AdminEnrolment; action: "refund" | "complete" }>(null);
   const load = () => api<AdminEnrolment[]>("GET", `/v1/admin/training/${p.id}/enrollments`).then(setList);
   useEffect(() => { load(); }, [p.id]);
   const providerGets = (k: number) => k - Math.round((k * fees.trainingCommissionPct) / 100);
-  if (!list) return <p className="muted small">Loading learners…</p>;
+  if (!list) return <Loading as="lines" />;
   if (!list.length) return <p className="muted small">Nobody has enrolled yet.</p>;
   return (
     <>

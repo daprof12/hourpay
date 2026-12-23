@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { api, ApiError, saveTokens } from "../api";
 import { useApp } from "../App";
 import { Logo } from "../Logo";
+import { useCountries } from "../Country";
 
 type Channel = "sms" | "whatsapp";
 
@@ -11,6 +12,12 @@ export function Login() {
   const nav = useNavigate();
   const [phone, setPhone] = useState("");
   const [code, setCode] = useState("");
+  // The country picked last time on this device, else where the visitor seems to be. They can change it.
+  const list = useCountries();
+  const [picked, setPicked] = useState(() => localStorage.getItem("hp.country") ?? "");
+  const country = picked || list?.detected || "NG";
+  const row = list?.countries.find((c) => c.code === country);
+  const dial = row?.dial ?? (country === "NG" ? "+234" : "");
   const [step, setStep] = useState<"phone" | "code">("phone");
   const [devCode, setDevCode] = useState<string | null>(null);
   const [err, setErr] = useState("");
@@ -30,7 +37,7 @@ export function Login() {
     setErr("");
     setBusy(true);
     try {
-      const r = await api<{ devCode?: string; channel: Channel }>("POST", "/v1/auth/otp/request", { phone, channel });
+      const r = await api<{ devCode?: string; channel: Channel }>("POST", "/v1/auth/otp/request", { phone, country, channel });
       setDevCode(r.devCode ?? null);
       setSentBy({ asked: channel, got: r.channel });
       setCode("");
@@ -47,7 +54,8 @@ export function Login() {
     setErr("");
     setBusy(true);
     try {
-      const r = await api<{ accessToken: string; refreshToken: string }>("POST", "/v1/auth/otp/verify", { phone, code });
+      const r = await api<{ accessToken: string; refreshToken: string }>("POST", "/v1/auth/otp/verify", { phone, country, code });
+      localStorage.setItem("hp.country", country);
       saveTokens(r);
       sessionStorage.removeItem("hp.suspended");
       setSuspended(false);
@@ -82,9 +90,17 @@ export function Login() {
             requestCode(by?.value === "whatsapp" ? "whatsapp" : "sms");
           }}>
             <label className="field">
+              <span>Country</span>
+              <select className="input" value={country} onChange={(e) => setPicked(e.target.value)} autoComplete="country">
+                {!row && <option value={country}>{country === "NG" ? "Nigeria" : country}</option>}
+                {list?.countries.map((c) => <option key={c.code} value={c.code}>{c.name} ({c.dial})</option>)}
+              </select>
+              {row && !row.workOpen && <small className="muted">Hourpay isn't open for paid work in {row.name} yet. You can sign up and look around.</small>}
+            </label>
+            <label className="field">
               <span>Phone number</span>
-              <div className="input prefix"><span className="pre mono">+234</span>
-                <input inputMode="tel" autoComplete="tel-national" placeholder="803 123 4567" value={phone} onChange={(e) => setPhone(e.target.value)} required aria-describedby="phone-help" />
+              <div className="input prefix"><span className="pre mono">{dial}</span>
+                <input inputMode="tel" autoComplete="tel-national" placeholder={country === "NG" ? "803 123 4567" : "Your mobile number"} value={phone} onChange={(e) => setPhone(e.target.value)} required aria-describedby="phone-help" />
               </div>
               <small id="phone-help" className="muted">We'll send a 6-digit code{support?.whatsappCodes ? "" : " by SMS"}.</small>
             </label>
@@ -96,7 +112,7 @@ export function Login() {
         ) : (
           <form onSubmit={verify} className="stack">
             <label className="field">
-              <span>6-digit code sent {sentBy.got === "whatsapp" ? "on WhatsApp" : "by SMS"} to {phone}</span>
+              <span>6-digit code sent {sentBy.got === "whatsapp" ? "on WhatsApp" : "by SMS"} to {/^\+/.test(phone) ? phone : `${dial} ${phone.replace(/^0/, "")}`}</span>
               <input className="input mono otp" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} required autoFocus />
             </label>
             {sentBy.asked !== sentBy.got && <p className="banner info">{sentBy.asked === "whatsapp" ? "WhatsApp isn't available right now, so we texted your code instead." : "SMS isn't available right now, so we sent your code on WhatsApp."}</p>}

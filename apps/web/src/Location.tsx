@@ -1,16 +1,16 @@
 import { useEffect, useState } from "react";
-import { api, ApiError } from "./api";
+import { api, ApiError, cachedGet, RegionWord, regionWord } from "./api";
 import { useApp, usePosition, type GeoStatus } from "./App";
+import { CountryChip, useViewCountry } from "./Country";
 
 export interface Area { state: string; city: string | null }
 export interface LocationPrefs { mode: "nearby" | "areas"; radiusKm: number; areas: Area[]; here?: { state: string; city: string } | null }
 type StateList = { state: string; cities: string[] }[];
 
-let statesCache: Promise<StateList> | null = null;
 export const useStates = () => {
   const [s, setS] = useState<StateList>([]);
   useEffect(() => {
-    (statesCache ??= api<StateList>("GET", "/v1/locations")).then(setS).catch(() => (statesCache = null));
+    cachedGet<StateList>("/v1/locations").then(setS).catch(() => {});
   }, []);
   return s;
 };
@@ -136,9 +136,9 @@ function LocationSheet({
           </div>
         ) : (
           <div className="stack">
-            <p className="muted small">Add as many states and cities as you like (up to 10). Pick "All cities" to cover a whole state.</p>
+            <p className="muted small">Add as many {regionWord()}s and cities as you like (up to 10). Pick "All cities" to cover a whole {regionWord()}.</p>
             <div className="grid2">
-              <select className="input" aria-label="State" value={st} onChange={(e) => { setSt(e.target.value); setCity(""); }}>
+              <select className="input" aria-label={RegionWord()} value={st} onChange={(e) => { setSt(e.target.value); setCity(""); }}>
                 <option value="">State…</option>
                 {states.map((s) => <option key={s.state} value={s.state}>{s.state}</option>)}
               </select>
@@ -172,7 +172,7 @@ export function LocationNeeded({ code, onDetect, onOpen }: { code: string; onDet
   return (
     <div className="empty">
       <h3>{code === "areas_needed" ? "Pick where you want to look" : "Where are you?"}</h3>
-      <p className="muted">{code === "areas_needed" ? "Add at least one state or city." : "Turn on location to see what's nearby (recommended), or choose states and cities instead."}</p>
+      <p className="muted">{code === "areas_needed" ? `Add at least one ${regionWord()} or city.` : "Turn on location to see what's nearby (recommended), or choose states and cities instead."}</p>
       <div className="row wrap" style={{ justifyContent: "center" }}>
         {code !== "areas_needed" && <button className="btn primary" onClick={onDetect}>Use my location</button>}
         <button className="btn secondary" onClick={onOpen}>Choose states & cities</button>
@@ -186,7 +186,9 @@ export function LocationNeeded({ code, onDetect, onOpen }: { code: string; onDet
  * and the results of `path` (re-fetched whenever the location or filter changes).
  */
 export function useLocationSearch<T>(path: string, extraQuery = "") {
-  const pos = usePosition();
+  const view = useViewCountry();
+  const local = view.local; // another country, or one whose cities we don't know yet: the whole country, no location needed
+  const pos = usePosition(local);
   const { prefs, save } = useLocationPrefs();
   const [here, setHere] = useState<{ state: string; city: string } | null>(null);
   const [data, setData] = useState<T | null>(null);
@@ -200,19 +202,25 @@ export function useLocationSearch<T>(path: string, extraQuery = "") {
   }, [pos.real, pos.lat, pos.lng, prefs?.here]);
 
   useEffect(() => {
-    if (!prefs || (prefs.mode === "nearby" && pos.status === "pending")) return; // wait for GPS before deciding
+    if (!prefs || (local && prefs.mode === "nearby" && pos.status === "pending")) return; // wait for GPS before deciding
     setProblem(null);
-    const qs = [searchQuery(pos), extraQuery].filter(Boolean).join("&");
+    setData(null);
+    const qs = [local && searchQuery(pos), view.query, extraQuery].filter(Boolean).join("&");
+    let live = true; // a slow answer for the last filter or country mustn't replace this one's
     api<T>("GET", `${path}${qs ? "?" + qs : ""}`)
-      .then((d) => setData(d))
-      .catch((e) => { setData(null); setProblem((e as ApiError).problem ?? { code: "network", title: "Couldn't load" }); });
-  }, [prefs, pos.status, pos.real, pos.lat, pos.lng, path, extraQuery, tick]);
+      .then((d) => live && setData(d))
+      .catch((e) => { if (!live) return; setData(null); setProblem((e as ApiError).problem ?? { code: "network", title: "Couldn't load" }); });
+    return () => { live = false; };
+  }, [prefs, pos.status, pos.real, pos.lat, pos.lng, path, extraQuery, tick, local, view.query]);
 
   const bar = prefs && (
-    <LocationBar prefs={prefs} status={pos.status} here={here} onDetect={pos.detect} onSave={save} open={open} onOpenChange={setOpen} />
+    <div className="row wrap loc-bar">
+      <CountryChip />
+      {local && <LocationBar prefs={prefs} status={pos.status} here={here} onDetect={pos.detect} onSave={save} open={open} onOpenChange={setOpen} />}
+    </div>
   );
   const needed = problem && (problem.code === "location_needed" || problem.code === "areas_needed")
     ? <LocationNeeded code={problem.code} onDetect={pos.detect} onOpen={() => setOpen("areas")} />
     : null;
-  return { pos, prefs, here, data, problem, bar, needed, reload: () => setTick((t) => t + 1) };
+  return { pos, view, prefs, here, data, problem, bar, needed, reload: () => setTick((t) => t + 1) };
 }

@@ -1,12 +1,14 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, naira } from "./api";
+import { Loading } from "./Loading";
+import { api, moneyIn } from "./api";
 import { useApp } from "./App";
 import { useLocationPrefs } from "./Location";
+import { useViewCountry } from "./Country";
 
 interface Trade { category: string; name: string }
 export interface Insights {
-  scope: { state: string | null };
+  scope: { country: string; state: string | null };
   generatedAt: string;
   trending: (Trade & { jobs: number; prevJobs: number; changePct: number | null })[];
   demanding: (Trade & { openings: number; workers: number; perWorker: number })[];
@@ -23,18 +25,21 @@ const initials = (n: string) => n.split(/\s+/).map((w) => w[0]).join("").slice(0
 export function MarketPulse() {
   const { mode } = useApp();
   const { prefs } = useLocationPrefs();
-  const myState = prefs?.here?.state ?? prefs?.areas[0]?.state ?? null;
+  const view = useViewCountry();
+  const myState = !view.local ? null : prefs?.here?.state ?? prefs?.areas[0]?.state ?? null;
   const [scope, setScope] = useState<"ng" | "state">("ng");
   const [open, setOpen] = useState(() => localStorage.getItem("hp.pulse") !== "closed");
   const [data, setData] = useState<Insights | null>(null);
+  const naira = moneyIn(data?.scope.country);
   const [failed, setFailed] = useState(false);
   const state = scope === "state" ? myState : null;
+  const qs = [view.query, state && `state=${encodeURIComponent(state)}`].filter(Boolean).join("&");
 
   useEffect(() => {
     if (!open) return;
     setFailed(false);
-    api<Insights>("GET", `/v1/insights${state ? `?state=${encodeURIComponent(state)}` : ""}`).then(setData).catch(() => setFailed(true));
-  }, [open, state]);
+    api<Insights>("GET", `/v1/insights${qs ? `?${qs}` : ""}`).then(setData).catch(() => setFailed(true));
+  }, [open, qs]);
   const toggle = () => setOpen((o) => (localStorage.setItem("hp.pulse", o ? "closed" : "open"), !o));
   const hire = mode === "hire";
   const empty = data && !data.trending.length && !data.topHirers.length && !data.employeeOfWeek && !data.employerOfWeek;
@@ -44,19 +49,19 @@ export function MarketPulse() {
       <div className="pulse-head">
         <button className="pulse-toggle" aria-expanded={open} onClick={toggle}>
           <h2 id="pulse-h">Market pulse</h2>
-          <span className="muted small">{state ?? "Nigeria"} · last 7–30 days</span>
+          <span className="muted small">{state ?? view.name} · last 7–30 days</span>
           <span aria-hidden="true" className="chev">{open ? "▴" : "▾"}</span>
         </button>
         {open && myState && (
           <div className="seg" role="group" aria-label="Area">
-            <button aria-pressed={scope === "ng"} onClick={() => setScope("ng")}>Nigeria</button>
+            <button aria-pressed={scope === "ng"} onClick={() => setScope("ng")}>{view.name}</button>
             <button aria-pressed={scope === "state"} onClick={() => setScope("state")}>{myState}</button>
           </div>
         )}
       </div>
 
       {open && failed && <p className="muted small">Insights aren't available right now.</p>}
-      {open && !data && !failed && <div className="skeleton-list"><div /></div>}
+      {open && !data && !failed && <Loading as="lines" n={3} />}
       {open && empty && <p className="muted small">Not enough activity {state ? `in ${state}` : ""} yet. Check back as jobs come in.</p>}
       {open && data && !empty && (
         <div className="pulse-grid">

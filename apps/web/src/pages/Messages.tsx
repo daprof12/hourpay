@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
+import { Loading } from "../Loading";
 import { api, ApiError } from "../api";
 import { useApp } from "../App";
 import { Avatar } from "../Avatar";
@@ -98,7 +99,7 @@ export function Messages() {
         <Link className="btn ghost sm" to="/notifications">Notifications</Link>
       </div>
       {err && <p className="err">{err}</p>}
-      {!rows && !err && <div className="skeleton-list"><div /><div /></div>}
+      {!rows && !err && <Loading as="list" n={5} />}
       {mode === "work" && (
         <Link to={alerts ? `/messages/${alerts.id}` : "/messages/hourpay"} className="chat-row plain hourpay">
           <span className="chat-avatar hp" aria-hidden="true">H</span>
@@ -192,7 +193,7 @@ export function ThreadPage() {
   useEffect(() => { end.current?.scrollIntoView({ block: "end" }); }, [t?.messages.length]);
 
   if (err) return <section><BackButton to="/messages" /><p className="err">{err}</p></section>;
-  if (!t) return <section><BackButton to="/messages" /><p className="muted">Loading…</p></section>;
+  if (!t) return <section><BackButton to="/messages" /><Loading as="chat" /></section>;
 
   async function send(e: React.FormEvent) {
     e.preventDefault();

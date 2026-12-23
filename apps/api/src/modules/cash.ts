@@ -1,6 +1,9 @@
 import type { FastifyInstance } from "fastify";
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { currencyOf, HOME, workOpen } from "../lib/countries.js";
+import { amountsFor, money } from "../lib/money.js";
+import { adminCountry } from "./countries.js";
 import type { Db, Q } from "../db.js";
 import { config } from "../config.js";
 import { bps, conflict, forbidden, notFound } from "../lib/util.js";
@@ -18,12 +21,11 @@ import { providers } from "./payments/providers.js";
  * Hourpay account (a virtual account in their name):
  *   - the hirer's 10% service fee is paid before the job goes live (transfer it in if the wallet is short);
  *   - the worker's 5% becomes commission debt when a day is settled. Any money that reaches their wallet (a transfer
- *     into their Hourpay account, or an escrow job's pay) clears it first. Past ₦5,000 or 7 days they can't take new
+ *     into their Hourpay account, or an escrow job's pay) clears it first. Past the limit (₦5,000, GH₵50) or 7 days they can't take new
  *     cash/transfer jobs until it's paid; wallet jobs stay open.
  */
+/** The amounts (most for one day, most owed) differ by country: lib/money.ts. */
 export const CASH = {
-  dailyCapKobo: 50_000_00, // what one worker can be handed for one day
-  debtLimitKobo: 5_000_00,
   debtDays: 7,
   confirmHours: 24, // after the hirer says "I've paid", the worker has this long to say they weren't
   offenderLimit: 2, // confirmed "didn't pay" reports before a hirer loses cash/transfer
@@ -49,11 +51,11 @@ export function directSplit(a: { gross: number; employerFee: number; workerFee: 
  * the provider can't issue one yet (not verified, provider not set up, or it failed: tried again next time).
  */
 export async function payInAccount(q: Q, userId: string): Promise<{ bankName: string; accountNo: string; accountName: string; sandbox: boolean } | null> {
-  const u = await q.one(`SELECT id, name, phone, kyc_level, payin_provider, payin_bank, payin_account_no, payin_account_name FROM users WHERE id=$1`, [userId]);
+  const u = await q.one(`SELECT id, name, phone, kyc_level, country, payin_provider, payin_bank, payin_account_no, payin_account_name FROM users WHERE id=$1`, [userId]);
   if (!u) return null;
   if (u.payin_account_no) return { bankName: u.payin_bank, accountNo: u.payin_account_no, accountName: u.payin_account_name, sandbox: u.payin_provider === "sandbox" };
-  if (u.kyc_level < 1 && config.isProd) return null;
-  const p = providers().find((x) => x.createPayInAccount);
+  if ((u.kyc_level < 1 && config.isProd) || !workOpen(u.country)) return null;
+  const p = providers(u.country).find((x) => x.createPayInAccount);
   if (!p) return null;
   const parts = String(u.name ?? "Hourpay Customer").trim().split(/\s+/);
   try {
@@ -80,13 +82,14 @@ export function inAppKobo(grossKobo: number, method: string, fees: Fees = feesOf
 
 export async function debtOf(q: Q, userId: string) {
   const owed = -(await balance(q, "user", userId, "commission_due"));
-  const u = await q.one(`SELECT debt_since, accepts_cash FROM users WHERE id=$1`, [userId]);
+  const u = await q.one(`SELECT debt_since, accepts_cash, country FROM users WHERE id=$1`, [userId]);
+  const limitKobo = amountsFor(u?.country).debtLimitKobo;
   const since = owed > 0 ? u?.debt_since ?? null : null;
   const dueBy = since ? new Date(new Date(since).getTime() + CASH.debtDays * 86_400_000) : null;
-  const overLimit = owed >= CASH.debtLimitKobo;
+  const overLimit = owed >= limitKobo;
   const overdue = !!dueBy && dueBy.getTime() < Date.now();
   return {
-    owedKobo: Math.max(0, owed), since, dueBy, limitKobo: CASH.debtLimitKobo, acceptsCash: !!u?.accepts_cash,
+    owedKobo: Math.max(0, owed), since, dueBy, limitKobo, country: u?.country as string, acceptsCash: !!u?.accepts_cash,
     blocked: overLimit || overdue, reason: overLimit ? "limit" : overdue ? "overdue" : null,
   };
 }
@@ -100,7 +103,7 @@ export async function requireDirectOk(q: Q, workerId: string, forHirer = false) 
   if (d.blocked) {
     throw conflict("commission_due", forHirer
       ? "This worker can't take cash or transfer jobs right now"
-      : `Pay the ₦${(d.owedKobo / 100).toLocaleString("en-NG")} you owe Hourpay first. Wallet jobs are still open to you`, { owedKobo: d.owedKobo });
+      : `Pay the ${money(d.owedKobo, d.country)} you owe Hourpay first. Wallet jobs are still open to you`, { owedKobo: d.owedKobo });
   }
 }
 
@@ -141,8 +144,6 @@ export async function cashRecordFor(q: Q, ids: string[]) {
   return out;
 }
 
-const naira = (k: number) => `₦${(k / 100).toLocaleString("en-NG")}`;
-
 export function cashRoutes(app: FastifyInstance, db: Db) {
   const direct = async (id: string) => {
     const s = await loadShift(db, id);
@@ -159,7 +160,7 @@ export function cashRoutes(app: FastifyInstance, db: Db) {
     const autoAt = new Date(Date.now() + CASH.confirmHours * 3_600_000);
     await db.query(`UPDATE shifts SET hirer_paid_at = COALESCE(hirer_paid_at, now()), auto_approve_at=$2 WHERE id=$1`, [s.id, autoAt]);
     const w = await db.one(`SELECT phone FROM users WHERE id=$1`, [s.worker_id]);
-    await textUser(db, w.phone, `Hourpay: your hirer says they've paid you ${naira(due(s).hirerPaysKobo)} for day ${s.day_index + 1} of "${s.title}". Open Hourpay and tap "I received it", or "I wasn't paid" within ${CASH.confirmHours} hours.`);
+    await textUser(db, w.phone, `Hourpay: your hirer says they've paid you ${money(due(s).hirerPaysKobo, s.country)} for day ${s.day_index + 1} of "${s.title}". Open Hourpay and tap "I received it", or "I wasn't paid" within ${CASH.confirmHours} hours.`);
     return { status: "awaiting_approval", hirerPaidAt: new Date(), autoConfirmAt: autoAt, due: due(s) };
   });
 
@@ -190,7 +191,7 @@ export function cashRoutes(app: FastifyInstance, db: Db) {
       await q.query(`INSERT INTO audit_log (actor_id, action, target, detail) VALUES ($1,'shift.dispute',$2,$3)`, [s.worker_id, s.id, JSON.stringify({ reason, payProblem: true })]);
     });
     const h = await db.one(`SELECT phone FROM users WHERE id=$1`, [s.hirer_id]);
-    await textUser(db, h.phone, `Hourpay: your worker says they haven't been paid ${naira(due(s).hirerPaysKobo)} for day ${s.day_index + 1} of "${s.title}". Please pay them now. Support will contact you within 4 hours.`);
+    await textUser(db, h.phone, `Hourpay: your worker says they haven't been paid ${money(due(s).hirerPaysKobo, s.country)} for day ${s.day_index + 1} of "${s.title}". Please pay them now. Support will contact you within 4 hours.`);
     return { status: "disputed", message: "Support will contact you and the hirer within 4 hours. If they pay you before then, tap \"I received it\"." };
   });
 
@@ -222,23 +223,24 @@ export function cashRoutes(app: FastifyInstance, db: Db) {
     const before = await debtOf(db, id);
     if (before.owedKobo === 0) return { paidKobo: 0, ...before };
     const paid = await db.tx((q) => collectDebt(q, id, `collect:manual:${id}:${Date.now()}`));
-    if (paid === 0) throw conflict("insufficient_funds", "Transfer what you owe to your Hourpay account. It's paid off as soon as it arrives", { shortByKobo: before.owedKobo });
+    if (paid === 0) throw conflict("insufficient_funds", await payInAccount(db, id) ? "Transfer what you owe to your Hourpay account. It's paid off as soon as it arrives" : "Add what you owe to your wallet. It's paid off as soon as it arrives", { shortByKobo: before.owedKobo });
     return { paidKobo: paid, ...(await debtOf(db, id)) };
   });
 
-  app.get("/v1/admin/commission-debts", { preHandler: requireAdmin }, async () => {
+  app.get("/v1/admin/commission-debts", { preHandler: requireAdmin }, async (req) => {
+    const country = adminCountry(req.query), moneyCountry = country ?? HOME; // the total is in one currency
     const rows = await db.query(
-      `SELECT u.id, u.name, u.phone, u.debt_since, -a.balance_kobo AS owed
+      `SELECT u.id, u.name, u.phone, u.country, u.debt_since, -a.balance_kobo AS owed
          FROM ledger_accounts a JOIN users u ON u.id::text=a.owner_id
-        WHERE a.owner_type='user' AND a.kind='commission_due' AND a.balance_kobo < 0 ORDER BY a.balance_kobo ASC LIMIT 200`,
+        WHERE a.owner_type='user' AND a.kind='commission_due' AND a.balance_kobo < 0 AND ($1::text IS NULL OR u.country=$1) ORDER BY a.balance_kobo ASC LIMIT 200`, [country],
     );
-    const total = await db.one(`SELECT COALESCE(-sum(balance_kobo),0)::bigint AS k FROM ledger_accounts WHERE owner_type='user' AND kind='commission_due'`);
+    const total = await db.one(`SELECT COALESCE(-sum(balance_kobo),0)::bigint AS k FROM ledger_accounts WHERE owner_type='user' AND kind='commission_due' AND currency=$1`, [currencyOf(moneyCountry)]);
     return {
-      totalKobo: Number(total.k), limitKobo: CASH.debtLimitKobo, days: CASH.debtDays,
+      totalKobo: Number(total.k), moneyCountry, limitKobo: amountsFor(moneyCountry).debtLimitKobo, days: CASH.debtDays,
       users: rows.map((r) => {
         const dueBy = r.debt_since ? new Date(new Date(r.debt_since).getTime() + CASH.debtDays * 86_400_000) : null;
-        return { id: r.id, name: r.name, phone: r.phone, owedKobo: Number(r.owed), since: r.debt_since, dueBy,
-          blocked: Number(r.owed) >= CASH.debtLimitKobo || (!!dueBy && dueBy.getTime() < Date.now()) };
+        return { id: r.id, name: r.name, phone: r.phone, country: r.country, owedKobo: Number(r.owed), since: r.debt_since, dueBy,
+          blocked: Number(r.owed) >= amountsFor(r.country).debtLimitKobo || (!!dueBy && dueBy.getTime() < Date.now()) };
       }),
     };
   });

@@ -1,4 +1,6 @@
 import type { Q } from "../db.js";
+import { countryName } from "../lib/countries.js";
+import { amountsFor } from "../lib/money.js";
 import { nearestPlace } from "../lib/ngLocations.js";
 
 /**
@@ -57,22 +59,23 @@ export const trustOne = async (q: Q, id: string, as: "worker" | "hirer" = "worke
  * Rate guidance for a counter offer: what workers in this trade charge, from the rates they set on Hourpay and
  * the rates agreed on real bookings in the last 90 days. In the job's state when there's enough data, else Nigeria.
  */
-export async function rateGuide(q: Q, category: string, state: string | null) {
+export async function rateGuide(q: Q, category: string, state: string | null, country: string) {
   if (category === "custom") return null;
   const skills = await q.query(
-    `SELECT ws.rate_kobo, ws.lat, ws.lng FROM worker_skills ws JOIN users u ON u.id=ws.user_id WHERE ws.category=$1 AND u.status='active'`, [category]);
+    `SELECT ws.rate_kobo, ws.lat, ws.lng FROM worker_skills ws JOIN users u ON u.id=ws.user_id WHERE ws.category=$1 AND u.status='active' AND u.country=$2`, [category, country]);
   const booked = await q.query(
     `SELECT e.rate_kobo, j.state, j.lat, j.lng FROM engagements e JOIN jobs j ON j.id=e.job_id
-      WHERE j.category=$1 AND e.pay_type='hourly' AND e.created_at > now() - interval '90 days'`, [category]);
-  const stateOf = (r: any) => r.state ?? nearestPlace(r.lat, r.lng)?.state;
+      WHERE j.category=$1 AND e.pay_type='hourly' AND e.created_at > now() - interval '90 days' AND j.country=$2`, [category, country]);
+  const stateOf = (r: any) => r.state ?? nearestPlace(r.lat, r.lng, country)?.state;
   const pick = (inState: boolean) => [...skills, ...booked]
     .filter((r) => !inState || stateOf(r) === state)
     .map((r) => Number(r.rate_kobo)).sort((a, b) => a - b);
   let rates = state ? pick(true) : [];
-  let scope = state ?? "Nigeria";
-  if (rates.length < 3) { rates = pick(false); scope = "Nigeria"; }
+  let scope = state ?? countryName(country);
+  if (rates.length < 3) { rates = pick(false); scope = countryName(country); }
   if (rates.length < 3) return null;
   const at = (p: number) => rates[Math.round(p * (rates.length - 1))];
-  const round = (k: number) => Math.round(k / 100_00) * 100_00; // to the nearest ₦100
+  const step = amountsFor(country).roundToKobo; // to the nearest ₦100, or GH₵1
+  const round = (k: number) => Math.round(k / step) * step;
   return { lowKobo: round(at(0.25)), highKobo: round(at(0.75)), medianKobo: round(at(0.5)), sample: rates.length, scope };
 }

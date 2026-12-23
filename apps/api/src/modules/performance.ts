@@ -5,6 +5,8 @@ import { requireUser } from "./auth.js";
 import { shiftAmounts } from "./work.js";
 import { trustFor } from "./trust.js";
 import { creatorLevels, CREATOR_TIERS } from "./ranking.js";
+import { hasPlaces, HOME } from "../lib/countries.js";
+import { floorFor } from "../lib/money.js";
 import { nearestPlace } from "../lib/ngLocations.js";
 
 /**
@@ -117,15 +119,18 @@ export function performanceRoutes(app: FastifyInstance, db: Db) {
   });
 
   // Public impact report: what work on Hourpay has paid, to how many people, where. Real totals only.
-  let cache: { at: number; body: unknown } | null = null;
-  app.get("/v1/impact", async () => {
-    if (cache && Date.now() - cache.at < 10 * 60_000) return cache.body;
-    const paid = (await db.query(PAID_SQL)) as Paid[];
+  // One country at a time (?country=, Nigeria without it): its money, minimum pay and people.
+  const cached = new Map<string, { at: number; body: unknown }>();
+  app.get("/v1/impact", async (req) => {
+    const asked = String((req.query as any)?.country ?? "").toUpperCase(), country = hasPlaces(asked) ? asked : HOME;
+    const had = cached.get(country);
+    if (had && Date.now() - had.at < 10 * 60_000) return had.body;
+    const paid = (await db.query(`${PAID_SQL} AND j.country=$1`, [country])) as Paid[];
     const workers = new Set(paid.map((s) => s.worker_id));
     const asOf = new Date().toISOString();
     if (workers.size < IMPACT_MIN_WORKERS) {
-      const body = { ready: false, asOf, minWorkers: IMPACT_MIN_WORKERS, message: "Not enough paid work yet to publish figures. They appear here once enough people have been paid." };
-      cache = { at: Date.now(), body };
+      const body = { ready: false, country, asOf, minWorkers: IMPACT_MIN_WORKERS, message: "Not enough paid work yet to publish figures. They appear here once enough people have been paid." };
+      cached.set(country, { at: Date.now(), body });
       return body;
     }
     const last30 = paid.filter((s) => new Date(s.approved_at).getTime() > Date.now() - 30 * DAY);
@@ -136,28 +141,28 @@ export function performanceRoutes(app: FastifyInstance, db: Db) {
     });
     // Rehired: workers a hirer booked again (a second booking with the same hirer).
     const rehired = await db.one(
-      `SELECT count(DISTINCT worker_id)::int AS n FROM (SELECT worker_id FROM engagements WHERE status <> 'cancelled' GROUP BY worker_id, hirer_id HAVING count(*) > 1) x`);
+      `SELECT count(DISTINCT worker_id)::int AS n FROM (SELECT worker_id FROM engagements WHERE status <> 'cancelled' AND worker_id IN (SELECT id FROM users WHERE country=$1) GROUP BY worker_id, hirer_id HAVING count(*) > 1) x`, [country]);
     const hourly = paid.filter((s) => s.pay_type !== "fixed").map((s) => Number(s.rate_kobo)).sort((a, b) => a - b);
     const floor = await db.one(`SELECT min(rate_floor_kobo)::bigint AS f FROM categories WHERE active`);
     const byState = new Map<string, Set<string>>();
     for (const s of paid) {
       if (s.work_mode === "remote") continue;
-      const st = s.state ?? nearestPlace(s.lat, s.lng).state;
+      const st = s.state ?? nearestPlace(s.lat, s.lng, country).state;
       (byState.get(st) ?? byState.set(st, new Set()).get(st)!).add(s.worker_id);
     }
-    const certs = await db.one(`SELECT count(*)::int AS n FROM certificates WHERE revoked_at IS NULL`);
-    const trained = await db.one(`SELECT count(*)::int AS n FROM training_enrollments WHERE status='completed'`);
+    const certs = await db.one(`SELECT count(*)::int AS n FROM certificates WHERE revoked_at IS NULL AND user_id IN (SELECT id FROM users WHERE country=$1)`, [country]);
+    const trained = await db.one(`SELECT count(*)::int AS n FROM training_enrollments WHERE status='completed' AND learner_id IN (SELECT id FROM users WHERE country=$1)`, [country]);
     const body = {
-      ready: true, asOf, minWorkers: IMPACT_MIN_WORKERS,
+      ready: true, country, asOf, minWorkers: IMPACT_MIN_WORKERS,
       allTime: totals(paid), last30Days: totals(last30),
       peopleWithPaidWork: workers.size, workersRehired: rehired.n, rehireRatePct: pct(rehired.n, workers.size),
-      medianHourlyKobo: hourly.length ? hourly[Math.floor(hourly.length / 2)] : null, minimumFloorKobo: Number(floor?.f ?? 0),
+      medianHourlyKobo: hourly.length ? hourly[Math.floor(hourly.length / 2)] : null, minimumFloorKobo: floorFor(floor?.f ?? 0, country),
       vettedCertificates: certs.n, trainingCompleted: trained.n,
       // States only where enough different people were paid; the rest are grouped.
       states: [...byState.entries()].filter(([, w]) => w.size >= STATE_MIN_WORKERS).map(([state, w]) => ({ state, workersPaid: w.size })).sort((a, b) => b.workersPaid - a.workersPaid),
       method: "Counts approved, paid shifts on Hourpay only. Hours are billable hours; money is what hirers paid workers before Hourpay's fee. States appear once at least 10 different people were paid there.",
     };
-    cache = { at: Date.now(), body };
+    cached.set(country, { at: Date.now(), body });
     return body;
   });
 }

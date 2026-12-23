@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import { adminCountry } from "./countries.js";
 import type { Db, Q } from "../db.js";
 import { config } from "../config.js";
 import { ApiError, bad, forbidden, notFound } from "../lib/util.js";
@@ -193,7 +194,7 @@ export function chatRoutes(app: FastifyInstance, db: Db) {
          FROM chat_reports r
          JOIN users a ON a.id=r.reporter_id JOIN users b ON b.id=r.reported_id
          JOIN conversations c ON c.id=r.conversation_id LEFT JOIN jobs j ON j.id=c.job_id LEFT JOIN users hb ON hb.id=r.handled_by
-        WHERE r.status=$1 ORDER BY r.created_at ${status === "open" ? "ASC" : "DESC"} LIMIT 100`, [status]);
+        WHERE r.status=$1 AND ($2::text IS NULL OR b.country=$2) ORDER BY r.created_at ${status === "open" ? "ASC" : "DESC"} LIMIT 100`, [status, adminCountry(req.query)]);
     const out = [];
     for (const r of rows) {
       const msgs = await db.query(`SELECT sender_id, body, masked, created_at FROM messages WHERE conversation_id=$1 ORDER BY created_at DESC LIMIT 40`, [r.conversation_id]);

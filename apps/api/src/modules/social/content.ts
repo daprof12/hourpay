@@ -43,7 +43,7 @@ export async function openJobs(q: Q, limit = 40, category?: string): Promise<Pub
   const rows = await q.query(
     `SELECT j.id, j.title, c.name AS skill, j.area, j.city, j.state, j.lat, j.lng, j.rate_kobo, j.pay_type, j.hours_per_day, j.days, j.starts_at, j.headcount - j.filled AS spots
        FROM jobs j JOIN categories c ON c.slug=j.category
-      WHERE j.status='live' AND j.filled < j.headcount AND j.starts_at > now() - interval '12 hours' AND j.removed_reason IS NULL
+      WHERE j.status='live' AND j.filled < j.headcount AND j.starts_at > now() - interval '12 hours' AND j.removed_reason IS NULL AND j.country='NG' -- the social pages are Nigeria's, in naira
         AND ($2::text IS NULL OR j.category=$2)
       ORDER BY j.starts_at, j.rate_kobo DESC LIMIT $1`, [limit, category ?? null]);
   return rows.map(publicJob);
@@ -106,7 +106,7 @@ export async function skillPost(q: Q, p: Platform, slug: string) {
   if (!c) return null;
   const s = await q.one(
     `SELECT count(*)::int AS jobs, COALESCE(min(rate_kobo),0)::bigint AS lo, COALESCE(max(rate_kobo),0)::bigint AS hi
-       FROM jobs WHERE category=$1 AND status='live' AND pay_type='hourly' AND filled < headcount`, [slug]);
+       FROM jobs WHERE category=$1 AND status='live' AND pay_type='hourly' AND filled < headcount AND country='NG'`, [slug]);
   const v = await q.one(`SELECT count(*)::int AS n FROM worker_skills WHERE category=$1 AND vetted_until > now()`, [slug]).catch(() => ({ n: 0 }));
   const link = trackedLink(p, "skill", `/?skill=${encodeURIComponent(slug)}`);
   const range = s.jobs > 0 ? (Number(s.lo) === Number(s.hi) ? `${naira(Number(s.lo))}/hr` : `${naira(Number(s.lo))}–${naira(Number(s.hi))}/hr`) : null;

@@ -113,7 +113,7 @@ Every post design in the Hourpay social kit is in the library. The server render
   - With Claude off, Generate makes colour variants of the kit's own designs of that type, and the description isn't used.
   - New designs are saved as *Needs approval*, with brand-check flags.
 - **Queue:**
-  - **Generate content for all platforms** uses the same panel. **Approve & queue on all platforms** puts a new design on every enabled channel.
+  - **Generate content for all platforms** uses the same panel. **Approve & queue** puts a new design on every enabled channel.
   - Each post shows the same preview as the library: each slide, the video frames and voice-over, and a PNG download (`/v1/social/cards/:id.png?download=1&slide=`, `/v1/social/frames/:id/:i`).
   - The queue filters by content type.
 - **For developers:** `npx tsx scripts/kit-sheet.ts out.png [pillar]` renders every design, slide and frame onto one contact sheet.

@@ -1,8 +1,10 @@
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
+import { Loading } from "../Loading";
 import { Avatar } from "../Avatar";
 import { BackButton } from "../Back";
-import { api, ApiError, naira, when } from "../api";
+import { api, ApiError, getAdminCountry, moneyIn, naira, symbolOf, when } from "../api";
+import { useCountries } from "../Country";
 import { useApp } from "../App";
 import { useAdminCounts } from "../AdminShell";
 import { fmtPhone } from "./Login";
@@ -72,7 +74,7 @@ export function ReasonSheet({ title, body, cta, danger, placeholder, extra, minL
 }
 
 // ------------------------------------------------------------------ Users
-interface UserRow { id: string; name: string | null; phone: string; role: string; kycLevel: number; status: string; handle: string | null; createdAt: string; skills: number; jobsPosted: number; shiftsPaid: number; availableKobo: number; place: { state: string; city: string | null; source: string } | null }
+interface UserRow { id: string; name: string | null; phone: string; role: string; kycLevel: number; status: string; handle: string | null; createdAt: string; skills: number; jobsPosted: number; shiftsPaid: number; availableKobo: number; country: { code: string; name: string }; place: { state: string; city: string | null; source: string } | null }
 
 export function AdminUsers() {
   const [params, setParams] = useSearchParams();
@@ -106,7 +108,7 @@ export function AdminUsers() {
         <PlaceFilter state={state} city={city} onChange={(st, c) => setParam({ state: st, city: c, unplaced: "" })} />
       </div>
       {unplaced && <p className="banner info small">Showing people we can't place yet: no location, skill, on-site job or chosen area. <button className="link-btn" onClick={() => setParam({ unplaced: "" })}>Show everyone</button></p>}
-      {list === null ? <p className="muted">Loading…</p> : list.length === 0 ? <p className="muted">No users match.</p> : (
+      {list === null ? <Loading as="list" /> : list.length === 0 ? <p className="muted">No users match.</p> : (
         <div className="table-wrap card flush">
           <table className="admin-table">
             <thead><tr><th>User</th><th>ID</th><th>Location</th><th className="num">Skills</th><th className="num">Jobs posted</th><th className="num">Shifts paid</th><th className="num">Wallet</th><th>Joined</th></tr></thead>
@@ -120,11 +122,11 @@ export function AdminUsers() {
                     <div className="small muted mono">{fmtPhone(u.phone)}</div>
                   </td>
                   <td>{u.kycLevel >= 1 ? <span className="stamp verified sm-stamp">Verified</span> : <span className="small muted">Phone only</span>}</td>
-                  <td className="small">{u.place ? placeText(u.place) : <span className="muted">Unknown</span>}</td>
+                  <td className="small">{u.place ? placeText(u.place) : u.country.code === "NG" ? <span className="muted">Unknown</span> : null}<div className="muted">{u.country.name}</div></td>
                   <td className="num mono">{u.skills}</td>
                   <td className="num mono">{u.jobsPosted}</td>
                   <td className="num mono">{u.shiftsPaid}</td>
-                  <td className="num mono">{naira(u.availableKobo)}</td>
+                  <td className="num mono">{naira(u.availableKobo, { country: u.country.code })}</td>
                   <td className="small muted">{date(u.createdAt)}</td>
                 </tr>
               ))}
@@ -141,6 +143,7 @@ export function AdminUserDetail() {
   const { me, toast } = useApp();
   const { refresh } = useAdminCounts();
   const [u, setU] = useState<any>(null);
+  const naira = moneyIn(u?.country.code);
   const [err, setErr] = useState("");
   const [sheet, setSheet] = useState<null | "suspend" | "reinstate" | "make-admin" | "remove-admin" | "remove-photo">(null);
   const [reviews, setReviews] = useState<any[]>([]);
@@ -153,7 +156,7 @@ export function AdminUserDetail() {
   };
   useEffect(() => { load(); }, [id]);
   if (err) return <AdminPage title="User"><p className="err">{err}</p></AdminPage>;
-  if (!u) return <p className="muted">Loading…</p>;
+  if (!u) return <Loading as="detail" />;
   const self = me?.id === u.id;
 
   return (
@@ -240,7 +243,7 @@ export function AdminUserDetail() {
           </div>
           <div className="card stack">
             <h2>Wallet history <span className="muted small">(last 30)</span></h2>
-            {wallet === null ? <p className="muted small">Loading…</p> : <LedgerList entries={wallet} signed empty="No money in or out yet." />}
+            {wallet === null ? <Loading as="lines" /> : <LedgerList entries={wallet} country={u.country.code} signed empty="No money in or out yet." />}
           </div>
           <div className="card stack">
             <h2>Ratings & reviews</h2>
@@ -339,17 +342,17 @@ export function AdminJobs() {
         {mode !== "remote" && <PlaceFilter state={state} city={city} onChange={(st, c) => setParam({ state: st, city: c })} />}
       </div>
       {category && <p className="small">Skill: <b>{category}</b> <button className="link-btn" onClick={() => setParam({ category: "" })}>Clear</button></p>}
-      {list === null ? <p className="muted">Loading…</p> : list.length === 0 ? <p className="muted">No jobs.</p> : (
+      {list === null ? <Loading as="list" /> : list.length === 0 ? <p className="muted">No jobs.</p> : (
         <div className="stack">
           {list.map((j) => (
             <div key={j.id} className="card stack">
               <div className="row-between">
-                <div><Link to={`/admin/jobs/${j.id}`} className="strong">{j.title}</Link><div className="small muted">{j.categoryName}{j.custom ? " (custom)" : ""} · {j.place} · {naira(j.rateKobo, { perHour: true })} × {j.hoursPerDay} h × {j.days} day{j.days > 1 ? "s" : ""}</div></div>
+                <div><Link to={`/admin/jobs/${j.id}`} className="strong">{j.title}</Link><div className="small muted">{j.categoryName}{j.custom ? " (custom)" : ""} · {j.place}{j.country.code !== "NG" ? `, ${j.country.name}` : ""} · {moneyIn(j.country.code)(j.rateKobo, { perHour: true })} × {j.hoursPerDay} h × {j.days} day{j.days > 1 ? "s" : ""}</div></div>
                 <span className={`stamp ${j.status === "live" ? "approved" : j.status === "cancelled" ? "danger" : "pending"}`}>{j.status}</span>
               </div>
               <div className="small">
                 Hirer <UserLink id={j.hirer.id} name={j.hirer.name} phone={j.hirer.phone} /> {j.hirer.status === "suspended" && <span className="danger-text">(suspended)</span>}
-                {" · "}{j.filled}/{j.headcount} filled · {j.pendingOffers} offer{j.pendingOffers === 1 ? "" : "s"} waiting {j.directHire ? <> · <span className="stamp vetted">Direct hire</span></> : null} · {j.paymentMethod && j.paymentMethod !== "wallet" ? <span className="stamp cash">{j.paymentMethod === "cash" ? "Cash" : "Transfer"} · no escrow</span> : <>escrow <span className="mono">{naira(j.escrowKobo)}</span></>} · posted {date(j.createdAt)}
+                {" · "}{j.filled}/{j.headcount} filled · {j.pendingOffers} offer{j.pendingOffers === 1 ? "" : "s"} waiting {j.directHire ? <> · <span className="stamp vetted">Direct hire</span></> : null} · {j.paymentMethod && j.paymentMethod !== "wallet" ? <span className="stamp cash">{j.paymentMethod === "cash" ? "Cash" : "Transfer"} · no escrow</span> : <>escrow <span className="mono">{moneyIn(j.country.code)(j.escrowKobo)}</span></>} · posted {date(j.createdAt)}
               </div>
               {j.removedReason && <p className="small muted">Removed: {j.removedReason}</p>}
               <div className="row wrap"><Link className="btn secondary sm" to={`/admin/jobs/${j.id}`}>Open job</Link>{["live", "draft"].includes(j.status) && <button className="btn ghost sm danger-text" onClick={() => setRemove(j)}>Take down</button>}</div>
@@ -404,7 +407,7 @@ export function AdminCustomRequests() {
 
   return (
     <AdminPage title="Custom requests" sub="Skills hirers asked for that aren't on the list. They go to every nearby worker. When a skill keeps coming up, add it so workers can list it, get matched and get vetted.">
-      {list === null ? <p className="muted">Loading…</p> : list.length === 0 ? <p className="muted">No custom requests waiting.</p> : (
+      {list === null ? <Loading as="list" /> : list.length === 0 ? <p className="muted">No custom requests waiting.</p> : (
         <div className="stack">
           {list.map((r) => (
             <div key={r.key} className="card stack">
@@ -412,7 +415,7 @@ export function AdminCustomRequests() {
                 <div><b>{r.skill}</b><div className="small muted">{r.places.join(", ") || "–"} · last asked {date(r.latest)}</div></div>
                 <span className="stamp pending">{r.jobs} job{r.jobs === 1 ? "" : "s"}</span>
               </div>
-              <div className="small">{r.live} live · {r.hirers} hirer{r.hirers === 1 ? "" : "s"} · {r.offers} offer{r.offers === 1 ? "" : "s"} from workers · avg <span className="mono">{naira(r.avgRateKobo)}</span>/h, top <span className="mono">{naira(r.topRateKobo)}</span>/h</div>
+              <div className="small">{r.live} live · {r.hirers} hirer{r.hirers === 1 ? "" : "s"} · {r.offers} offer{r.offers === 1 ? "" : "s"} from workers · avg <span className="mono">{r.avgRateKobo === null ? "–" : naira(r.avgRateKobo)}</span>/h, top <span className="mono">{r.topRateKobo === null ? "–" : naira(r.topRateKobo)}</span>/h</div>
               <div className="row wrap">
                 <div className="grow"><SkillPicker options={cats.map((c) => ({ slug: c.slug, name: c.name, group: c.group }))} value={target[r.key] ?? ""} onChange={(s) => setTarget((t) => ({ ...t, [r.key]: s }))} allLabel="Map to a listed skill…" /></div>
                 <button className="btn secondary sm" disabled={!target[r.key]} onClick={() => map(r.skill, target[r.key]).catch((e) => toast(errOf(e, "Couldn't move")))}>Move jobs</button>
@@ -496,7 +499,7 @@ export function AdminDisputes() {
         <button aria-pressed={tab === "open"} onClick={() => setTab("open")}>Waiting for a decision</button>
         <button aria-pressed={tab === "decided"} onClick={() => setTab("decided")}>Decided</button>
       </div>
-      {list === null ? <p className="muted">Loading…</p> : list.length === 0 ? <div className="empty"><h3>{tab === "open" ? "No open disputes" : "No decisions yet"}</h3></div> : list.map((d) => (
+      {list === null ? <Loading as="cards" /> : list.length === 0 ? <div className="empty"><h3>{tab === "open" ? "No open disputes" : "No decisions yet"}</h3></div> : list.map((d) => (
         <div key={d.shiftId} className="card stack">
           <div className="row-between">
             <div><Link to={`/admin/shifts/${d.shiftId}`} className="strong">{d.title}</Link> <span className="muted small">· day {d.day} · {d.area}</span></div>
@@ -510,10 +513,10 @@ export function AdminDisputes() {
           {d.evidence && <DisputeEvidence e={d.evidence} />}
           <dl className="kv">
             <dt>Clocked</dt><dd>{d.clockInAt ? when(d.clockInAt) : "–"} → {d.clockOutAt ? when(d.clockOutAt) : "–"} ({d.clockInProof === "qr" ? "hirer's QR" : "face check"})</dd>
-            <dt>Billable</dt><dd className="mono">{hrs(d.billableMinutes)} of {hrs(d.maxMinutes)} agreed · {naira(d.rateKobo, { perHour: true })}</dd>
+            <dt>Billable</dt><dd className="mono">{hrs(d.billableMinutes)} of {hrs(d.maxMinutes)} agreed · {moneyIn(d.country)(d.rateKobo, { perHour: true })}</dd>
             {d.paymentMethod && d.paymentMethod !== "wallet"
               ? <><dt>Paid by</dt><dd>{d.paymentMethod === "cash" ? "Cash" : "Bank transfer"}, outside Hourpay (no escrow){d.notPaid ? <b className="danger-text"> · worker says they weren't paid</b> : ""}</dd></>
-              : <><dt>At stake</dt><dd className="mono">{naira(d.amounts.workerNet)} to the worker ({naira(d.amounts.releaseTotal)} from escrow)</dd></>}
+              : <><dt>At stake</dt><dd className="mono">{moneyIn(d.country)(d.amounts.workerNet)} to the worker ({moneyIn(d.country)(d.amounts.releaseTotal)} from escrow)</dd></>}
             {d.decision && <><dt>Decision</dt><dd>{hrs(d.decision.minutes)} paid · {d.decision.by} · {when(d.decision.at)}<br /><span className="muted">"{d.decision.note}"</span></dd></>}
           </dl>
           {!d.decision && d.notPaid && (
@@ -541,14 +544,14 @@ export function AdminDisputes() {
             : decide.outcome === "cash_unpaid"
               ? <>The day is voided: {decide.d.worker.name} owes no commission for it. It counts against {decide.d.hirer.name}; after two, they can only pay through the wallet. Help the worker recover the money directly.</>
             : decide.outcome === "pay_full"
-            ? <>Releases <b className="mono">{naira(decide.d.amounts.workerNet)}</b> to {decide.d.worker.name} for {hrs(decide.d.billableMinutes)}.</>
+            ? <>Releases <b className="mono">{moneyIn(decide.d.country)(decide.d.amounts.workerNet)}</b> to {decide.d.worker.name} for {hrs(decide.d.billableMinutes)}.</>
             : decide.outcome === "refund"
               ? <>{decide.d.worker.name} isn't paid for this shift. The money goes back to {decide.d.hirer.name} when the booking ends.</>
               : <>Pays only the time you set; the rest returns to the hirer when the booking ends.</>} Both sides get an SMS. This can't be undone.</p>}
           extra={decide.outcome === "pay_partial" ? (
             <label className="field"><span>Minutes to pay (max {decide.d.maxMinutes})</span>
               <input className="input mono" inputMode="numeric" value={minutes} onChange={(e) => setMinutes(e.target.value.replace(/\D/g, ""))} />
-              <small className="muted">{hrs(Number(minutes) || 0)} → about <b className="mono">{naira(partialKobo(decide.d, Number(minutes) || 0))}</b> to the worker after the {(decide.d.workerFeeBps ?? 500) / 100}% fee.</small>
+              <small className="muted">{hrs(Number(minutes) || 0)} → about <b className="mono">{moneyIn(decide.d.country)(partialKobo(decide.d, Number(minutes) || 0))}</b> to the worker after the {(decide.d.workerFeeBps ?? 500) / 100}% fee.</small>
             </label>
           ) : undefined}
           onClose={() => setDecide(null)}
@@ -580,7 +583,7 @@ export function AdminSafety() {
       <div className="seg nocap" role="group" aria-label="Show">
         {[["active", "Needs action"], ["acknowledged", "Being handled"], ["resolved", "Resolved"]].map(([v, l]) => <button key={v} aria-pressed={status === v} onClick={() => setStatus(v)}>{l}</button>)}
       </div>
-      {list === null ? <p className="muted">Loading…</p> : list.length === 0 ? <div className="empty"><h3>All clear</h3><p className="muted small">Nothing here.</p></div> : list.map((e) => (
+      {list === null ? <Loading as="cards" /> : list.length === 0 ? <div className="empty"><h3>All clear</h3><p className="muted small">Nothing here.</p></div> : list.map((e) => (
         <div key={e.id} className={`card stack ${urgent(e.kind) && e.status === "open" ? "alert-card" : ""}`}>
           <div className="row-between">
             <div><Link to={`/admin/safety/${e.id}`} className="strong">{SAFETY_LABEL[e.kind] ?? e.kind}</Link><div className="small muted">{when(e.createdAt)}</div></div>
@@ -631,12 +634,13 @@ export function AdminPayouts() {
   const b = fin?.balances;
 
   return (
-    <AdminPage title="Payouts & ledger" sub="Withdrawals to banks, money held in escrow, revenue, and the ledger health check.">
+    <AdminPage title="Payouts & ledger" sub="Withdrawals to banks and mobile money, money held in escrow, revenue, and the ledger health check.">
       {fin && (
         <>
           {fin.ledgerHealthy
             ? <p className="banner ok small"><b>Ledger balanced.</b> Every account's balance matches the sum of its entries.</p>
             : <p className="banner danger small"><b>{fin.mismatches.length} account(s) don't match their entries.</b> Stop payouts and escalate to engineering.</p>}
+          <p className="small muted">Totals in {fin.currency}. Money in different currencies is never added together.{fin.others.map((o: any) => ` Also held in ${o.currency}: ${o.country === "GH" || o.country === "NG" ? naira(o.userWalletsKobo, { country: o.country }) : o.userWalletsKobo / 100} in wallets.`).join("")}{fin.others.length > 0 && " Choose that country above to see its totals."}</p>
           <div className="tile-grid">
             {[["Users' wallets", b.userWallets], ["Escrow: open jobs", b.jobEscrow], ["Escrow: booked work", b.engagementEscrow], ["Escrow: tests & courses", b.assessmentEscrow + b.trainingEscrow],
               ["Payouts in transit", b.payoutsInTransit], ["Job fee revenue", b.feeRevenue], ["Assessment revenue", b.assessmentRevenue], ["Training revenue", b.trainingRevenue]].map(([l, v]) => (
@@ -657,7 +661,7 @@ export function AdminPayouts() {
           {list?.map((w) => (
             <li key={w.id}>
               <div>
-                <Link to={`/admin/payouts/${w.id}`} className="mono strong">{naira(w.amountKobo)}</Link>
+                <Link to={`/admin/payouts/${w.id}`} className="mono strong">{naira(w.amountKobo, { country: w.country })}</Link>
                 <span className="small"><UserLink {...w.user} /> → {w.bankName} {w.accountNo} ({w.accountName})</span>
                 <span className="small muted">{when(w.createdAt)}{w.failureReason ? ` · ${w.failureReason}` : ""}</span>
               </div>
@@ -682,7 +686,7 @@ export function AdminPayouts() {
         <ReasonSheet title={act.action === "settle" ? "Mark payout as settled?" : "Mark payout as failed?"} danger={act.action === "fail"}
           cta={act.action === "settle" ? "Mark settled" : "Fail and return money"}
           placeholder={act.action === "settle" ? "e.g. Provider confirmed session ID 0000…" : "e.g. Bank returned: account dormant"}
-          body={<p className="small">{naira(act.w.amountKobo)} to {act.w.accountName}. {act.action === "fail" ? "The money goes back to their Hourpay wallet and they get an SMS." : ""}</p>}
+          body={<p className="small">{naira(act.w.amountKobo, { country: act.w.country })} to {act.w.accountName}. {act.action === "fail" ? "The money goes back to their Hourpay wallet and they get an SMS." : ""}</p>}
           onClose={() => setAct(null)}
           onConfirm={async (reason) => { await api("POST", `/v1/admin/withdrawals/${act.w.id}`, { action: act.action, reason }); toast(act.action === "settle" ? "Marked settled" : "Payout failed; money returned"); load(); refresh(); }} />
       )}
@@ -704,7 +708,7 @@ function CommissionDebts() {
           {d.users.map((u: any) => (
             <li key={u.id}>
               <div><UserLink id={u.id} name={u.name} phone={u.phone} /><span className="small muted">since {when(u.since)} · due {when(u.dueBy)}</span></div>
-              <span className="row"><b className="mono">{naira(u.owedKobo)}</b>{u.blocked && <span className="stamp danger">Paused</span>}</span>
+              <span className="row"><b className="mono">{naira(u.owedKobo, { country: u.country })}</b>{u.blocked && <span className="stamp danger">Paused</span>}</span>
             </li>
           ))}
         </ul>
@@ -729,7 +733,7 @@ export function AdminAudit() {
   return (
     <AdminPage title="Audit log" sub="Every staff action and sensitive user action, newest first. It can't be edited.">
       <input className="input" type="search" placeholder="Filter by action (e.g. vetting, user.suspend, dispute), target id or person" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Filter audit log" />
-      {rows === null ? <p className="muted">Loading…</p> : rows.length === 0 ? <p className="muted">Nothing matches.</p> : (
+      {rows === null ? <Loading as="list" /> : rows.length === 0 ? <p className="muted">Nothing matches.</p> : (
         <div className="table-wrap card flush">
           <table className="admin-table">
             <thead><tr><th>When</th><th>Who</th><th>Action</th><th>Target</th><th>Detail</th></tr></thead>
@@ -783,7 +787,7 @@ function SettingsCard({ title, fields, edit, onSaved, note, children }: {
   async function save(body: Record<string, unknown>) {
     setBusy(true); setErr("");
     try {
-      await api("PUT", "/v1/admin/settings", { changes: body, ...(why.trim() ? { note: why.trim() } : {}) });
+      await api("PUT", "/v1/admin/settings", { changes: body, ...(getAdminCountry() ? { country: getAdminCountry() } : {}), ...(why.trim() ? { note: why.trim() } : {}) });
       await onSaved();
       setForm(null); setSaved(true);
     } catch (e) {
@@ -803,12 +807,12 @@ function SettingsCard({ title, fields, edit, onSaved, note, children }: {
             const isDefault = edit.values[f.key] === edit.defaults[f.key];
             return (
               <label key={f.key} className="field">
-                <span>{f.label}{f.unit && f.kind === "number" ? ` (${f.unit})` : f.kind === "pct" ? " (%)" : f.kind === "naira" ? " (₦)" : ""}</span>
+                <span>{f.label}{f.unit && f.kind === "number" ? ` (${f.unit})` : f.kind === "pct" ? " (%)" : f.kind === "naira" ? ` (${symbolOf()})` : ""}</span>
                 <input className="input mono" inputMode={f.kind === "phone" ? "tel" : "decimal"} value={form[f.key]} onChange={(e) => setForm({ ...form, [f.key]: e.target.value })} />
                 {f.hint && <small className="muted">{f.hint}</small>}
                 {!isDefault && (
-                  <small className="muted">Default {showSetting(f, edit.defaults[f.key], edit.defaults)}.{" "}
-                    <button type="button" className="link-btn" disabled={busy} onClick={() => save({ [f.key]: null })}>Reset to default</button>
+                  <small className="muted">{getAdminCountry() ? "General rule" : "Default"} {showSetting(f, edit.defaults[f.key], edit.defaults)}.{" "}
+                    <button type="button" className="link-btn" disabled={busy} onClick={() => save({ [f.key]: null })}>{getAdminCountry() ? "Use the general rule" : "Reset to default"}</button>
                   </small>
                 )}
               </label>
@@ -871,10 +875,53 @@ const VETTING_FIELDS: SettingSpec[] = [
 const MARKET_FIELDS: SettingSpec[] = [
   { key: "marketplace.offerTtlHours", label: "Offers expire after", kind: "number", unit: "h" },
   { key: "marketplace.maxCounterRounds", label: "Counter-offer rounds", kind: "number" },
-  { key: "marketplace.newcomerAlertSlots", label: "Alert places kept for new workers (of 50 per job)", kind: "number" },
+  { key: "marketplace.newcomerAlertSlots", label: "Alert places kept for new workers", kind: "number" },
   { key: "marketplace.travelBufferMin", label: "Travel time between on-site bookings", kind: "number", unit: "min" },
   { key: "marketplace.firstJobBoost", label: "Ranking lift for a worker's first job (points of 100)", kind: "number" },
 ];
+
+const MATCH_FIELDS: SettingSpec[] = [
+  { key: "matching.distancePct", label: "Distance", kind: "pct", hint: "How much being close counts. 100 is normal, 0 ignores it, 200 counts double." },
+  { key: "matching.trustPct", label: "Trust Score", kind: "pct", hint: "How much a worker's or hirer's Trust Score counts." },
+  { key: "matching.vettedPct", label: "Vetted badge", kind: "pct", hint: "How much passing Hourpay's skills test counts, in job alerts and offers." },
+  { key: "matching.payPct", label: "Pay", kind: "pct", hint: "How much pay at or above the worker's rate counts, and how far a counter above the posted rate drops." },
+  { key: "matching.alertsPerJob", label: "Workers alerted about each new job", kind: "number" },
+  { key: "matching.alertsPerHour", label: "Most job alerts a worker gets in an hour", kind: "number" },
+];
+const COUNTRY_SAFETY = SAFETY_FIELDS.filter((f) => f.key === "safety.geofenceM"), COUNTRY_FEES = FEE_FIELDS.slice(0, 2);
+
+
+/** One country's own fees and rules. Anything it doesn't set follows the general rule. */
+/** A country with its own money has its own amounts, in whole units of it (cedis). */
+const AMOUNT_FIELDS: SettingSpec[] = [
+  { key: "amounts.minHourly", label: "Minimum hourly pay, every skill", kind: "naira", hint: "Never set this below the legal minimum wage." },
+  { key: "amounts.assessmentFee", label: "Skill test fee", kind: "naira" },
+  { key: "amounts.defaultShield", label: "Withdrawals needing a face check, for new accounts", kind: "naira", hint: "At or above this amount. Each person can change their own." },
+  { key: "amounts.maxShield", label: "Highest a person can set that to", kind: "naira" },
+  { key: "amounts.cashDailyCap", label: "Most a cash or transfer job can pay a worker in a day", kind: "naira" },
+  { key: "amounts.debtLimit", label: "Unpaid commission that pauses cash jobs", kind: "naira" },
+];
+
+function CountrySettings({ edit, load }: { edit: SettingsEdit; load: () => Promise<void> }) {
+  const code = getAdminCountry(), name = useCountries()?.countries.find((c) => c.code === code)?.name ?? code;
+  const own = Object.keys(edit.changed).length;
+  return (
+    <AdminPage title={`Rules for ${name}`} sub="These apply to jobs, workers and offers in this country. Anything not changed here follows the general rule. For vetting, support and staff, show all countries.">
+      <p className="small muted">{own ? `${own} rule${own === 1 ? "" : "s"} of its own.` : "No rules of its own yet: everything follows the general settings."} <Link to="/admin/countries">Open or close sign-up and paid work →</Link></p>
+      <div className="admin-cols">
+        <div className="stack">
+          <SettingsCard title="How jobs and workers are matched" fields={MATCH_FIELDS} edit={edit} onSaved={load} />
+          <SettingsCard title="Fees" fields={COUNTRY_FEES} edit={edit} onSaved={load} note={<p className="banner warn small">New fees apply to jobs posted from now on.</p>} />
+        </div>
+        <div className="stack">
+          {"amounts.minHourly" in edit.values && <SettingsCard title="Pay and limits" fields={AMOUNT_FIELDS} edit={edit} onSaved={load} note={<p className="banner warn small">A new minimum applies to jobs, gigs and rates saved from now on.</p>} />}
+          <SettingsCard title="Marketplace" fields={MARKET_FIELDS} edit={edit} onSaved={load} />
+          <SettingsCard title="Safety" fields={COUNTRY_SAFETY} edit={edit} onSaved={load} />
+        </div>
+      </div>
+    </AdminPage>
+  );
+}
 
 /** Which outside services are set up and accept their keys (set by engineering, never shown here). */
 function LaunchReadiness() {
@@ -922,8 +969,9 @@ export function AdminSettings() {
   const [s, setS] = useState<any>(null);
   const load = () => api("GET", "/v1/admin/settings").then(setS).then(() => { refreshFees(); });
   useEffect(() => { load(); }, []);
-  if (!s) return <p className="muted">Loading…</p>;
+  if (!s) return <Loading as="form" />;
   const edit: SettingsEdit = s.edit;
+  if (getAdminCountry()) return <CountrySettings edit={edit} load={load} />;
   const wa = String(edit.values["support.whatsappNumber"]);
   return (
     <AdminPage title="Settings" sub="Changes apply straight away and are recorded in the audit log. Keys, integrations and staff are managed elsewhere.">
@@ -957,6 +1005,9 @@ export function AdminSettings() {
               ? <span className="ok-text">Written by Claude (<span className="mono">{s.ai.model}</span>) for each candidate and attempt. No two candidates get the same question.</span>
               : <span className="warn-text">AI is off on this server, so tests come from the shared question bank. Engineering sets ANTHROPIC_API_KEY to turn it on.</span>}</dd></dl>
           </SettingsCard>
+          <SettingsCard title="How jobs and workers are matched" fields={MATCH_FIELDS} edit={edit} onSaved={load}>
+            <p className="small muted">These are the general rules. To give one country its own, choose it at the top of the console.</p>
+          </SettingsCard>
           <SettingsCard title="Marketplace" fields={MARKET_FIELDS} edit={edit} onSaved={load}>
             <dl className="kv"><dt>AI job drafts</dt><dd>{s.ai.enabled ? <span className="mono">On · {s.ai.model}</span> : "Off (template fallback)"} <span className="small muted">(set by engineering)</span></dd></dl>
           </SettingsCard>
@@ -968,6 +1019,7 @@ export function AdminSettings() {
 
 // ------------------------------------------------------------------ Assessment centres: quality and audits
 interface CentreQ {
+  country: string;
   id: string; name: string; city: string; state: string; status: string; results: number; passes: number; passPct: number | null; assessors: number;
   auditsPending: number; voided: number; heldKobo: number; laterRating: number | null; laterProblems: number; flags: string[];
 }
@@ -980,6 +1032,7 @@ const CENTRE_FLAG: Record<string, string> = {
 
 /** How each centre's passes hold up, and the audit queue: sampled or flagged practicals waiting for a decision. */
 interface CentreDetail {
+  country: string;
   id: string; name: string; city: string; state: string; status: string; reviewNote: string | null; suspendedAt: string | null;
   owner: { id: string; name: string | null; phone: string };
   conditions: { id: string; text: string; met: boolean; metAt?: string | null; staffNote?: string | null; ownerNote?: string | null; ownerAt?: string | null }[];
@@ -1003,6 +1056,7 @@ function CentreSheet({ id, onClose, onChanged }: { id: string; onClose: () => vo
   const [act, setAct] = useState<{ kind: "ban" | "unban" | "met" | "unmet" | "reinstate"; userId?: string; name?: string; cid?: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const load = () => api<CentreDetail>("GET", `/v1/admin/centres/${id}`).then(setC);
+  const naira = moneyIn(c?.country);
   useEffect(() => { load(); }, [id]);
   useEffect(() => {
     if (mode !== "recheck") return;
@@ -1193,7 +1247,7 @@ export function AdminCentres() {
                   <td className="num mono">{c.assessors}</td>
                   <td className="num mono">{c.laterRating ?? "–"}</td>
                   <td className="num mono">{c.laterProblems}</td>
-                  <td className="num mono">{naira(c.heldKobo)}</td>
+                  <td className="num mono">{naira(c.heldKobo, { country: c.country })}</td>
                   <td>{c.flags.length ? c.flags.map((f) => <span key={f} className="stamp danger small">{CENTRE_FLAG[f] ?? f}</span>) : <span className="muted small">None</span>}{c.auditsPending > 0 && <span className="small"> · {c.auditsPending} in audit</span>}</td>
                 </tr>
               ))}

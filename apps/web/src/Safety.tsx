@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
+import { Loading } from "./Loading";
 import { api, ApiError, when } from "./api";
 import { useApp, usePosition } from "./App";
 import { fmtPhone } from "./pages/Login";
@@ -171,7 +172,7 @@ export function TrackPage() {
       <header className="topbar"><span className="logo"><Logo height={26} /></span><span className="overline">Safety link</span></header>
       <main className="public-main track">
       {err && <div className="empty"><h3>Link not found</h3><p className="muted">It may have been mistyped. If you're worried about someone, call them, or call 112.</p></div>}
-      {!t && !err && <div className="skeleton-list"><div /><div /></div>}
+      {!t && !err && <Loading as="lines" n={3} />}
       {t && (
         <div className="stack">
           {t.alert && (

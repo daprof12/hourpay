@@ -1,10 +1,11 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
-import { api, ApiError, naira, when } from "../api";
+import { Loading } from "../Loading";
+import { api, ApiError, moneyIn, when } from "../api";
 import { AdminPage, UserLink } from "./AdminOps";
 import { fmtPhone } from "./Login";
 import { StarRow } from "../Stars";
-import { entryLabel, HistoryList, LedgerList, REF_LABEL, refLink, RowLink, SAFETY_LABEL, SHIFT_LABEL, signedNaira } from "./adminLinks";
+import { entryLabel, HistoryList, LedgerList, REF_LABEL, refLink, RowLink, SAFETY_LABEL, SHIFT_LABEL } from "./adminLinks";
 
 /** Detail pages behind every admin list: a job, a visit, a payout, a ledger entry, a safety event. Read-only. */
 const date = (iso: string) => new Date(iso).toLocaleDateString("en-NG", { day: "numeric", month: "short", year: "numeric" });
@@ -28,7 +29,7 @@ function useRecord<T>(url: string | null) {
 }
 function Shell({ title, back, err, loading, children, sub }: { title: string; back: { to: string; label: string }; err: string; loading: boolean; sub?: string; children?: ReactNode }) {
   if (err) return <AdminPage title={title} back={back}><p className="err">{err}</p></AdminPage>;
-  if (loading) return <AdminPage title={title} back={back}><p className="muted" role="status">Loading…</p></AdminPage>;
+  if (loading) return <AdminPage title={title} back={back}><Loading as="detail" /></AdminPage>;
   return <AdminPage title={title} sub={sub} back={back}>{children}</AdminPage>;
 }
 
@@ -37,7 +38,7 @@ const Card = ({ title, children }: { title: ReactNode; children: ReactNode }) =>
 // ------------------------------------------------------------------ Job
 export function AdminJobDetail() {
   const { id } = useParams();
-  const { data: j, err } = useRecord<any>(`/v1/admin/jobs/${id}`);
+  const { data: j, err } = useRecord<any>(`/v1/admin/jobs/${id}`), naira = moneyIn(j?.country);
   return (
     <Shell title={j?.title ?? "Job"} back={{ to: "/admin/jobs", label: "Jobs" }} err={err} loading={!j}
       sub={j ? `${j.categoryName}${j.custom ? " (custom)" : ""} · ${[j.area, j.city].filter(Boolean).join(", ") || (j.workMode === "remote" ? "Remote" : "")} · posted ${date(j.createdAt)}` : undefined}>
@@ -88,7 +89,7 @@ export function AdminJobDetail() {
               </Card>
             </div>
             <div className="stack">
-              <Card title="Money"><LedgerList entries={j.ledger} /></Card>
+              <Card title="Money"><LedgerList entries={j.ledger} country={j.country} /></Card>
               <Card title="Reviews">
                 {j.reviews.length === 0 ? <p className="muted small">None yet.</p> : (
                   <ul className="ledger">
@@ -113,7 +114,7 @@ export function AdminJobDetail() {
 const DECISION: Record<string, string> = { pay_full: "Paid in full", pay_partial: "Part-paid", refund: "Refunded to hirer", cash_paid: "Closed as paid (cash)", cash_unpaid: "Hirer didn't pay (cash)" };
 export function AdminShiftDetail() {
   const { id } = useParams();
-  const { data: s, err } = useRecord<any>(`/v1/admin/shifts/${id}`);
+  const { data: s, err } = useRecord<any>(`/v1/admin/shifts/${id}`), naira = moneyIn(s?.country);
   return (
     <Shell title={s ? `${s.job.title} · day ${s.day}` : "Visit"} back={{ to: s ? `/admin/jobs/${s.job.id}` : "/admin/jobs", label: s ? "Job" : "Jobs" }} err={err} loading={!s}
       sub={s ? `${[s.job.area, s.job.city].filter(Boolean).join(", ") || "Remote"} · ${when(s.scheduledStart)}` : undefined}>
@@ -174,7 +175,7 @@ export function AdminShiftDetail() {
                   </ul>
                 )}
               </Card>
-              <Card title="Money"><LedgerList entries={s.ledger} /></Card>
+              <Card title="Money"><LedgerList entries={s.ledger} country={s.country} /></Card>
               <Card title="History"><HistoryList items={s.history} /></Card>
             </div>
           </div>
@@ -187,7 +188,7 @@ export function AdminShiftDetail() {
 // ------------------------------------------------------------------ Payout
 export function AdminPayoutDetail() {
   const { id } = useParams();
-  const { data: w, err } = useRecord<any>(`/v1/admin/withdrawals/${id}`);
+  const { data: w, err } = useRecord<any>(`/v1/admin/withdrawals/${id}`), naira = moneyIn(w?.country);
   return (
     <Shell title={w ? `Payout ${naira(w.amountKobo)}` : "Payout"} back={{ to: "/admin/payouts", label: "Payouts" }} err={err} loading={!w}
       sub={w ? `${w.user.name ?? fmtPhone(w.user.phone)} · ${when(w.createdAt)}` : undefined}>
@@ -217,7 +218,7 @@ export function AdminPayoutDetail() {
               </Card>
             </div>
             <div className="stack">
-              <Card title="Money"><LedgerList entries={w.ledger} /></Card>
+              <Card title="Money"><LedgerList entries={w.ledger} country={w.country} /></Card>
               <Card title="History"><HistoryList items={w.history} /></Card>
             </div>
           </div>
@@ -240,7 +241,7 @@ function accountLink(p: any): string | null {
 }
 export function AdminLedgerEntry() {
   const { id } = useParams();
-  const { data: e, err } = useRecord<any>(`/v1/admin/ledger/${id}`);
+  const { data: e, err } = useRecord<any>(`/v1/admin/ledger/${id}`), naira = moneyIn(e?.country);
   const ref = e ? (e.refJobId ? `/admin/jobs/${e.refJobId}` : refLink(e.refType, e.refId)) : null;
   return (
     <Shell title={e ? entryLabel(e.kind) : "Ledger entry"} back={{ to: "/admin/payouts", label: "Payouts & ledger" }} err={err} loading={!e}
@@ -265,7 +266,7 @@ export function AdminLedgerEntry() {
                 {e.postings.map((p: any) => (
                   <RowLink key={p.id} to={accountLink(p)}>
                     <div><b>{p.ownerType === "user" ? (p.ownerName ?? "User") : p.ownerType === "platform" ? "Hourpay" : REF_LABEL[p.ownerType] ?? p.ownerType}</b><span className="small muted">{ACCOUNT_LABEL[p.kind] ?? p.kind}{p.ownerType !== "platform" && p.ownerType !== "user" ? ` · ${String(p.ownerId).slice(0, 8)}` : ""}</span></div>
-                    <span className={`mono ${p.amountKobo < 0 ? "danger-text" : "ok-text"}`}>{signedNaira(p.amountKobo)}</span>
+                    <span className={`mono ${p.amountKobo < 0 ? "danger-text" : "ok-text"}`}>{p.amountKobo < 0 ? `−${naira(-p.amountKobo)}` : `+${naira(p.amountKobo)}`}</span>
                   </RowLink>
                 ))}
               </ul>

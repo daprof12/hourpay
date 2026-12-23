@@ -1,5 +1,6 @@
 import type { Db } from "../db.js";
-import { naira } from "../lib/util.js";
+import { money } from "../lib/money.js";
+import { timeZoneOf } from "../lib/countries.js";
 import { closeJob } from "./marketplace.js";
 import { notify } from "./notify.js";
 import { CASH, debtOf } from "./cash.js";
@@ -30,12 +31,12 @@ export async function runUpkeep(db: Db) {
     await notify(db, r.hirerId, r.booked > 0 ? {
       kind: "payment", ref: `closed:${s.id}`, outside: "always",
       title: `Open places closed: "${r.title}"`,
-      body: `It has started, so the ${r.placesClosed} place${r.placesClosed === 1 ? "" : "s"} nobody took ${r.placesClosed === 1 ? "is" : "are"} closed.${r.refundedKobo ? ` ${naira(r.refundedKobo)} is back in your wallet.` : ""} Your booked worker${r.booked === 1 ? "" : "s"} carry on as planned.`,
+      body: `It has started, so the ${r.placesClosed} place${r.placesClosed === 1 ? "" : "s"} nobody took ${r.placesClosed === 1 ? "is" : "are"} closed.${r.refundedKobo ? ` ${money(r.refundedKobo, r.country)} is back in your wallet.` : ""} Your booked worker${r.booked === 1 ? "" : "s"} carry on as planned.`,
       link: "/hire",
     } : {
       kind: "payment", ref: `closed:${s.id}`, outside: "always",
       title: `Nobody took "${r.title}"`,
-      body: `The start time has passed, so we closed it.${r.refundedKobo ? ` ${naira(r.refundedKobo)} is back in your wallet.` : ""} Post it again with a new time, a higher rate, or try Gigs.`,
+      body: `The start time has passed, so we closed it.${r.refundedKobo ? ` ${money(r.refundedKobo, r.country)} is back in your wallet.` : ""} Post it again with a new time, a higher rate, or try Gigs.`,
       link: "/hire",
     });
   }
@@ -50,7 +51,7 @@ export async function runUpkeep(db: Db) {
     await notify(db, r.hirerId, {
       kind: "payment", ref: `closed:${g.id}`, outside: "always",
       title: `No answer on your gig booking`,
-      body: `The worker didn't reply to "${r.title}" in time.${r.refundedKobo ? ` ${naira(r.refundedKobo)} is back in your wallet.` : ""} Other gigs are in Hire → Nearby → Gigs.`,
+      body: `The worker didn't reply to "${r.title}" in time.${r.refundedKobo ? ` ${money(r.refundedKobo, r.country)} is back in your wallet.` : ""} Other gigs are in Hire → Nearby → Gigs.`,
       link: "/hire/workers?view=gigs",
     });
   }
@@ -72,7 +73,7 @@ export async function runUpkeep(db: Db) {
     });
   }
 
-  // 4. Commission owed from cash/transfer jobs: warn before it blocks them (7 days, or the ₦ limit).
+  // 4. Commission owed from cash/transfer jobs: warn before it blocks them (7 days, or the money limit).
   const owing = await db.query(
     `SELECT id FROM users WHERE debt_since IS NOT NULL AND debt_since < now() - make_interval(days => $1)
         AND (debt_reminded_at IS NULL OR debt_reminded_at < debt_since) LIMIT 100`, [CASH.debtDays - DEBT_WARN_DAYS]);
@@ -82,8 +83,8 @@ export async function runUpkeep(db: Db) {
     if (d.owedKobo <= 0 || d.blocked) continue;
     await notify(db, u.id, {
       kind: "payment", ref: `debt:${u.id}:${new Date(d.since!).getTime()}`, outside: "always",
-      title: `${naira(d.owedKobo)} commission due`,
-      body: `From your cash and transfer jobs. Pay it by ${d.dueBy!.toLocaleDateString("en-NG", { day: "numeric", month: "short", timeZone: "Africa/Lagos" })} to keep taking them: transfer to your Hourpay account, or it's taken from your next wallet payment. Wallet jobs aren't affected.`,
+      title: `${money(d.owedKobo, d.country)} commission due`,
+      body: `From your cash and transfer jobs. Pay it by ${d.dueBy!.toLocaleDateString("en-NG", { day: "numeric", month: "short", timeZone: timeZoneOf(d.country) })} to keep taking them: add it to your Hourpay wallet, or it's taken from your next wallet payment. Wallet jobs aren't affected.`,
       link: "/wallet",
     });
   }

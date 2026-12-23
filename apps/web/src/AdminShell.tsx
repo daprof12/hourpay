@@ -1,6 +1,8 @@
 import { createContext, Suspense, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { Link, Navigate, NavLink, useLocation } from "react-router-dom";
-import { api, isLoggedIn } from "./api";
+import { Loading } from "./Loading";
+import { api, getAdminCountry, isLoggedIn, setAdminCountry } from "./api";
+import { useCountries } from "./Country";
 import { useApp } from "./App";
 import { Logo } from "./Logo";
 
@@ -24,6 +26,7 @@ const I = {
   questions: "M9 9a3 3 0 1 1 4 2.8c-.6.3-1 .9-1 1.6V14M12 18h.01M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z",
   training: "M2 9l10-5 10 5-10 5zM6 11v5c3 2 9 2 12 0v-5",
   money: "M3 6h18v13H3zM16 12h2M3 10h18",
+  globe: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3c2.5 2.5 4 5.600 4 9s-1.500 6.500-4 9c-2.500-2.500-4-5.600-4-9s1.500-6.500 4-9z",
   pin: "M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21zM12 12a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z",
   crm: "M3 5h18M3 12h18M3 19h18M7 5v14",
   social: "M18 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 22a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM8.6 13.5l6.8 4M15.4 6.5l-6.8 4",
@@ -33,7 +36,7 @@ const I = {
 
 type Item = { to: string; label: string; icon: string; badge?: (c: Counts) => number; urgent?: (c: Counts) => boolean };
 export const ADMIN_NAV: { title: string; items: Item[] }[] = [
-  { title: "", items: [{ to: "/admin", label: "Overview", icon: I.overview }, { to: "/admin/locations", label: "Locations", icon: I.pin }] },
+  { title: "", items: [{ to: "/admin", label: "Overview", icon: I.overview }, { to: "/admin/countries", label: "Countries", icon: I.globe }, { to: "/admin/locations", label: "Locations", icon: I.pin }] },
   { title: "People", items: [
     { to: "/admin/users", label: "Users", icon: I.users },
     { to: "/admin/businesses", label: "Businesses", icon: I.business, badge: (c) => c.businesses_pending },
@@ -64,13 +67,23 @@ export const ADMIN_NAV: { title: string; items: Item[] }[] = [
   ] },
 ];
 
+/** Pages about Hourpay as a whole: the country filter doesn't change what they show. */
+const EVERYWHERE = /^\/admin\/(countries|skills|questions|audit|social|crm)(\/|$)/;
+
 /** The admin area: its own layout and navigation, separate from the worker/hirer app and its bottom bar. */
 export function AdminShell({ children }: { children: ReactNode }) {
   const { me, logout } = useApp();
   const [counts, setCounts] = useState<Counts | null>(null);
   const [open, setOpen] = useState(false);
   const { pathname } = useLocation();
-  const refresh = useCallback(() => { api<{ counts: Counts }>("GET", "/v1/admin/overview").then((o) => setCounts(o.counts)).catch(() => {}); }, []);
+  // One filter for the whole console: api() adds it to every admin read, and changing it reloads the page being shown.
+  const [country, setCountry] = useState(getAdminCountry);
+  const [elsewhere, setElsewhere] = useState(0); // urgent safety alerts the filter is hiding
+  const list = useCountries()?.countries;
+  const pick = useCallback((code: string) => { setAdminCountry(code); setCountry(code); }, []);
+  const refresh = useCallback(() => {
+    api<{ counts: Counts; urgentElsewhere: number }>("GET", "/v1/admin/overview").then((o) => { if (getAdminCountry() !== country) return; setCounts(o.counts); setElsewhere(o.urgentElsewhere); }).catch(() => {});
+  }, [country]);
   useEffect(() => {
     if (me?.role !== "admin") return;
     refresh();
@@ -84,7 +97,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
   }, []);
 
   if (!isLoggedIn()) return <Navigate to="/login" replace />;
-  if (!me) return <div className="center muted">Loading…</div>;
+  if (!me) return <Loading as="page" />;
   if (me.role !== "admin") {
     return (
       <div className="center"><div className="stack center-text"><h1>Admins only</h1><p className="muted">This area is for Hourpay staff.</p><Link className="btn primary" to="/jobs">Go to Hourpay</Link></div></div>
@@ -102,6 +115,11 @@ export function AdminShell({ children }: { children: ReactNode }) {
           </button>
           <Link to="/admin" className="logo plain" aria-label="Hourpay admin"><Logo height={24} tone="inverse" /> <span className="admin-tag">Admin</span></Link>
           <div className="admin-top-right">
+            <select className="input admin-country" aria-label="Country" value={country} onChange={(e) => pick(e.target.value)}>
+              <option value="">All countries</option>
+              {country && !list && <option value={country}>{country}</option>}
+              {list?.map((c) => <option key={c.code} value={c.code}>{c.name}</option>)}
+            </select>
             <span className="small muted admin-who">{me.name ?? me.phone}</span>
             <Link className="btn ghost sm on-dark" to="/jobs">Open app</Link>
           </div>
@@ -127,7 +145,15 @@ export function AdminShell({ children }: { children: ReactNode }) {
           </div>
         </nav>
         {open && <div className="admin-scrim" onClick={() => setOpen(false)} aria-hidden="true" />}
-        <main className="admin-main"><Suspense fallback={<p className="muted" role="status">Loading…</p>}>{children}</Suspense></main>
+        <main className="admin-main">
+          {country && (
+            <p className="banner info small row-between admin-scope">
+              <span>{EVERYWHERE.test(pathname) ? "This page covers every country." : pathname.startsWith("/admin/payouts") ? "Withdrawals and totals below are for this country, in its own currency. The ledger check covers every country." : <>Showing <b>{list?.find((c) => c.code === country)?.name ?? country}</b> only.</>}
+                {elsewhere > 0 && <b className="danger-text"> {elsewhere} urgent safety alert{elsewhere === 1 ? "" : "s"} in other countries.</b>}</span>
+              <button className="link-btn" onClick={() => pick("")}>Show all countries</button>
+            </p>
+          )}
+          <Suspense key={country} fallback={<Loading as="clock" />}>{children}</Suspense></main>
       </div>
     </CountsCtx.Provider>
   );

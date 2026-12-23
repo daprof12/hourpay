@@ -1,7 +1,8 @@
+import { Loading } from "../Loading";
 import { AvailabilityCard } from "../Availability";
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { api, ApiError, naira } from "../api";
+import { amountText, api, ApiError, koboOf, naira, symbolOf } from "../api";
 import { useApp } from "../App";
 import { BackButton } from "../Back";
 import { disablePush, enablePush, pushState, type PushState } from "../push";
@@ -15,7 +16,7 @@ interface Prefs {
 interface PrefsView extends Prefs { pushDevices: number; jobAlertsPerHour: number; skills: { category: string; name: string; rateKobo: number; radiusKm: number }[] }
 
 const CHANNEL: Record<string, string> = { sms: "SMS", whatsapp: "WhatsApp", push: "push", chat: "chat" };
-const ICON: Record<string, string> = { job_alert: "🔔", auto_applied: "⚡", offer: "🤝", booked: "✅", message: "💬", payment: "₦", safety: "🛡" };
+const ICON: Record<string, string> = { job_alert: "🔔", auto_applied: "⚡", offer: "🤝", booked: "✅", message: "💬", payment: "💳", safety: "🛡" };
 const ping = () => window.dispatchEvent(new Event("hp:inbox"));
 
 export function Notifications() {
@@ -38,7 +39,7 @@ export function Notifications() {
           <Link className="btn secondary sm" to="/me?tab=notifications">Settings</Link>
         </div>
       </div>
-      {!items && <div className="skeleton-list"><div /><div /></div>}
+      {!items && <Loading as="list" n={5} />}
       {items?.length === 0 && <div className="empty"><h3>Nothing yet</h3><p className="muted">Job alerts, offers, bookings, messages and payments show up here.</p></div>}
       <div className="notif-list">
         {items?.map((n) => (
@@ -81,7 +82,7 @@ export function AlertSettings({ inline = false }: { inline?: boolean }) {
     api<PrefsView>("GET", "/v1/me/alert-prefs").then((r) => { setP(r); setSaved(JSON.stringify(strip(r))); setMinRate(r.autoMinRateKobo ? String(r.autoMinRateKobo / 100) : ""); });
     pushState().then(setPush);
   }, []);
-  if (!p) return <section>{!inline && <BackButton to="/me" />}<p className="muted">Loading…</p></section>;
+  if (!p) return <section>{!inline && <BackButton to="/me" />}<Loading as="form" /></section>;
   const set = (k: Partial<Prefs>) => setP({ ...p, ...k });
   const dirty = JSON.stringify(strip(p)) !== saved;
   const lowestSkillRate = p.skills.length ? Math.min(...p.skills.map((s) => s.rateKobo)) : null;
@@ -89,7 +90,7 @@ export function AlertSettings({ inline = false }: { inline?: boolean }) {
   async function save() {
     setBusy(true);
     try {
-      const body = { ...strip(p!), autoMinRateKobo: minRate ? Math.round(Number(minRate) * 100) : null };
+      const body = { ...strip(p!), autoMinRateKobo: minRate ? koboOf(minRate) : null };
       const r = await api<Prefs>("PUT", "/v1/me/alert-prefs", body);
       setP({ ...p!, ...r });
       setSaved(JSON.stringify(strip({ ...p!, ...r })));
@@ -132,7 +133,7 @@ export function AlertSettings({ inline = false }: { inline?: boolean }) {
           <label className="stack-sm"><span className="field-label">until</span>
             <select className="input" value={p.quietEnd} onChange={(e) => set({ quietEnd: Number(e.target.value) })}>{hours.map((h) => <option key={h} value={h}>{hh(h)}</option>)}</select></label>
         </div>
-        <p className="muted small">{p.quietStart === p.quietEnd ? "No quiet hours: alerts can come any time." : `No push, SMS or WhatsApp between ${hh(p.quietStart)} and ${hh(p.quietEnd)} (Lagos time). Payments and safety alerts still come.`} At most {p.jobAlertsPerHour} job alerts an hour.</p>
+        <p className="muted small">{p.quietStart === p.quietEnd ? "No quiet hours: alerts can come any time." : `No push, SMS or WhatsApp between ${hh(p.quietStart)} and ${hh(p.quietEnd)} (${me?.country.name ?? "Nigeria"} time). Payments and safety alerts still come.`} At most {p.jobAlertsPerHour} job alerts an hour.</p>
       </div>
 
       <div className="card stack">
@@ -146,9 +147,9 @@ export function AlertSettings({ inline = false }: { inline?: boolean }) {
             {p.autoApply && (
               <div className="stack">
                 <label className="stack-sm">
-                  <span className="field-label">Only jobs paying at least (₦ per hour)</span>
-                  <input inputMode="numeric" className="input mono" placeholder={lowestSkillRate ? `Your skill rate (from ${naira(lowestSkillRate)})` : "Your skill rate"} value={minRate}
-                    onChange={(e) => setMinRate(e.target.value.replace(/\D/g, "").slice(0, 7))} />
+                  <span className="field-label">Only jobs paying at least ({symbolOf()} per hour)</span>
+                  <input inputMode="decimal" className="input mono" placeholder={lowestSkillRate ? `Your skill rate (from ${naira(lowestSkillRate)})` : "Your skill rate"} value={minRate}
+                    onChange={(e) => setMinRate(amountText(e.target.value))} />
                   <span className="muted small">Leave empty to use the rate on each skill. Fixed-price jobs are compared per expected hour.</span>
                 </label>
                 <label className="stack-sm">

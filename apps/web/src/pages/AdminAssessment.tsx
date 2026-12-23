@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Loading } from "../Loading";
 import { api, ApiError, when } from "../api";
 import { OnlineReview, PracticalReview, type Review } from "./Grow";
 import { UserLink } from "./AdminOps";
@@ -25,7 +26,7 @@ export function AssessmentSheet({ id, onClose }: { id: string; onClose: () => vo
           <h2>{r ? `${r.categoryName} assessment` : "Assessment"}</h2>
           <button className="btn ghost sm" onClick={onClose}>Close</button>
         </div>
-        {!r && <p className={err ? "err" : "muted"}>{err || "Loading…"}</p>}
+        {!r && (err ? <p className="err">{err}</p> : <Loading as="detail" />)}
         {r && (
           <>
             <p className="small">

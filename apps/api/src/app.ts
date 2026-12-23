@@ -29,6 +29,7 @@ import { insightsRoutes } from "./modules/insights.js";
 import { profileShareRoutes } from "./modules/profiles.js";
 import { adminRoutes } from "./modules/admin.js";
 import { adminOpsRoutes } from "./modules/admin-ops.js";
+import { countryRoutes } from "./modules/countries.js";
 import { settingsRoutes } from "./modules/settings.js";
 import { adminDetailRoutes } from "./modules/admin-detail.js";
 import { adminLocationRoutes } from "./modules/admin-locations.js";
@@ -154,6 +155,7 @@ export async function buildApp(db: Db, opts: { logger?: boolean; livenessProvide
   adminRoutes(app, db);
   adminOpsRoutes(app, db);
   settingsRoutes(app, db);
+  countryRoutes(app, db);
   adminDetailRoutes(app, db);
   adminLocationRoutes(app, db);
   readinessRoutes(app);

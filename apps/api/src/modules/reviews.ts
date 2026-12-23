@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { feesOf, JOB_FEES } from "../lib/fees.js";
 import { z } from "zod";
 import type { Db, Q } from "../db.js";
-import { conflict, forbidden, notFound } from "../lib/util.js";
+import { conflict, forbidden, notFound, PHONE_TEXT } from "../lib/util.js";
 import { requireAdmin, requireUser } from "./auth.js";
 import { shortName } from "./locations.js";
 import { shiftAmounts } from "./work.js";
@@ -25,7 +25,7 @@ export const OPEN_SHIFT = ["scheduled", "arrived", "in_progress", "awaiting_appr
 /** A booking can be reviewed once it's over and at least one day was paid (not after day 1 of a 3-day job). */
 export const reviewable = (shifts: { status: string }[]) =>
   shifts.some((s) => s.status === "approved") && !shifts.some((s) => OPEN_SHIFT.includes(s.status));
-const PHONE = /(\+?234[\s-]?|0)[789][01](?:[\s-]?\d){8}/g;
+const PHONE = PHONE_TEXT;
 const n = (v: unknown) => Number(v ?? 0);
 const round1 = (x: number) => Math.round(x * 10) / 10;
 

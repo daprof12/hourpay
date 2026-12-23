@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { api, ApiError, naira } from "../api";
+import { Loading } from "../Loading";
+import { api, ApiError, getAdminCountry, naira, RegionWord, regionWord } from "../api";
 import { useCategories } from "../Skills";
 import { AdminPage } from "./AdminOps";
 import { PlaceFilter } from "./adminLinks";
@@ -64,25 +65,25 @@ export function AdminLocations() {
     const csv = rows.map((cols) => cols.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(",")).join("\n");
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
-    a.download = `hourpay-locations-${[state, city, category].filter(Boolean).join("-") || "nigeria"}-${period === "all" ? "all-time" : `${period}d`}.csv`.toLowerCase().replace(/\s+/g, "-");
+    a.download = `hourpay-locations-${[state, city, category].filter(Boolean).join("-") || (getAdminCountry() || "all")}-${period === "all" ? "all-time" : `${period}d`}.csv`.toLowerCase().replace(/\s+/g, "-");
     a.click();
     URL.revokeObjectURL(a.href);
   }
 
   const t = r?.totals;
-  const placeLabel = city ? `${city}, ${state}` : state || "Nigeria";
+  const placeLabel = city ? `${city}, ${state}` : state || (getAdminCountry() ? "this country" : "all countries");
   const hard = r?.rows.filter((x) => x.key !== REMOTE && x.live > 0 && (x.workersPerLiveJob ?? 0) < 2) ?? [];
   const idle = r?.rows.filter((x) => x.key !== REMOTE && x.workers >= 5 && x.jobs === 0) ?? [];
 
   return (
-    <AdminPage title="Locations" sub={state ? `People, jobs and money in ${placeLabel}.` : "People, jobs and money by state. Pick a state to see its cities."}
-      back={state ? { to: city ? `/admin/locations?state=${encodeURIComponent(state)}&period=${period}` : `/admin/locations?period=${period}`, label: city ? state : "All states" } : undefined}
+    <AdminPage title="Locations" sub={state ? `People, jobs and money in ${placeLabel}.` : `People, jobs and money by ${regionWord()}. Pick a ${regionWord()} to see its cities.`}
+      back={state ? { to: city ? `/admin/locations?state=${encodeURIComponent(state)}&period=${period}` : `/admin/locations?period=${period}`, label: city ? state : `All ${regionWord()}s` } : undefined}
       actions={<button className="btn secondary sm" onClick={downloadCsv} disabled={!r}>Download CSV</button>}>
       <div className="row wrap">
         <div className="seg nocap" role="group" aria-label="Period">
           {PERIODS.map(([v, l]) => <button key={v} aria-pressed={period === v} onClick={() => set({ period: v })}>{l}</button>)}
         </div>
-        <PlaceFilter state={state} city={city} onChange={(st, c) => set({ state: st, city: c })} allLabel="All of Nigeria" />
+        <PlaceFilter state={state} city={city} onChange={(st, c) => set({ state: st, city: c })} />
         <select className="input auto" value={category} onChange={(e) => set({ category: e.target.value })} aria-label="Skill">
           <option value="">All skills</option>
           {cats.filter((c) => c.slug !== "custom").map((c) => <option key={c.slug} value={c.slug}>{c.name}</option>)}
@@ -90,7 +91,7 @@ export function AdminLocations() {
       </div>
 
       {err && <p className="err" role="alert">{err}</p>}
-      {!r && !err && <p className="muted">Loading…</p>}
+      {!r && !err && <Loading as="list" />}
       {r && t && (
         <>
           <div className="tile-grid">
@@ -124,7 +125,7 @@ export function AdminLocations() {
           <div className="table-wrap card flush">
             <table className="admin-table">
               <thead><tr>
-                <th>{r.level === "state" ? "State" : "City"}</th><th className="num">Users</th><th className="num">New</th><th className="num">Workers</th><th className="num">Vetted</th>
+                <th>{r.level === "state" ? RegionWord() : "City"}</th><th className="num">Users</th><th className="num">New</th><th className="num">Workers</th><th className="num">Vetted</th>
                 <th className="num">Hirers</th><th className="num">Jobs</th><th className="num">Open</th><th className="num">Filled</th><th className="num" title="Workers for each open job">Workers / open job</th>
                 <th className="num">Avg rate</th><th className="num">Work paid</th><th className="num">Safety</th><th className="num">Disputes</th>
               </tr></thead>

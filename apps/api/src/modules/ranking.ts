@@ -1,5 +1,6 @@
 import type { Q } from "../db.js";
 import { config } from "../config.js";
+import type { Weights } from "../lib/rules.js";
 
 /**
  * How Hourpay orders things, in one place (docs/20-online-gigs-and-matching.md explains each choice):
@@ -59,19 +60,21 @@ const km = (m: number) => (m < 1000 ? "Under 1 km away" : `${(m / 1000).toFixed(
 export function feedScore(x: {
   mine: boolean; remote: boolean; distanceM?: number; radiusKm: number; payPerHourKobo: number; myRateKobo?: number;
   hirerTrust: number; creator: CreatorLevel["level"]; ageH: number; vettedOnlyBlocked: boolean; trainedByHirer: boolean; remoteSkill: boolean;
+  /** How much distance, trust and pay count in this country (Admin → Settings). */
+  weights?: Weights;
   /** Set when the worker is already booked at that time: they can't take it, so it sinks, with the reason first. */
   clash?: string;
 }) {
-  const reasons: string[] = [];
+  const reasons: string[] = [], w = x.weights ?? config.matching;
   let s = 0;
   if (x.mine) { s += 35; reasons.push("In your skills"); }
   if (x.remote) { s += x.remoteSkill ? 15 : 4; reasons.push("Remote: work from anywhere"); }
   else if (x.distanceM !== undefined) {
-    s += Math.max(0, 1 - x.distanceM / Math.max(1000, x.radiusKm * 1000)) * 20;
+    s += Math.max(0, 1 - x.distanceM / Math.max(1000, x.radiusKm * 1000)) * 20 * w.distancePct / 100;
     reasons.push(km(x.distanceM));
   }
-  if (x.myRateKobo && x.payPerHourKobo >= x.myRateKobo) { s += 10; reasons.push("Pays your rate or more"); }
-  s += (Math.min(100, Math.max(0, x.hirerTrust)) / 100) * 15;
+  if (x.myRateKobo && x.payPerHourKobo >= x.myRateKobo) { s += 10 * w.payPct / 100; reasons.push("Pays your rate or more"); }
+  s += (Math.min(100, Math.max(0, x.hirerTrust)) / 100) * 15 * w.trustPct / 100;
   if (x.hirerTrust >= 70) reasons.push("Trusted hirer");
   if (x.creator) { s += CREATOR_POINTS[x.creator]; reasons.push(`${x.creator[0].toUpperCase()}${x.creator.slice(1)} job creator`); }
   if (x.ageH < 24) { s += 5; reasons.push("New today"); }
@@ -90,10 +93,12 @@ export function feedScore(x: {
 export function offerFit(x: {
   trust: number; vetted: boolean; rating: number | null; reviews: number; jobsDone: number; workedForYou: number;
   trainedByYou: boolean; distanceM?: number; remote: boolean; overPostedPct: number; categoryName: string;
+  /** This country's rules (Admin → Settings). */
+  rules?: Weights & { firstJobBoost: number };
 }) {
-  const reasons: string[] = [];
-  let s = (Math.min(100, Math.max(0, x.trust)) / 100) * 35;
-  if (x.vetted) { s += 15; reasons.push(`Vetted in ${x.categoryName.toLowerCase()}`); }
+  const reasons: string[] = [], w = x.rules ?? config.matching;
+  let s = (Math.min(100, Math.max(0, x.trust)) / 100) * 35 * w.trustPct / 100;
+  if (x.vetted) { s += 15 * w.vettedPct / 100; reasons.push(`Vetted in ${x.categoryName.toLowerCase()}`); }
   if (x.workedForYou > 0) { s += 10; reasons.push(x.workedForYou === 1 ? "Worked for you before" : `Worked for you ${x.workedForYou} times`); }
   if (x.trainedByYou) { s += 5; reasons.push("Trained in your programme"); }
   if (x.rating !== null && x.reviews > 0) {
@@ -102,11 +107,11 @@ export function offerFit(x: {
   }
   s += Math.min(10, x.jobsDone / 2);
   if (x.jobsDone >= 5) reasons.push(`${x.jobsDone} jobs done`);
-  if (!x.remote && x.distanceM !== undefined) { s += Math.max(0, 1 - x.distanceM / 20_000) * 10; if (x.distanceM < 5000) reasons.push(km(x.distanceM)); }
+  if (!x.remote && x.distanceM !== undefined) { s += Math.max(0, 1 - x.distanceM / 20_000) * 10 * w.distancePct / 100; if (x.distanceM < 5000) reasons.push(km(x.distanceM)); }
   if (x.remote) s += 5;
-  if (x.overPostedPct > 0) s -= Math.min(10, x.overPostedPct * 50);
+  if (x.overPostedPct > 0) s -= Math.min(10, x.overPostedPct * 50) * w.payPct / 100;
   // A first job is the hardest to land: a small lift (Admin → Settings) and a reason the hirer sees.
-  if (x.jobsDone === 0) { s += config.matching.firstJobBoost; reasons.push("New on Hourpay: give them a first job"); }
+  if (x.jobsDone === 0) { s += w.firstJobBoost; reasons.push("New on Hourpay: give them a first job"); }
   return { score: Math.round(Math.max(0, Math.min(100, s))), reasons: reasons.slice(0, 3) };
 }
 

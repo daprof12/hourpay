@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import { Loading } from "../Loading";
 import { BackButton } from "../Back";
-import { api, ApiError, naira, isLoggedIn } from "../api";
+import { api, ApiError, isLoggedIn, moneyIn, naira } from "../api";
 import { useApp } from "../App";
 import { LevelStamp, TrustChip, type TrustChipData } from "../Trust";
 import { StarRow, Stars } from "../Stars";
@@ -19,6 +20,7 @@ interface WorkDone {
 }
 interface MyProfile { handle: string; headline: string | null; bio: string | null; profilePublic: boolean; showFullName: boolean; showEarnings: boolean; sharePath: string; portfolio: Summary }
 interface PublicProfileData {
+  country: string;
   handle: string; name: string; avatarUrl?: string | null; headline: string | null; bio: string | null; verified: boolean; level: number; verifiedPlus: boolean; trust: (TrustChipData & { rating: number | null; reviews: number }) | null; city: string | null; state: string | null; memberSince: string;
   skills: { category: string; name: string; rateKobo: number; vetted: boolean; vettedUntil: string | null; jobs: number; rating: number | null }[];
   portfolio: { summary: Summary; jobs: WorkDone[] };
@@ -27,6 +29,7 @@ interface PublicProfileData {
   businesses: { id: string; name: string }[];
 }
 interface PublicBusinessData {
+  country: string;
   id: string; name: string; about: string | null; website: string | null; city: string; state: string; address: string; cacRegistered: boolean; verifiedSince: string | null;
   offersTraining: boolean; offersAssessment: boolean; assessmentTrades: string[];
   programs: { id: string; title: string; description: string; mode: string; durationWeeks: number; priceKobo: number; categoryName: string; seatsLeft: number | null }[];
@@ -54,7 +57,7 @@ export function ProfileEditor() {
   const [f, setF] = useState({ handle: "", headline: "", bio: "" });
   const load = () => api<MyProfile>("GET", "/v1/me/profile").then((x) => { setP(x); setF({ handle: x.handle, headline: x.headline ?? "", bio: x.bio ?? "" }); });
   useEffect(() => { load(); }, []);
-  if (!me || !p) return <div className="card"><p className="muted">Loading profile…</p></div>;
+  if (!me || !p) return <div className="card"><Loading as="form" /></div>;
   const url = `${location.origin}/p/${f.handle || p.handle}`;
 
   /** Each field saves on its own when you leave it; there is no Save button. */
@@ -123,7 +126,8 @@ export function ProfileEditor() {
 }
 
 /** The track record shown on a public profile: totals, the rating spread and every paid job with the hirer's review. */
-function EarnedPortfolio({ summary: s, jobs }: { summary: Summary; jobs: WorkDone[] }) {
+function EarnedPortfolio({ summary: s, jobs, country }: { summary: Summary; jobs: WorkDone[]; country: string }) {
+  const naira = moneyIn(country);
   if (s.jobsDone === 0) {
     return <section className="card"><h2>Work on Hourpay</h2><p className="muted small">No completed jobs yet. Jobs and reviews appear here as they're paid.</p></section>;
   }
@@ -179,7 +183,7 @@ export function PublicFrame({ children, cta }: { children: React.ReactNode; cta:
         <Link className="btn primary sm" to={isLoggedIn() ? "/" : "/login"}>{isLoggedIn() ? "Open app" : cta}</Link>
       </header>
       <main className="public-main"><BackButton to="/" onlyWithHistory />{children}</main>
-      <footer className="fine center-text">Hourpay verifies identity with NIN and a live face check. Vetted badges mean the person passed Hourpay's skills assessment for that trade.</footer>
+      <footer className="fine center-text">Hourpay verifies identity with a national ID and a live face check. Vetted badges mean the person passed Hourpay's skills assessment for that trade.</footer>
     </div>
   );
 }
@@ -192,7 +196,7 @@ export function PublicProfile() {
   useEffect(() => { api<PublicProfileData>("GET", `/v1/public/profiles/${handle}`).then(setP).catch(() => setMissing(true)); }, [handle]);
   useEffect(() => { if (p) document.title = `${p.name}${p.headline ? ` · ${p.headline}` : ""} | Hourpay`; return () => { document.title = "Hourpay"; }; }, [p]);
   if (missing) return <PublicFrame cta="Join Hourpay"><div className="empty"><h3>Profile not found</h3><p className="muted">The link may be wrong, or this person has made their profile private.</p></div></PublicFrame>;
-  if (!p) return <PublicFrame cta="Join Hourpay"><p className="muted">Loading…</p></PublicFrame>;
+  if (!p) return <PublicFrame cta="Join Hourpay"><Loading as="detail" /></PublicFrame>;
   const anyVetted = p.skills.some((s) => s.vetted);
   return (
     <PublicFrame cta="Hire on Hourpay">
@@ -225,14 +229,14 @@ export function PublicProfile() {
               <li key={s.category}>
                 <div><span><b>{s.name}</b> {s.vetted && <span className="stamp vetted" title={s.vettedUntil ? `Valid until ${new Date(s.vettedUntil).toLocaleDateString("en-NG")}` : undefined}>Vetted</span>}</span>
                   <span className="small muted">{s.jobs ? <>{s.jobs} job{s.jobs === 1 ? "" : "s"}{s.rating != null ? <> · ★ {s.rating.toFixed(1)}</> : ""}</> : "No jobs yet"}</span></div>
-                <span className="mono">{naira(s.rateKobo, { perHour: true })}</span>
+                <span className="mono">{naira(s.rateKobo, { perHour: true, country: p.country })}</span>
               </li>
             ))}
           </ul>
         </section>
       )}
 
-      {(p.skills.length > 0 || p.portfolio.summary.jobsDone > 0) && <EarnedPortfolio {...p.portfolio} />}
+      {(p.skills.length > 0 || p.portfolio.summary.jobsDone > 0) && <EarnedPortfolio {...p.portfolio} country={p.country} />}
       {p.asHirer.hires > 0 && (
         <section className="card stack-tight">
           <h2>As a hirer</h2>
@@ -264,7 +268,7 @@ export function PublicBusiness() {
   useEffect(() => { api<PublicBusinessData>("GET", `/v1/public/businesses/${id}`).then(setB).catch(() => setMissing(true)); }, [id]);
   useEffect(() => { if (b) document.title = `${b.name} | Hourpay`; return () => { document.title = "Hourpay"; }; }, [b]);
   if (missing) return <PublicFrame cta="Join Hourpay"><div className="empty"><h3>Business not found</h3><p className="muted">It may not be verified yet.</p></div></PublicFrame>;
-  if (!b) return <PublicFrame cta="Join Hourpay"><p className="muted">Loading…</p></PublicFrame>;
+  if (!b) return <PublicFrame cta="Join Hourpay"><Loading as="detail" /></PublicFrame>;
   return (
     <PublicFrame cta="Join Hourpay">
       <section className="profile-hero card">
@@ -273,7 +277,7 @@ export function PublicBusiness() {
           <h1>{b.name}</h1>
           <p className="small muted">{b.address}, {b.city}, {b.state}</p>
           <div className="chips">
-            <span className="stamp verified">CAC verified</span>
+            <span className="stamp verified">Registration checked</span>
             {b.offersTraining && <span className="chip">Training</span>}
             {b.offersAssessment && <span className="chip">Assessment centre</span>}
           </div>
@@ -292,7 +296,7 @@ export function PublicBusiness() {
           <h2>Courses</h2>
           {b.programs.map((p) => (
             <article key={p.id} className="card stack program">
-              <div className="row-between"><div><p className="overline">{p.categoryName}</p><h3>{p.title}</h3></div><div className="mono strong">{p.priceKobo ? naira(p.priceKobo) : "Free"}</div></div>
+              <div className="row-between"><div><p className="overline">{p.categoryName}</p><h3>{p.title}</h3></div><div className="mono strong">{p.priceKobo ? naira(p.priceKobo, { country: b.country }) : "Free"}</div></div>
               <p className="small muted">{PROGRAM_MODE[p.mode]} · {p.durationWeeks} weeks{p.seatsLeft !== null ? ` · ${p.seatsLeft} seats left` : ""}</p>
               <p className="small">{p.description}</p>
               <Link className="btn primary" to={isLoggedIn() ? "/grow?tab=learn" : "/login"}>Enrol on Hourpay</Link>

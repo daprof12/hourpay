@@ -2,7 +2,8 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { Db, Q } from "../db.js";
 import { ApiError, bad, haversineM } from "../lib/util.js";
-import { DEFAULT_PREFS, NG_LOCATIONS, findCity, inAreas, isState, nearestPlace, type Area, type LocationPrefs } from "../lib/ngLocations.js";
+import { DEFAULT_PREFS, findCity, locationsOf, inAreas, isState, nearestPlace, type Area, type LocationPrefs } from "../lib/ngLocations.js";
+import { browseCountry, countryName, countryOf, hasPlaces, HOME } from "../lib/countries.js";
 import { requireUser } from "./auth.js";
 import { ensureHandle } from "./profiles.js";
 import { trustFor } from "./trust.js";
@@ -21,10 +22,10 @@ const SearchQuery = z.object({
   radiusKm: z.coerce.number().int().min(1).max(100).optional(),
 });
 
-function validateAreas(areas: Area[]): Area[] {
+function validateAreas(areas: Area[], country: string): Area[] {
   const seen = new Set<string>();
   return areas.filter((a) => {
-    if (!isState(a.state)) throw bad(`Unknown state: ${a.state}`);
+    if (!isState(a.state, country)) throw bad(isState(a.state) ? `${a.state} isn't in ${countryName(country)}. Choose places in your own country` : `Unknown state: ${a.state}`);
     if (a.city && !findCity(a.state, a.city)) throw bad(`Unknown city in ${a.state}: ${a.city}`);
     const k = `${a.state}|${a.city ?? "*"}`;
     return !seen.has(k) && seen.add(k);
@@ -68,12 +69,13 @@ export async function resolveSearch(db: Db, userId: string, query: unknown) {
 const round3 = (n: number) => Math.round(n * 1000) / 1000;
 
 export function locationRoutes(app: FastifyInstance, db: Db) {
-  app.get("/v1/locations", async () => NG_LOCATIONS.map((s) => ({ state: s.state, cities: s.cities.map((c) => c.name) })));
+  // ?country= picks the country (Nigeria without it, for older app versions).
+  app.get("/v1/locations", async (req) => locationsOf(String((req.query as any)?.country ?? HOME).toUpperCase()).map((s) => ({ state: s.state, cities: s.cities.map((c) => c.name) })));
 
   app.get("/v1/locations/resolve", async (req) => {
     const { lat, lng } = z.object({ lat: z.coerce.number(), lng: z.coerce.number() }).parse(req.query);
     const n = nearestPlace(lat, lng);
-    // Outside Nigeria (or far from any known city) we still answer, but flag it.
+    // Outside the countries we know (or far from any known city) we still answer, but flag it.
     return { ...n, approximate: n.distanceM > 40_000 };
   });
 
@@ -84,7 +86,7 @@ export function locationRoutes(app: FastifyInstance, db: Db) {
 
   app.put("/v1/me/location-prefs", { preHandler: requireUser }, async (req) => {
     const b = PrefsSchema.parse(req.body);
-    const areas = validateAreas(b.areas);
+    const areas = validateAreas(b.areas, await countryOf(db, req.user!.id));
     if (b.mode === "areas" && areas.length === 0) throw bad("Choose at least one state or city");
     const prefs: LocationPrefs = { mode: b.mode, radiusKm: b.radiusKm, areas };
     await db.query(`UPDATE users SET location_prefs=$2::jsonb, place_at=NULL WHERE id=$1`, [req.user!.id, JSON.stringify(prefs)]);
@@ -94,7 +96,9 @@ export function locationRoutes(app: FastifyInstance, db: Db) {
   // Hirer side: verified workers in a trade who are near the hirer, or based in / willing to work in the chosen areas.
   app.get("/v1/workers/nearby", { preHandler: requireUser }, async (req) => {
     const { category, vettedOnly } = z.object({ category: z.string().optional(), vettedOnly: z.enum(["true", "false"]).optional() }).parse(req.query ?? {});
-    const s = await resolveSearch(db, req.user!.id, req.query);
+    const { country, abroad } = await browseCountry(db, req.user!.id, (req.query as any)?.country);
+    const local = !abroad && hasPlaces(country);
+    const s = local ? await resolveSearch(db, req.user!.id, req.query) : null; // looking at another country: everyone there, no distances
     const rows = await db.query(
       `SELECT ws.user_id, ws.category, ws.rate_kobo, ws.vetted_until, ws.lat AS skill_lat, ws.lng AS skill_lng, c.name AS category_name,
               u.name, u.handle, u.profile_public, u.kyc_level, u.avatar_at, u.base_lat, u.base_lng, u.location_prefs,
@@ -105,18 +109,18 @@ export function locationRoutes(app: FastifyInstance, db: Db) {
               (SELECT avg(r.rating)::float FROM reviews r WHERE r.reviewee_id=u.id AND r.direction='hirer_to_worker' AND NOT r.hidden) AS rating,
               (SELECT count(*)::int FROM reviews r WHERE r.reviewee_id=u.id AND r.direction='hirer_to_worker' AND NOT r.hidden) AS reviews
          FROM worker_skills ws JOIN users u ON u.id=ws.user_id JOIN categories c ON c.slug=ws.category
-        WHERE u.kyc_level >= 1 AND u.status='active' AND u.id <> $1 ${vettedOnly === "true" ? "AND ws.vetted_until > now()" : ""} ${category ? "AND ws.category = $2" : ""}`,
-      category ? [req.user!.id, category] : [req.user!.id],
+        WHERE u.kyc_level >= 1 AND u.status='active' AND u.id <> $1 AND u.country=$2 ${vettedOnly === "true" ? "AND ws.vetted_until > now()" : ""} ${category ? "AND ws.category = $3" : ""}`,
+      category ? [req.user!.id, country, category] : [req.user!.id, country],
     );
     const out = [];
     for (const r of rows) {
       const lat = r.base_lat ?? r.skill_lat;
       const lng = r.base_lng ?? r.skill_lng;
-      const place = nearestPlace(lat, lng);
-      let m = s.matches(lat, lng, place);
+      const place = hasPlaces(country) ? nearestPlace(lat, lng, country) : { state: "", city: "" };
+      let m: { d: number | undefined } | null = s ? s.matches(lat, lng, place) : { d: undefined };
       // A worker who chose to take jobs in the hirer's areas also counts, even if their base is elsewhere.
       const wAreas: Area[] = r.location_prefs?.mode === "areas" ? r.location_prefs.areas ?? [] : [];
-      if (!m && wAreas.length) {
+      if (s && !m && wAreas.length) {
         const coversHirer =
           s.mode === "areas"
             ? wAreas.some((a) => inAreas(s.areas, { state: a.state, city: a.city ?? "" }) || s.areas.some((h) => h.state === a.state && !a.city))
@@ -151,7 +155,7 @@ export function locationRoutes(app: FastifyInstance, db: Db) {
     }
     // Vetted first, then nearest, then cheapest.
     out.sort((a, b) => Number(b.vetted) - Number(a.vetted) || (a.distanceM ?? 1e12) - (b.distanceM ?? 1e12) || a.rateKobo - b.rateKobo);
-    return { search: { mode: s.mode, radiusKm: s.radiusKm, areas: s.areas, here: s.here }, workers: out.slice(0, 50) };
+    return { search: s ? { mode: s.mode, radiusKm: s.radiusKm, areas: s.areas, here: s.here } : null, workers: out.slice(0, 50) };
   });
 }
 

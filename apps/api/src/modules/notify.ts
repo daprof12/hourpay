@@ -1,3 +1,6 @@
+import { rulesFor, type Weights } from "../lib/rules.js";
+import { money } from "../lib/money.js";
+import { countryOf, HOME, localHour } from "../lib/countries.js";
 import { graduatesOf, pickForAlerts } from "./ranking.js";
 import { whoIsFree } from "./availability.js";
 import type { FastifyInstance } from "fastify";
@@ -18,8 +21,6 @@ import { makeOffer } from "./marketplace.js";
  * apply for them automatically under their rules.
  */
 
-export const JOB_ALERTS_PER_HOUR = 10;
-export const MATCH_TOP_N = 50;
 
 export interface Prefs {
   push: boolean; chat: boolean; sms: boolean; whatsapp: boolean; quietStart: number; quietEnd: number;
@@ -38,9 +39,9 @@ export async function getPrefs(q: Q, userId: string): Promise<Prefs> {
   };
 }
 
-/** Lagos time (UTC+1, no daylight saving). quietStart === quietEnd means no quiet hours. */
-export function inQuietHours(p: Pick<Prefs, "quietStart" | "quietEnd">, now = new Date()) {
-  const h = (now.getUTCHours() + 1) % 24;
+/** Quiet hours by the clock in the person's country. quietStart === quietEnd means no quiet hours. */
+export function inQuietHours(p: Pick<Prefs, "quietStart" | "quietEnd">, now = new Date(), country = HOME) {
+  const h = localHour(country, now);
   if (p.quietStart === p.quietEnd) return false;
   return p.quietStart < p.quietEnd ? h >= p.quietStart && h < p.quietEnd : h >= p.quietStart || h < p.quietEnd;
 }
@@ -91,11 +92,12 @@ export async function notify(q: Q, userId: string, n: Notice): Promise<{ id: str
     );
     if (!row) return null;
     const p = await getPrefs(q, userId);
-    const quiet = !n.critical && inQuietHours(p);
+    const country = await countryOf(q, userId);
+    const quiet = !n.critical && inQuietHours(p, new Date(), country);
     let capped = false;
     if (n.kind === "job_alert") {
       const c = await q.one(`SELECT count(*)::int AS n FROM notifications WHERE user_id=$1 AND kind='job_alert' AND created_at > now() - interval '1 hour' AND channels <> '{}'`, [userId]);
-      capped = c.n >= JOB_ALERTS_PER_HOUR;
+      capped = c.n >= rulesFor(country).matching.alertsPerHour;
     }
     const channels: string[] = [];
     if (!capped) {
@@ -114,8 +116,6 @@ export async function notify(q: Q, userId: string, n: Notice): Promise<{ id: str
   }
 }
 
-const naira = (k: number) => `₦${Math.round(k / 100).toLocaleString("en-NG")}`;
-
 /** Per-hour value of a job's pay, to compare with a worker's own rate (a fixed price spread over the expected hours). */
 export const hourlyEquivalent = (j: { rate_kobo: number | string; pay_type: string; hours_per_day: number | string; days: number }) =>
   j.pay_type === "fixed" ? Number(j.rate_kobo) / Math.max(1, Number(j.hours_per_day) * j.days) : Number(j.rate_kobo);
@@ -125,9 +125,10 @@ export const hourlyEquivalent = (j: { rate_kobo: number | string; pay_type: stri
  * closeness within their own radius (up to 40), Trust Score (up to 45), vetted in this skill (10),
  * and whether the job pays at least their own rate (5). Price alone never decides the order.
  */
-export function matchScore(m: { distanceM: number; radiusKm: number; trust: number; vetted: boolean; rateFits: boolean }) {
+export function matchScore(m: { distanceM: number; radiusKm: number; trust: number; vetted: boolean; rateFits: boolean; weights?: Weights }) {
+  const w = m.weights ?? config.matching;
   const closeness = Math.max(0, 1 - m.distanceM / Math.max(1000, m.radiusKm * 1000));
-  return Math.round(closeness * 40 + Math.min(100, Math.max(0, m.trust)) * 0.45 + (m.vetted ? 10 : 0) + (m.rateFits ? 5 : 0));
+  return Math.round((closeness * 40 * w.distancePct + Math.min(100, Math.max(0, m.trust)) * 0.45 * w.trustPct + (m.vetted ? 10 : 0) * w.vettedPct + (m.rateFits ? 5 : 0) * w.payPct) / 100);
 }
 
 /** Why auto-apply skipped a job, or null if it should apply. */
@@ -137,7 +138,7 @@ export function autoApplyBlock(p: Prefs, j: any, skillRateKobo: number, distance
   if (j.category === "custom") return "Custom requests need your own yes";
   if (p.autoEscrowOnly && j.payment_method !== "wallet") return "Paid in cash or transfer, and you auto-apply to escrow jobs only";
   if (distanceM > p.autoMaxKm * 1000) return `Further than your ${p.autoMaxKm} km auto-apply limit`;
-  if (hourlyEquivalent(j) < (p.autoMinRateKobo ?? skillRateKobo)) return `Pays less than your ${naira(p.autoMinRateKobo ?? skillRateKobo)}/h auto-apply minimum`;
+  if (hourlyEquivalent(j) < (p.autoMinRateKobo ?? skillRateKobo)) return `Pays less than your ${money(p.autoMinRateKobo ?? skillRateKobo, j.country)}/h auto-apply minimum`;
   if (appliedToday >= p.autoDailyCap) return `You reached today's limit of ${p.autoDailyCap} automatic applications`;
   return null;
 }
@@ -155,10 +156,11 @@ export async function matchJob(db: Db, jobId: string): Promise<{ alerted: number
     const remote = j.work_mode === "remote";
     const rows = await db.query(
       `SELECT ws.user_id, ws.rate_kobo, ws.radius_km, ws.lat, ws.lng, (ws.vetted_until > now()) AS vetted FROM worker_skills ws JOIN users u ON u.id=ws.user_id
-        WHERE ws.category=$1 AND u.status='active' AND u.id <> $2
+        WHERE ws.category=$1 AND u.status='active' AND u.id <> $2 AND u.country=$4
           AND NOT EXISTS (SELECT 1 FROM user_blocks b WHERE (b.blocker_id=u.id AND b.blocked_id=$2) OR (b.blocker_id=$2 AND b.blocked_id=u.id))
           AND NOT EXISTS (SELECT 1 FROM offers o WHERE o.job_id=$3 AND o.worker_id=u.id)`,
-      [j.category, j.hirer_id, j.id]);
+      [j.category, j.hirer_id, j.id, j.country]);
+    const rules = rulesFor(j.country).matching;
     const inRange = rows
       // Remote jobs reach everyone with the skill, wherever they live (distance 0: closeness is equal for all).
       .map((w) => ({ ...w, d: remote ? 0 : haversineM(Number(w.lat), Number(w.lng), Number(j.lat), Number(j.lng)) }))
@@ -180,11 +182,11 @@ export async function matchJob(db: Db, jobId: string): Promise<{ alerted: number
     const paidBy = new Map(paid.map((r) => [r.worker_id as string, Number(r.n)])), recentBy = new Map(recent.map((r) => [r.user_id as string, Number(r.n)]));
     const near = pickForAlerts(ready.map((w) => ({
       ...w, paidJobs: paidBy.get(w.user_id) ?? 0, recentAlerts: recentBy.get(w.user_id) ?? 0,
-      score: (grads.has(w.user_id) ? 25 : 0) + matchScore({ distanceM: w.d, radiusKm: Number(w.radius_km), trust: trust.get(w.user_id)?.score ?? 0, vetted: !!w.vetted, rateFits: Number(w.rate_kobo) <= hourlyEquivalent(j) }),
-    })), MATCH_TOP_N, config.matching.newcomerAlertSlots);
+      score: (grads.has(w.user_id) ? 25 : 0) + matchScore({ distanceM: w.d, radiusKm: Number(w.radius_km), trust: trust.get(w.user_id)?.score ?? 0, vetted: !!w.vetted, rateFits: Number(w.rate_kobo) <= hourlyEquivalent(j), weights: rules }),
+    })), rules.alertsPerJob, rules.newcomerAlertSlots);
     const km = (m: number) => (m < 1000 ? "under 1 km" : `${(m / 1000).toFixed(1)} km`);
     const where = (m: number) => (remote ? "Remote (online)" : `${j.area}, ${km(m)} away`);
-    const pay = j.pay_type === "fixed" ? `${naira(Number(j.rate_kobo))} fixed` : `${naira(Number(j.rate_kobo))}/h, ${Number(j.hours_per_day)} h × ${j.days} day${j.days > 1 ? "s" : ""}`;
+    const pay = j.pay_type === "fixed" ? `${money(Number(j.rate_kobo), j.country)} fixed` : `${money(Number(j.rate_kobo), j.country)}/h, ${Number(j.hours_per_day)} h × ${j.days} day${j.days > 1 ? "s" : ""}`;
     for (const w of near) {
       const p = await getPrefs(db, w.user_id);
       const today = await db.one(`SELECT count(*)::int AS n FROM offers WHERE worker_id=$1 AND auto AND created_at > now() - interval '24 hours'`, [w.user_id]);
@@ -269,7 +271,7 @@ export function notifyRoutes(app: FastifyInstance, db: Db) {
     const skills = await db.query(`SELECT ws.category, c.name, ws.rate_kobo, ws.radius_km FROM worker_skills ws JOIN categories c ON c.slug=ws.category WHERE ws.user_id=$1 ORDER BY c.name`, [req.user!.id]);
     // A saved row means they have answered: the WhatsApp question, or the settings page, which has the same switch.
     const asked = !!(await db.one(`SELECT 1 AS x FROM notification_prefs WHERE user_id=$1`, [req.user!.id]));
-    return { ...p, whatsappAsked: asked, pushDevices: devices.n, jobAlertsPerHour: JOB_ALERTS_PER_HOUR, skills: skills.map((s) => ({ category: s.category, name: s.name, rateKobo: Number(s.rate_kobo), radiusKm: s.radius_km })) };
+    return { ...p, whatsappAsked: asked, pushDevices: devices.n, jobAlertsPerHour: rulesFor(await countryOf(db, req.user!.id)).matching.alertsPerHour, skills: skills.map((s) => ({ category: s.category, name: s.name, rateKobo: Number(s.rate_kobo), radiusKm: s.radius_km })) };
   });
 
   app.put("/v1/me/alert-prefs", { preHandler: requireUser }, async (req) => {

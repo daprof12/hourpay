@@ -3,12 +3,15 @@ import { z } from "zod";
 import type { Db } from "../db.js";
 import { config } from "../config.js";
 import { ApiError, bad, conflict, forbidden, notFound } from "../lib/util.js";
+import { assertSameCountry, countryOf, requireWorkOpen } from "../lib/countries.js";
+import { money } from "../lib/money.js";
+import { adminCountry, inCountry } from "./countries.js";
 import { requireAdmin, requireUser } from "./auth.js";
 import { assure } from "./liveness/policy.js";
 import { balance, clawbackDue, enrollmentEscrow, post, userAvail } from "./ledger.js";
 import { enrolmentTiming, payOutEnrolment } from "./training-ops.js";
 import { notify } from "./notify.js";
-import { findCity, nearestPlace } from "../lib/ngLocations.js";
+import { findCity, isState, nearestPlace } from "../lib/ngLocations.js";
 
 /**
  * Businesses register once (owner face-verified, CAC number checked by Hourpay staff). Approved businesses can:
@@ -37,7 +40,8 @@ export async function programsFor(db: Db, userId: string, category: string, limi
     `SELECT p.*, c.name AS category_name, b.name AS business_name, b.city, b.state, b.status AS biz_status,
             (SELECT count(*)::int FROM training_enrollments e WHERE e.program_id=p.id AND e.status NOT IN ('cancelled','refunded')) AS enrolled
        FROM training_programs p JOIN businesses b ON b.id=p.business_id JOIN categories c ON c.slug=p.category
-      WHERE p.active AND NOT p.admin_paused AND b.status='approved' AND p.category=$1 LIMIT 100`, [category]);
+      WHERE p.active AND NOT p.admin_paused AND b.status='approved' AND p.category=$1
+        AND (SELECT country FROM users WHERE id=b.owner_id) = (SELECT country FROM users WHERE id=$2) LIMIT 100`, [category, userId]);
   const u = await db.one(`SELECT base_lat, base_lng FROM users WHERE id=$1`, [userId]);
   const home = u?.base_lat != null ? nearestPlace(u.base_lat, u.base_lng) : null;
   const rank = (r: any) => (r.mode === "online" ? 1 : home && r.city === home.city ? 0 : home && r.state === home.state ? 1 : 2);
@@ -80,10 +84,11 @@ export async function tellGraduate(db: Db, enrolmentId: string) {
 
 export function businessRoutes(app: FastifyInstance, db: Db) {
   app.post("/v1/businesses", { preHandler: requireUser }, async (req) => {
+    await requireWorkOpen(db, req.user!.id);
     const b = z
       .object({
         name: z.string().trim().min(3).max(120),
-        cacNumber: z.string().trim().regex(CAC, "Enter your CAC number, e.g. RC 1234567 or BN 3456789"),
+        cacNumber: z.string().trim().min(5, "Enter your business registration number").max(30), // CAC in Nigeria, ORC in Ghana
         state: z.string(), city: z.string(),
         address: z.string().trim().min(5).max(200),
         about: z.string().trim().max(1000).optional(),
@@ -95,9 +100,11 @@ export function businessRoutes(app: FastifyInstance, db: Db) {
       .refine((x) => !x.offersAssessment || x.assessmentCategories.length > 0, "Choose the trades you can assess")
       .parse(req.body);
     const u = req.user!;
-    const user = await db.one(`SELECT kyc_level FROM users WHERE id=$1`, [u.id]);
+    const user = await db.one(`SELECT kyc_level, country FROM users WHERE id=$1`, [u.id]);
     if (user.kyc_level < 1) throw new ApiError(403, "kyc_required", "Verify your identity before registering a business");
-    if (!findCity(b.state, b.city)) throw bad("Choose a valid state and city");
+    const country = user.country as string;
+    if (!isState(b.state, country) || !findCity(b.state, b.city)) throw bad("Choose a valid state and city");
+    if (country === "NG" && !CAC.test(b.cacNumber)) throw bad("Enter your CAC number, e.g. RC 1234567 or BN 3456789");
     if (b.assessmentCategories.length) {
       const n = (await db.one(`SELECT count(*)::int AS n FROM categories WHERE slug = ANY($1::text[])`, [b.assessmentCategories])).n;
       if (n !== b.assessmentCategories.length) throw bad("Unknown trade in assessment list");
@@ -111,7 +118,7 @@ export function businessRoutes(app: FastifyInstance, db: Db) {
       );
       return bizView(r);
     } catch (e: any) {
-      if (String(e?.message ?? e).includes("businesses_cac_idx")) throw conflict("cac_taken", "A business with this CAC number is already registered");
+      if (String(e?.message ?? e).includes("businesses_cac_idx")) throw conflict("cac_taken", "A business with this registration number is already registered");
       throw e;
     }
   });
@@ -161,8 +168,8 @@ export function businessRoutes(app: FastifyInstance, db: Db) {
     const status = (req.query as any)?.status ?? "pending";
     const rows = await db.query(
       `SELECT b.*, u.name AS owner_name, u.phone AS owner_phone, u.kyc_level AS owner_kyc FROM businesses b JOIN users u ON u.id=b.owner_id
-        WHERE b.status=$1 ORDER BY b.created_at`,
-      [status],
+        WHERE b.status=$1 AND ($2::text IS NULL OR u.country=$2) ORDER BY b.created_at`,
+      [status, adminCountry(req.query)],
     );
     return rows.map((b) => ({ ...bizView(b), owner: { id: b.owner_id, name: b.owner_name, phone: b.owner_phone, kycLevel: b.owner_kyc } }));
   });
@@ -187,7 +194,7 @@ export function businessRoutes(app: FastifyInstance, db: Db) {
       const open = condView(cur.reinstate_conditions).filter((c) => !c.met);
       const owed = await owedByOwner(db, cur.owner_id);
       if (open.length || owed > 0) {
-        throw conflict("conditions_open", [open.length ? `${open.length} condition${open.length === 1 ? " isn't" : "s aren't"} met yet` : "", owed > 0 ? `₦${(owed / 100).toLocaleString("en-NG")} taken back from voided results is still owed` : ""].filter(Boolean).join(", and "), { open: open.map((c) => c.text), owedKobo: owed });
+        throw conflict("conditions_open", [open.length ? `${open.length} condition${open.length === 1 ? " isn't" : "s aren't"} met yet` : "", owed > 0 ? `${money(owed, await countryOf(db, cur.owner_id))} taken back from voided results is still owed` : ""].filter(Boolean).join(", and "), { open: open.map((c) => c.text), owedKobo: owed });
       }
     }
     const r = await db.one(
@@ -312,8 +319,8 @@ export function businessRoutes(app: FastifyInstance, db: Db) {
   // (The same order recommends courses after a failed assessment: see programsFor.)
   app.get("/v1/training", { preHandler: requireUser }, async (req) => {
     const qs = z.object({ category: z.string().optional(), mode: z.enum(["in_person", "online", "hybrid"]).optional() }).parse(req.query ?? {});
-    const params: unknown[] = [];
-    let where = `p.active AND NOT p.admin_paused AND b.status='approved'`;
+    const params: unknown[] = [req.user!.id];
+    let where = `p.active AND NOT p.admin_paused AND b.status='approved' AND (SELECT country FROM users WHERE id=b.owner_id) = (SELECT country FROM users WHERE id=$1)`;
     if (qs.category) where += ` AND p.category = $${params.push(qs.category)}`;
     if (qs.mode) where += ` AND p.mode = $${params.push(qs.mode)}`;
     const rows = await db.query(
@@ -333,12 +340,14 @@ export function businessRoutes(app: FastifyInstance, db: Db) {
   app.post("/v1/training/:id/enroll", { preHandler: requireUser }, async (req) => {
     const u = req.user!;
     const p = await db.one(
-      `SELECT p.*, b.owner_id, b.status AS biz_status, (SELECT count(*)::int FROM training_enrollments e WHERE e.program_id=p.id AND e.status NOT IN ('cancelled','refunded')) AS enrolled
+      `SELECT p.*, b.owner_id, b.status AS biz_status, (SELECT country FROM users WHERE id=b.owner_id) AS country, (SELECT count(*)::int FROM training_enrollments e WHERE e.program_id=p.id AND e.status NOT IN ('cancelled','refunded')) AS enrolled
          FROM training_programs p JOIN businesses b ON b.id=p.business_id WHERE p.id=$1`,
       [(req.params as any).id],
     );
     if (!p || !p.active || p.admin_paused || p.biz_status !== "approved") throw notFound("Programme");
     if (p.owner_id === u.id) throw bad("You can't enrol in your own programme");
+    const country = await countryOf(db, u.id);
+    assertSameCountry(country, p.country, "This course");
     const existing = await db.one(`SELECT id, status FROM training_enrollments WHERE program_id=$1 AND learner_id=$2`, [p.id, u.id]);
     if (existing && !["cancelled", "refunded"].includes(existing.status)) return { id: existing.id, status: existing.status, alreadyEnrolled: true };
     if (p.seats != null && p.enrolled >= p.seats) throw conflict("full", "This programme is full");
@@ -357,7 +366,7 @@ export function businessRoutes(app: FastifyInstance, db: Db) {
             lines: [{ account: userAvail(u.id), amountKobo: -price }, { account: enrollmentEscrow(e.id), amountKobo: price }],
           });
         } catch (x) {
-          if (x instanceof ApiError && x.code === "insufficient_funds") throw conflict("insufficient_funds", `Add ₦${(price / 100).toLocaleString()} to your wallet to enrol`, x.extra);
+          if (x instanceof ApiError && x.code === "insufficient_funds") throw conflict("insufficient_funds", `Add ${money(price, country)} to your wallet to enrol`, x.extra);
           throw x;
         }
       }

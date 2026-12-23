@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
-import { api, ApiError, naira, when } from "../api";
+import { Clock, Loading } from "../Loading";
+import { api, ApiError, moneySteps, naira, symbolOf, when } from "../api";
 import { useApp } from "../App";
 import { Link } from "react-router-dom";
 import { ReceiptSheet } from "../Receipt";
 import { AddMoney } from "../PayIn";
+import { accountReady, PayoutFields, useBanks, usePayoutName } from "../Payout";
 
 interface WalletData {
   availableKobo: number; inEscrowKobo: number; pendingApprovalKobo: number; upcomingKobo: number; upcomingShifts: number; shieldKobo: number;
@@ -12,13 +14,12 @@ interface WalletData {
   payoutAccount: { bankCode: string; bankName: string; accountNo: string; accountName: string } | null;
   withdrawingKobo: number; withdrawingCount: number;
 }
-interface Bank { code: string; name: string }
 interface Withdrawal { id: string; status: "processing" | "settled" | "failed"; amountKobo: number; bankName: string; accountNo: string; failureReason: string | null; at: string }
 /** What the user owes Hourpay from cash/transfer jobs. */
 export interface Commission { owedKobo: number; since: string | null; dueBy: string | null; limitKobo: number; acceptsCash: boolean; blocked: boolean; reason: "limit" | "overdue" | null }
 const KIND: Record<string, string> = {
   funding: "Money added", job_funding: "Job funded", engagement_escrow: "Rate agreed with worker", shift_release: "Shift paid",
-  escrow_refund: "Unused job money returned", withdrawal: "Withdrawal to bank", payout_reversed: "Withdrawal returned",
+  escrow_refund: "Unused job money returned", withdrawal: "Withdrawal", payout_reversed: "Withdrawal returned",
   training_payment: "Training fee", training_refund: "Training refunded", training_payout: "Training payout",
   commission_payment: "Commission paid to Hourpay", direct_settlement: "Cash/transfer day settled",
   assessment_fee: "Skill assessment fee", assessment_refund: "Assessment refunded", assessment_settled: "Assessment centre share",
@@ -36,8 +37,6 @@ export function Wallet() {
   const [sheet, setSheet] = useState(false);
   const [receipt, setReceipt] = useState<string | null>(null);
   const [f, setF] = useState({ amount: "", bankCode: "", accountNo: "" });
-  const [banks, setBanks] = useState<Bank[] | null>(null);
-  const [resolved, setResolved] = useState<{ key: string; accountName: string; matchesYou: boolean } | null>(null);
   const [adding, setAdding] = useState(false);
   const [addAmount, setAddAmount] = useState("");
   const [outs, setOuts] = useState<Withdrawal[]>([]);
@@ -53,20 +52,14 @@ export function Wallet() {
     });
   };
   useEffect(() => { load(); }, []);
-  useEffect(() => { if (sheet && !banks) api<Bank[]>("GET", "/v1/wallet/banks").then(setBanks).catch((e) => setErr((e as ApiError).problem?.title ?? "Couldn't load banks")); }, [sheet]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Look the account up with the bank as soon as it's complete, so the user sees whose account it is.
-  const acctKey = `${f.bankCode}:${f.accountNo}`;
-  useEffect(() => {
-    if (!f.bankCode || f.accountNo.length !== 10 || resolved?.key === acctKey) return;
-    setResolved(null);
-    api<{ accountName: string; matchesYou: boolean }>("POST", "/v1/wallet/resolve-account", { bankCode: f.bankCode, accountNo: f.accountNo })
-      .then((r) => setResolved({ key: acctKey, ...r }))
-      .catch((e) => setErr((e as ApiError).problem?.title ?? "Couldn't find that account"));
-  }, [acctKey]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (!w) return <p className="muted">Loading…</p>;
+  const { banks, error: banksErr } = useBanks(sheet);
+  // Look the account up as soon as it's complete, so the user sees whose account it is.
+  const { ready, looked } = usePayoutName(banks, f);
+  if (!w || !me) return <Loading as="stats" />;
   const amountKobo = Math.round(Number(f.amount.replace(/[^\d.]/g, "")) * 100) || 0;
   const addKobo = Math.round(Number(addAmount.replace(/[^\d.]/g, "")) * 100) || 0;
-  const accountOk = resolved?.key === acctKey && resolved.matchesYou;
+  const accountOk = !!looked?.matchesYou, minOut = me.limits.minWithdrawKobo, minIn = me.limits.minDepositKobo;
+  const chosen = banks?.find((b) => b.code === f.bankCode), momo = chosen?.type === "mobile_money";
 
   async function withdraw() {
     setErr("");
@@ -74,7 +67,7 @@ export function Wallet() {
     try {
       // idempotent: one key for this tap, reused across the face-check retry so it can't pay twice
       const r = await api<Withdrawal>("POST", "/v1/wallet/withdrawals", { amountKobo, bankCode: f.bankCode, accountNo: f.accountNo }, { idempotent: true });
-      toast(r.status === "settled" ? `${naira(amountKobo)} sent to your bank` : `${naira(amountKobo)} is on its way to your bank`);
+      toast(r.status === "settled" ? `${naira(amountKobo)} sent to your ${momo ? "mobile money" : "bank"}` : `${naira(amountKobo)} is on its way to your ${momo ? "mobile money" : "bank"}`);
       setSheet(false);
       setF((x) => ({ ...x, amount: "" }));
       load();
@@ -106,7 +99,7 @@ export function Wallet() {
         })()}
         <div className="row wrap">
           <button className="btn accent" onClick={() => setAdding(true)}>Add money</button>
-          <button className="btn ghost on-dark" onClick={() => setSheet(true)} disabled={w.availableKobo < 100_00}>Withdraw</button>
+          <button className="btn ghost on-dark" onClick={() => setSheet(true)} disabled={w.availableKobo < minOut}>Withdraw</button>
           <Link className="btn ghost on-dark" to="/wallet/statement">Statement</Link>
         </div>
       </div>
@@ -141,9 +134,9 @@ export function Wallet() {
           <div className="sheet stack" role="dialog" aria-label="Add money">
             <div className="handle" />
             <h2>Add money</h2>
-            <label className="field"><span>Amount (₦)</span><input className="input mono" inputMode="decimal" autoFocus value={addAmount} onChange={(e) => setAddAmount(e.target.value)} placeholder="e.g. 20000" /></label>
-            <div className="row wrap">{[5_000, 10_000, 20_000, 50_000].map((n) => <button key={n} className="chip" onClick={() => setAddAmount(String(n))}>{naira(n * 100)}</button>)}</div>
-            {addKobo >= 100_00 ? <AddMoney amountKobo={addKobo} returnTo="/wallet" /> : <p className="muted small">₦100 or more.</p>}
+            <label className="field"><span>Amount ({symbolOf()})</span><input className="input mono" inputMode="decimal" autoFocus value={addAmount} onChange={(e) => setAddAmount(e.target.value)} placeholder={`e.g. ${moneySteps().topUps[2]}`} /></label>
+            <div className="row wrap">{moneySteps().topUps.map((n) => <button key={n} className="chip" onClick={() => setAddAmount(String(n))}>{naira(n * 100)}</button>)}</div>
+            {addKobo >= minIn ? <AddMoney amountKobo={addKobo} returnTo="/wallet" /> : <p className="muted small">{naira(minIn)} or more.</p>}
           </div>
         </div>
       )}
@@ -152,21 +145,16 @@ export function Wallet() {
         <div className="scrim" onClick={(e) => e.target === e.currentTarget && setSheet(false)}>
           <div className="sheet stack" role="dialog" aria-label="Withdraw">
             <div className="handle" />
-            <h2>Withdraw to your bank</h2>
-            <label className="field"><span>Amount (₦)</span><input className="input mono" inputMode="decimal" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} placeholder={String(w.availableKobo / 100)} /></label>
-            <label className="field"><span>Bank</span>
-              <select className="input" value={f.bankCode} onChange={(e) => { setErr(""); setF({ ...f, bankCode: e.target.value }); }}>
-                <option value="">{banks ? "Choose your bank" : "Loading banks…"}</option>
-                {banks?.map((b) => <option key={b.code + b.name} value={b.code}>{b.name}</option>)}
-              </select>
-            </label>
-            <label className="field"><span>Account number (10 digits)</span><input className="input mono" inputMode="numeric" maxLength={10} value={f.accountNo} onChange={(e) => { setErr(""); setF({ ...f, accountNo: e.target.value.replace(/\D/g, "") }); }} /></label>
-            {f.bankCode && f.accountNo.length === 10 && (resolved?.key === acctKey
-              ? <p className={`banner small ${resolved.matchesYou ? "ok" : "warn"}`}>{resolved.matchesYou ? "✓ " : ""}<b>{resolved.accountName}</b>{resolved.matchesYou ? "" : `. This isn't in your verified name (${me?.name}). You can only withdraw to your own account.`}</p>
-              : !err && <p className="muted small">Checking the account with your bank…</p>)}
+            <h2>Withdraw{me.country.code === "GH" ? "" : " to your bank"}</h2>
+            <label className="field"><span>Amount ({symbolOf()})</span><input className="input mono" inputMode="decimal" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} placeholder={String(w.availableKobo / 100)} /></label>
+            <PayoutFields banks={banks} value={f} onChange={(v) => { setErr(""); setF({ ...f, ...v }); }} />
+            {banksErr && <p className="err" role="alert">{banksErr}</p>}
+            {ready && (looked?.error ? <p className="err" role="alert">{looked.error}</p> : looked?.accountName
+              ? <p className={`banner small ${looked.matchesYou ? "ok" : "warn"}`}>{looked.matchesYou ? "✓ " : ""}<b>{looked.accountName}</b>{looked.matchesYou ? "" : `. This isn't in your verified name (${me.name}). You can only withdraw to your own account.`}</p>
+              : <p className="muted small">Checking the account…</p>)}
             {amountKobo >= w.shieldKobo && <p className="banner warn small">This is above your shield. We'll ask for a quick face check.</p>}
             {err && <p className="err" role="alert">{err}</p>}
-            <button className="btn primary block lg" disabled={busy || amountKobo < 100_00 || amountKobo > w.availableKobo || !accountOk} onClick={withdraw}>
+            <button className="btn primary block lg" disabled={busy || amountKobo < minOut || amountKobo > w.availableKobo || !accountOk} onClick={withdraw}>
               {busy ? "Sending…" : <>Withdraw <span className="mono">{naira(amountKobo)}</span></>}
             </button>
           </div>
@@ -190,11 +178,12 @@ const RANGES: { key: string; label: string; days: number | null }[] = [
   { key: "", label: "Any time", days: null }, { key: "7", label: "Last 7 days", days: 7 }, { key: "30", label: "Last 30 days", days: 30 },
   { key: "90", label: "Last 3 months", days: 90 }, { key: "custom", label: "Pick dates", days: null },
 ];
-/** YYYY-MM-DD for a day in Lagos (UTC+1). */
-const lagosDay = (d: Date) => new Date(d.getTime() + 3_600_000).toISOString().slice(0, 10);
+/** YYYY-MM-DD for a day on the person's own country's clock. */
+const dayIn = (d: Date, timeZone = "Africa/Lagos") => d.toLocaleDateString("en-CA", { timeZone });
 
 /** Wallet activity with search, money in/out, type and date range. Filtering runs on the server, so it covers all history. */
 function Activity({ version, onOpen }: { version: number; onOpen: (id: string) => void }) {
+  const tz = useApp().me?.country.timeZone;
   const [q, setQ] = useState("");
   const [query, setQuery] = useState(""); // q, debounced
   const [dir, setDir] = useState<"" | "in" | "out">("");
@@ -209,10 +198,10 @@ function Activity({ version, onOpen }: { version: number; onOpen: (id: string) =
   const [err, setErr] = useState("");
   useEffect(() => { const t = setTimeout(() => setQuery(q.trim()), 300); return () => clearTimeout(t); }, [q]);
 
-  const today = lagosDay(new Date());
+  const today = dayIn(new Date(), tz);
   const dates = (() => {
     const r = RANGES.find((x) => x.key === range);
-    if (r?.days) return { from: lagosDay(new Date(Date.now() - (r.days - 1) * 86_400_000)), to: today };
+    if (r?.days) return { from: dayIn(new Date(Date.now() - (r.days - 1) * 86_400_000), tz), to: today };
     if (range === "custom") return { from: from || undefined, to: to || undefined };
     return {};
   })();
@@ -283,7 +272,7 @@ function Activity({ version, onOpen }: { version: number; onOpen: (id: string) =
       </div>
       {badRange && <p className="err small" role="alert">The start date is after the end date.</p>}
       {err && <p className="err small" role="alert">{err}</p>}
-      {rows === null && !err && <p className="muted">Loading activity…</p>}
+      {rows === null && !err && <Loading as="list" />}
       {rows && rows.length === 0 && <p className="muted">{filtered ? "Nothing matches these filters." : "No activity yet."}</p>}
       {rows && rows.length > 0 && filtered && (
         <p className="small muted" aria-live="polite">
@@ -303,7 +292,7 @@ function Activity({ version, onOpen }: { version: number; onOpen: (id: string) =
           </li>
         ))}
       </ul>
-      {next && <button className="btn secondary block" disabled={more} onClick={loadMore}>{more ? "Loading…" : "Show more"}</button>}
+      {next && <button className="btn secondary block" disabled={more} onClick={loadMore}>{more ? <><Clock size={20} /><span className="sr-only">Loading</span></> : "Show more"}</button>}
     </>
   );
 }

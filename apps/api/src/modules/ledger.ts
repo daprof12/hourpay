@@ -1,10 +1,14 @@
 import type { Q } from "../db.js";
 import { ApiError } from "../lib/util.js";
+import { currencyOf, HOME } from "../lib/countries.js";
 
 /**
  * Double-entry ledger. Every money movement is one journal entry with ≥ 2 postings summing to zero.
  * Balances are cached on ledger_accounts in the same transaction; postings are the source of truth.
  * Real money sits with the licensed custodian/PSP; this is Hourpay's sub-ledger.
+ *
+ * Every account is in one currency: its owner's country's. One entry can't mix currencies (post() refuses), and Hourpay's
+ * own accounts are kept apart per currency: "hourpay" for naira, "hourpay:GHS" for cedis.
  */
 export type OwnerType = "user" | "job" | "engagement" | "assessment" | "enrollment" | "platform";
 export type AccountKind =
@@ -28,18 +32,34 @@ const PLATFORM_NEGATIVE_OK = new Set<AccountKind>(["psp_clearing", "assessment_p
  * Find (or open) an account without locking it: post() locks every account of an entry later, in id order, so two
  * entries touching the same accounts can't deadlock. (An upsert with DO UPDATE would lock rows in line order.)
  */
-export async function accountId(q: Q, ownerType: OwnerType, ownerId: string, kind: AccountKind): Promise<string> {
-  const find = () => q.one<{ id: string }>(`SELECT id FROM ledger_accounts WHERE owner_type=$1 AND owner_id=$2 AND kind=$3`, [ownerType, ownerId, kind]);
+async function openAccount(q: Q, ownerType: OwnerType, ownerId: string, kind: AccountKind, platformCurrency?: string): Promise<{ id: string; currency: string }> {
+  const find = () => q.one<{ id: string; currency: string }>(`SELECT id, currency FROM ledger_accounts WHERE owner_type=$1 AND owner_id=$2 AND kind=$3`, [ownerType, ownerId, kind]);
   const found = await find();
-  if (found) return found.id;
-  const made = await q.one<{ id: string }>(
-    `INSERT INTO ledger_accounts (owner_type, owner_id, kind, allow_negative)
-     VALUES ($1,$2,$3,$4)
+  if (found) return found;
+  const currency = platformCurrency ?? (await ownerCurrency(q, ownerType, ownerId));
+  const made = await q.one<{ id: string; currency: string }>(
+    `INSERT INTO ledger_accounts (owner_type, owner_id, kind, allow_negative, currency)
+     VALUES ($1,$2,$3,$4,$5)
      ON CONFLICT (owner_type, owner_id, kind) DO NOTHING
-     RETURNING id`,
-    [ownerType, ownerId, kind, (ownerType === "platform" && PLATFORM_NEGATIVE_OK.has(kind)) || (ownerType === "user" && (kind === "commission_due" || kind === "clawback_due"))],
+     RETURNING id, currency`,
+    [ownerType, ownerId, kind, (ownerType === "platform" && PLATFORM_NEGATIVE_OK.has(kind)) || (ownerType === "user" && (kind === "commission_due" || kind === "clawback_due")), currency],
   );
-  return made?.id ?? (await find())!.id;
+  return made ?? (await find())!;
+}
+
+const OWNER_COUNTRY: Record<Exclude<OwnerType, "platform">, string> = {
+  user: `SELECT country FROM users WHERE id=$1`,
+  job: `SELECT country FROM jobs WHERE id=$1`,
+  engagement: `SELECT j.country FROM engagements e JOIN jobs j ON j.id=e.job_id WHERE e.id=$1`,
+  assessment: `SELECT u.country FROM assessments a JOIN users u ON u.id=a.user_id WHERE a.id=$1`,
+  enrollment: `SELECT u.country FROM training_enrollments e JOIN users u ON u.id=e.learner_id WHERE e.id=$1`,
+};
+/** The currency an owner's money is in. A payment can't land in the wrong one, so an owner we can't find is an error. */
+async function ownerCurrency(q: Q, ownerType: OwnerType, ownerId: string): Promise<string> {
+  if (ownerType === "platform") return currencyOf(HOME);
+  const r = await q.one<{ country: string }>(OWNER_COUNTRY[ownerType], [ownerId]);
+  if (!r) throw new Error(`Ledger: no ${ownerType} ${ownerId}`);
+  return currencyOf(r.country);
 }
 
 export async function balance(q: Q, ownerType: OwnerType, ownerId: string, kind: AccountKind): Promise<number> {
@@ -56,10 +76,12 @@ export async function balance(q: Q, ownerType: OwnerType, ownerId: string, kind:
  */
 export async function post(
   q: Q,
-  entry: { kind: string; idempotencyKey: string; refType?: string; refId?: string; memo?: string; lines: Line[] },
+  entry: { kind: string; idempotencyKey: string; refType?: string; refId?: string; memo?: string; lines: Line[];
+    /** Only for entries between Hourpay's own accounts, where no user, job or booking says which currency it is. */
+    country?: string },
 ): Promise<{ entryId: string; replayed: boolean }> {
   const lines = entry.lines.filter((l) => l.amountKobo !== 0);
-  if (lines.some((l) => !Number.isSafeInteger(l.amountKobo))) throw new Error("Ledger amounts must be integer kobo");
+  if (lines.some((l) => !Number.isSafeInteger(l.amountKobo))) throw new Error("Ledger amounts must be whole kobo or pesewas");
   const sum = lines.reduce((s, l) => s + l.amountKobo, 0);
   if (sum !== 0) throw new Error(`Unbalanced journal entry (${entry.kind}): sum=${sum}`);
 
@@ -70,7 +92,18 @@ export async function post(
   // Resolve accounts, then lock in a fixed order (sorted ids) to avoid deadlocks.
   // One at a time: a transaction runs on one connection, which takes one query at a time.
   const resolved: (Line & { id: string })[] = [];
-  for (const l of lines) resolved.push({ ...l, id: await accountId(q, l.account.ownerType, l.account.ownerId, l.account.kind) });
+  let currency: string | null = entry.country ? currencyOf(entry.country) : null;
+  for (const l of lines.filter((x) => x.account.ownerType !== "platform")) {
+    const a = await openAccount(q, l.account.ownerType, l.account.ownerId, l.account.kind);
+    if (currency && a.currency !== currency) throw new Error(`Ledger entry (${entry.kind}) mixes ${currency} and ${a.currency}`);
+    currency = a.currency;
+    resolved.push({ ...l, id: a.id });
+  }
+  for (const l of lines.filter((x) => x.account.ownerType === "platform")) {
+    if (!currency) throw new Error(`Ledger entry (${entry.kind}) between Hourpay's own accounts needs a country`);
+    const ownerId = currency === currencyOf(HOME) ? l.account.ownerId : `${l.account.ownerId}:${currency}`;
+    resolved.push({ ...l, id: (await openAccount(q, "platform", ownerId, l.account.kind, currency)).id });
+  }
   const ids = [...new Set(resolved.map((r) => r.id))].sort();
   const locked = await q.query<{ id: string; balance_kobo: number; allow_negative: boolean }>(
     `SELECT id, balance_kobo, allow_negative FROM ledger_accounts WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE`,

@@ -69,7 +69,7 @@ export function SettleCash({ s, p, busy, act }: {
     <div className="card stack">
       <b>{p.hirerPaidAt ? <>{other} says they paid you {amount} {by}</> : <>{other} owes you {amount} {by}</>}</b>
       <p className="small muted">You keep <span className="mono">{naira(p.due.workerKeepsKobo)}</span>. Hourpay's commission is <span className="mono">{naira(p.due.workerOwesKobo)}</span>
- ({shareText(p.due.workerOwesKobo, p.due.hirerPaysKobo)}). Pay it by transfer to your Hourpay account within 7 days (see Wallet); money already in your wallet pays it first.
+ ({shareText(p.due.workerOwesKobo, p.due.hirerPaysKobo)}). Pay it within 7 days (see Wallet); money already in your wallet pays it first.
         {p.hirerPaidAt ? ` If you don't answer within ${p.confirmHours} hours, the day closes as paid.` : " Get paid before you leave."}</p>
       {reporting ? (
         <div className="stack-tight">

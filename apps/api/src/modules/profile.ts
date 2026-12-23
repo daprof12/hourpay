@@ -1,21 +1,25 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { Db } from "../db.js";
-import { config } from "../config.js";
 import { ApiError, bad, conflict } from "../lib/util.js";
 import { requireUser } from "./auth.js";
 import { assure } from "./liveness/policy.js";
 import { loadPrefs } from "./locations.js";
+import { HOME, idKindOf, isCountry, publicCountry, requireWorkOpen } from "../lib/countries.js";
+import { amountsFor, floorFor, money } from "../lib/money.js";
 import { ensureHandle } from "./profiles.js";
-import { NG_LOCATIONS, findCity } from "../lib/ngLocations.js";
+import { findCity, locationsOf } from "../lib/ngLocations.js";
 import { avatarUrl } from "./avatars.js";
-import { identityProvider, lookupNin, ninFingerprint, sealNin } from "./identity.js";
+import { identityProvider, lookupNin, ninFingerprint, readIdNumber, sealNin } from "./identity.js";
 import { namesMatch } from "./wallet.js";
 
 export function profileRoutes(app: FastifyInstance, db: Db) {
-  app.get("/v1/categories", async () =>
-    (await db.query(`SELECT slug, name, group_name AS "group", high_safety AS "highSafety", rate_floor_kobo AS "rateFloorKobo", remote_ok AS "remoteOk" FROM categories WHERE active ORDER BY group_name, name`)),
-  );
+  // ?country= gives that country's minimum pay (Nigeria's without it).
+  app.get("/v1/categories", async (req) => {
+    const asked = String((req.query as any)?.country ?? "").toUpperCase(), country = isCountry(asked) ? asked : HOME;
+    return (await db.query(`SELECT slug, name, group_name AS "group", high_safety AS "highSafety", rate_floor_kobo AS "rateFloorKobo", remote_ok AS "remoteOk" FROM categories WHERE active ORDER BY group_name, name`))
+      .map((c) => ({ ...c, rateFloorKobo: floorFor(c.rateFloorKobo, country) }));
+  });
 
   app.get("/v1/me", { preHandler: requireUser }, async (req) => {
     // Every user gets a shareable profile link; created once a name exists.
@@ -36,8 +40,11 @@ export function profileRoutes(app: FastifyInstance, db: Db) {
     );
     return {
       id: u.id, phone: u.phone, name: u.name, role: u.role, kycLevel: u.kyc_level, ninVerified: u.nin_verified,
-      ninLast4: u.nin_last4, shieldKobo: Number(u.shield_kobo), extraSafety: u.extra_safety, skills,
+      ninLast4: u.nin_last4, idKind: u.id_kind ?? idKindOf(u.country).kind, idName: idKindOf(u.country).name,
+      shieldKobo: Number(u.shield_kobo), maxShieldKobo: amountsFor(u.country).maxShieldKobo, minShieldKobo: amountsFor(u.country).minShieldKobo,
+      limits: (({ minDepositKobo, minWithdrawKobo, cashDailyCapKobo }) => ({ minDepositKobo, minWithdrawKobo, cashDailyCapKobo }))(amountsFor(u.country)), extraSafety: u.extra_safety, skills,
       lastFaceCheckAt: lastPass?.decided_at ?? null, handle: u.handle, avatarUrl: avatarUrl(u.id, u.avatar_at),
+      country: publicCountry(u.country), canChangeCountry: u.kyc_level === 0 && !u.nin_verified,
     };
   });
 
@@ -46,10 +53,15 @@ export function profileRoutes(app: FastifyInstance, db: Db) {
       .object({
         name: z.string().trim().min(2).max(80).optional(),
         extraSafety: z.boolean().optional(),
-        shieldKobo: z.number().int().min(1_000_00).refine((k) => k <= config.liveness.maxShieldKobo, "That is above the highest shield Hourpay allows").optional(),
+        shieldKobo: z.number().int().positive().optional(),
       })
       .parse(req.body);
-    const u = await db.one(`SELECT shield_kobo FROM users WHERE id=$1`, [req.user!.id]);
+    const u = await db.one(`SELECT shield_kobo, country FROM users WHERE id=$1`, [req.user!.id]);
+    if (b.shieldKobo !== undefined) {
+      const a = amountsFor(u.country);
+      if (b.shieldKobo > a.maxShieldKobo) throw bad("That is above the highest shield Hourpay allows");
+      if (b.shieldKobo < a.minShieldKobo) throw bad(`The shield can't be below ${money(a.minShieldKobo, u.country)}`);
+    }
     // Lowering the shield (more protection) is free; raising it (less protection) needs a fresh face check.
     if (b.shieldKobo !== undefined && b.shieldKobo > Number(u.shield_kobo)) await assure(db, req.user!, "raise_shield");
     await db.query(
@@ -61,42 +73,49 @@ export function profileRoutes(app: FastifyInstance, db: Db) {
   });
 
   /**
-   * NIN verification through the identity provider (modules/identity.ts): the NIN must exist and the name typed must
-   * match the name on it. The NIN is stored encrypted (for later face matches) plus its last 4 digits; the official
-   * name replaces what was typed. Dev/tests: any 11-digit NIN except 00000000000.
+   * National ID check through the identity provider (modules/identity.ts): a NIN in Nigeria, a Ghana Card in Ghana. The
+   * number must exist and the name typed must match the name on it. It's stored encrypted (for later face matches) plus its
+   * last 4 digits; the official name replaces what was typed. Dev/tests: any well-formed number except all zeros.
+   * (/v1/kyc/nin with {nin} is the same thing, for older app versions.)
    */
-  app.post("/v1/kyc/nin", { preHandler: requireUser }, async (req) => {
-    const b = z.object({ nin: z.string().regex(/^\d{11}$/, "NIN must be 11 digits"), fullName: z.string().trim().min(3) }).parse(req.body);
+  const checkId = async (req: any) => {
+    const country = await requireWorkOpen(db, req.user!.id), id = idKindOf(country);
+    const raw = z.object({ nin: z.string().max(30).optional(), idNumber: z.string().max(30).optional(), fullName: z.string().trim().min(3) }).parse(req.body);
+    const b = { nin: readIdNumber(country, raw.idNumber ?? raw.nin ?? ""), fullName: raw.fullName };
     const rec = await lookupNin(b.nin, b.fullName);
     if (!namesMatch(rec.fullName, b.fullName)) {
-      throw bad("That name doesn't match the name on this NIN. Type your name exactly as it is on your NIN slip");
+      throw bad(`That name doesn't match the name on this ${id.name}. Type your name exactly as it is on your ${id.kind === "nin" ? "NIN slip" : "card"}`);
     }
     // One NIN, one account (not checked with the dev stand-in, where every test account uses a dummy NIN).
     const fp = ninFingerprint(b.nin);
     if (identityProvider() !== "mock" && await db.one(`SELECT 1 FROM users WHERE nin_fingerprint=$2 AND id<>$1 LIMIT 1`, [req.user!.id, fp])) {
-      throw conflict("nin_in_use", "This NIN is already on another Hourpay account. Contact support if that's wrong");
+      throw conflict("nin_in_use", `This ${id.name} is already on another Hourpay account. Contact support if that's wrong`);
     }
     await db.query(
-      `UPDATE users SET nin_verified = true, nin_last4 = $2, name = $3, nin_enc = $4, nin_provider = $5, nin_checked_at = now(), nin_fingerprint = $6 WHERE id=$1`,
-      [req.user!.id, b.nin.slice(-4), rec.fullName, sealNin(b.nin), identityProvider(), fp],
+      `UPDATE users SET nin_verified = true, nin_last4 = $2, name = $3, nin_enc = $4, nin_provider = $5, nin_checked_at = now(), nin_fingerprint = $6, id_kind = $7 WHERE id=$1`,
+      [req.user!.id, b.nin.replace(/\D/g, "").slice(-4), rec.fullName, sealNin(b.nin), identityProvider(), fp, id.kind],
     );
     return { ninVerified: true, next: "Complete a face check to reach Level 1" };
-  });
+  };
+  app.post("/v1/kyc/id", { preHandler: requireUser }, checkId);
+  app.post("/v1/kyc/nin", { preHandler: requireUser }, checkId);
 
   app.put("/v1/me/skills/:category", { preHandler: requireUser }, async (req) => {
+    const country = await requireWorkOpen(db, req.user!.id); // rates are in the country's money, against its minimum
     const category = (req.params as any).category as string;
     const b = z
       .object({ rateKobo: z.number().int().positive(), radiusKm: z.number().int().min(1).max(100).default(10), lat: z.number().optional(), lng: z.number().optional() })
       .parse(req.body);
     const cat = await db.one(`SELECT * FROM categories WHERE slug=$1 AND active`, [category]);
     if (!cat) throw bad("Unknown or retired skill");
-    if (b.rateKobo < Number(cat.rate_floor_kobo)) throw bad(`Rate can't be below ₦${Number(cat.rate_floor_kobo) / 100}/h`);
+    const floor = floorFor(cat.rate_floor_kobo, country);
+    if (b.rateKobo < floor) throw bad(`Rate can't be below ${money(floor, country)}/h`);
     // Where the worker is based: GPS if given, else their last detected location, else the first area they chose.
     let { lat, lng } = b;
     if (lat === undefined || lng === undefined) {
       const p = await loadPrefs(db, req.user!.id);
       const a = p.areas[0];
-      const c = p.base ?? (a ? (a.city ? findCity(a.state, a.city) : NG_LOCATIONS.find((x) => x.state === a.state)?.cities[0]) : undefined);
+      const c = p.base ?? (a ? (a.city ? findCity(a.state, a.city) : locationsOf(country).find((x) => x.state === a.state)?.cities[0]) : undefined);
       if (!c) throw bad("Turn on location, or choose your states and cities first");
       ({ lat, lng } = c);
     }

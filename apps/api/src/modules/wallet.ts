@@ -11,8 +11,10 @@ import { shiftAmounts } from "./work.js";
 import { receiptRef } from "./receipts.js";
 import { collectDebt, debtOf, payInAccount } from "./cash.js";
 import { payoutProvider } from "./payments/providers.js";
-import { banks, closeWithdrawal } from "./payments/routes.js";
+import { banks, closeWithdrawal, readAccountNo } from "./payments/routes.js";
 import { requirePin } from "./pin.js";
+import { aheadOfUtc, countryOf } from "../lib/countries.js";
+import { amountsFor, money } from "../lib/money.js";
 
 /** Loose name match between KYC name and bank account name (word overlap, order-insensitive). */
 export function namesMatch(kycName: string, accountName: string): boolean {
@@ -55,10 +57,10 @@ export function walletRoutes(app: FastifyInstance, db: Db) {
       [id],
     );
     const u = await db.one(`SELECT shield_kobo, name FROM users WHERE id=$1`, [id]);
-    const pa = await db.one(`SELECT bank_code, bank_name, account_no, account_name FROM payout_accounts WHERE user_id=$1`, [id]);
+    const pa = await db.one(`SELECT bank_code, bank_name, account_no, account_name, method FROM payout_accounts WHERE user_id=$1`, [id]);
     const inFlight = await db.one(`SELECT COALESCE(sum(amount_kobo),0)::bigint AS k, count(*)::int AS n FROM withdrawals WHERE user_id=$1 AND status='processing'`, [id]);
     return {
-      payoutAccount: pa ? { bankCode: pa.bank_code, bankName: pa.bank_name, accountNo: pa.account_no, accountName: pa.account_name } : null,
+      payoutAccount: pa ? { bankCode: pa.bank_code, bankName: pa.bank_name, accountNo: pa.account_no, accountName: pa.account_name, method: pa.method } : null,
       withdrawingKobo: Number(inFlight.k), withdrawingCount: inFlight.n,
       availableKobo: available,
       inEscrowKobo: Number(escrow?.k ?? 0),
@@ -76,7 +78,7 @@ export function walletRoutes(app: FastifyInstance, db: Db) {
   /**
    * Wallet activity with search and filters, newest first, 30 at a time.
    *   q       text in the memo or the receipt number (HP-1A2B3C4D); qKinds = kinds whose label matches q (the app knows the labels)
-   *   kinds   only these kinds (a category), dir = in | out, from / to = YYYY-MM-DD (Lagos days, inclusive)
+   *   kinds   only these kinds (a category), dir = in | out, from / to = YYYY-MM-DD (the user's own days, inclusive)
    *   before  cursor from the previous page
    */
   app.get("/v1/wallet/activity", { preHandler: requireUser }, async (req) => {
@@ -89,10 +91,10 @@ export function walletRoutes(app: FastifyInstance, db: Db) {
     const where = [`a.owner_type='user'`, `a.owner_id=$1`, `a.kind='available'`];
     const args: unknown[] = [req.user!.id];
     const arg = (v: unknown) => { args.push(v); return `$${args.length}`; };
-    // Lagos is UTC+1 all year: a Lagos day starts at 23:00 UTC the day before.
-    const lagos = (d: string, plusDays = 0) => new Date(Date.parse(`${d}T00:00:00Z`) + plusDays * 86_400_000 - 3_600_000);
-    if (f.from) where.push(`je.created_at >= ${arg(lagos(f.from))}`);
-    if (f.to) where.push(`je.created_at < ${arg(lagos(f.to, 1))}`);
+    const ahead = aheadOfUtc(await countryOf(db, req.user!.id));
+    const localDay = (d: string, plusDays = 0) => new Date(Date.parse(`${d}T00:00:00Z`) + plusDays * 86_400_000 - ahead);
+    if (f.from) where.push(`je.created_at >= ${arg(localDay(f.from))}`);
+    if (f.to) where.push(`je.created_at < ${arg(localDay(f.to, 1))}`);
     if (f.before) { // entries posted in one transaction share a timestamp, so the id breaks ties
       const [t, id] = f.before.split("~");
       where.push(`(je.created_at, je.id) < (${arg(new Date(t))}, ${arg(id)}::uuid)`);
@@ -128,9 +130,9 @@ export function walletRoutes(app: FastifyInstance, db: Db) {
     const id = req.user!.id;
     const now = new Date();
     const [y, m] = month ? month.split("-").map(Number) : [now.getUTCFullYear(), now.getUTCMonth() + 1];
-    // Months are Lagos time (UTC+1, no daylight saving).
-    const from = new Date(Date.UTC(y, m - 1, 1) - 3_600_000);
-    const to = new Date(Date.UTC(y, m, 1) - 3_600_000);
+    const ahead = aheadOfUtc(await countryOf(db, id));
+    const from = new Date(Date.UTC(y, m - 1, 1) - ahead);
+    const to = new Date(Date.UTC(y, m, 1) - ahead);
     const sumBefore = async (t: Date) => Number((await db.one(
       `SELECT COALESCE(sum(p.amount_kobo),0)::bigint AS k FROM postings p JOIN journal_entries je ON je.id=p.entry_id JOIN ledger_accounts a ON a.id=p.account_id
         WHERE a.owner_type='user' AND a.owner_id=$1 AND a.kind='available' AND je.created_at < $2`, [id, t])).k);
@@ -186,10 +188,10 @@ export function walletRoutes(app: FastifyInstance, db: Db) {
     if (typeof idem !== "string" || idem.length < 8) throw bad("Idempotency-Key header is required");
     const b = z
       .object({
-        amountKobo: z.number().int().min(100_00),
+        amountKobo: z.number().int().positive(),
         bankCode: z.string().min(2).max(12).optional(),
         bankName: z.string().trim().min(2).max(60).optional(),
-        accountNo: z.string().regex(/^\d{10}$/, "Account number must be 10 digits (NUBAN)"),
+        accountNo: z.string().max(24),
         accountName: z.string().trim().min(3).max(80).optional(), // sandbox only: stands in for the bank's answer
       })
       .parse(req.body);
@@ -199,14 +201,18 @@ export function walletRoutes(app: FastifyInstance, db: Db) {
       const w = await db.one(`SELECT * FROM withdrawals WHERE id=$1`, [replay.ref_id]);
       return withdrawalView(w);
     }
-    const user = await db.one(`SELECT name, kyc_level, shield_kobo FROM users WHERE id=$1`, [u.id]);
+    const user = await db.one(`SELECT name, kyc_level, shield_kobo, country FROM users WHERE id=$1`, [u.id]);
     if (user.kyc_level < 1) throw new ApiError(403, "kyc_required", "Verify your identity before withdrawing");
+    const country = user.country as string, least = amountsFor(country).minWithdrawKobo;
+    if (b.amountKobo < least) throw bad(`Withdraw at least ${money(least, country)}`);
 
-    const p = payoutProvider();
-    const list = await banks();
+    const p = payoutProvider(country);
+    const list = await banks(country);
     const bank = b.bankCode ? list.find((x) => x.code === b.bankCode)
       : list.find((x) => b.bankName && x.name.toLowerCase().includes(b.bankName.toLowerCase().replace(/bank$/, "").trim()));
     if (!bank && p.name !== "sandbox") throw bad("Choose your bank from the list");
+    b.accountNo = readAccountNo(country, bank, b.accountNo);
+    const method = bank?.type ?? "bank";
     const bankCode = bank?.code ?? "000", bankName = bank?.name ?? b.bankName ?? "Bank";
     const accountName = p.name === "sandbox" ? (b.accountName ?? user.name ?? "") : (await p.resolveAccount(b.accountNo, bankCode)).accountName;
     if (!user.name || !namesMatch(user.name, accountName)) {
@@ -214,16 +220,16 @@ export function walletRoutes(app: FastifyInstance, db: Db) {
     }
     const prior = await db.one(`SELECT count(*)::int AS n FROM withdrawals WHERE user_id=$1 AND status <> 'failed'`, [u.id]);
     // Large Transaction Shield: a fresh face check for big, first-ever or new-device withdrawals (money leaving Hourpay).
-    await assure(db, u, "withdrawal", { amountKobo: b.amountKobo, shieldKobo: Number(user.shield_kobo), firstWithdrawal: prior.n === 0 });
+    await assure(db, u, "withdrawal", { amountKobo: b.amountKobo, shieldKobo: Math.min(Number(user.shield_kobo), amountsFor(country).maxShieldKobo), firstWithdrawal: prior.n === 0 });
     await requirePin(db, req);
 
     const w = await db.tx(async (q) => {
       const existing = await q.one(`SELECT je.ref_id FROM journal_entries je WHERE je.idempotency_key=$1`, [`wd:${u.id}:${idem}`]);
       if (existing) return q.one(`SELECT * FROM withdrawals WHERE id=$1`, [existing.ref_id]);
       const row = await q.one(
-        `INSERT INTO withdrawals (user_id, amount_kobo, bank_name, bank_code, account_no, account_name, provider, reference)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,'hpwd-' || replace(gen_random_uuid()::text, '-', '')) RETURNING *`,
-        [u.id, b.amountKobo, bankName, bankCode, b.accountNo, accountName, p.name],
+        `INSERT INTO withdrawals (user_id, amount_kobo, bank_name, bank_code, account_no, account_name, provider, country, method, reference)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'hpwd-' || replace(gen_random_uuid()::text, '-', '')) RETURNING *`,
+        [u.id, b.amountKobo, bankName, bankCode, b.accountNo, accountName, p.name, country, method],
       );
       await post(q, {
         kind: "withdrawal", idempotencyKey: `wd:${u.id}:${idem}`, refType: "withdrawal", refId: row.id,
@@ -231,15 +237,15 @@ export function walletRoutes(app: FastifyInstance, db: Db) {
         lines: [{ account: userAvail(u.id), amountKobo: -b.amountKobo }, { account: platform("payout_in_transit"), amountKobo: b.amountKobo }],
       });
       await q.query(
-        `INSERT INTO payout_accounts (user_id, bank_code, bank_name, account_no, account_name) VALUES ($1,$2,$3,$4,$5)
-         ON CONFLICT (user_id) DO UPDATE SET bank_code=$2, bank_name=$3, account_no=$4, account_name=$5, verified_at=now()`,
-        [u.id, bankCode, bankName, b.accountNo, accountName]);
+        `INSERT INTO payout_accounts (user_id, bank_code, bank_name, account_no, account_name, method) VALUES ($1,$2,$3,$4,$5,$6)
+         ON CONFLICT (user_id) DO UPDATE SET bank_code=$2, bank_name=$3, account_no=$4, account_name=$5, method=$6, verified_at=now()`,
+        [u.id, bankCode, bankName, b.accountNo, accountName, method]);
       return row;
     });
 
     if (w.status === "processing" && !w.provider_ref) {
       try {
-        const t = await p.transfer({ reference: w.reference, amountKobo: Number(w.amount_kobo), bankCode, accountNo: b.accountNo, accountName, narration: "Hourpay withdrawal" });
+        const t = await p.transfer({ reference: w.reference, amountKobo: Number(w.amount_kobo), bankCode, accountNo: b.accountNo, accountName, method, narration: "Hourpay withdrawal" });
         await db.query(`UPDATE withdrawals SET provider_ref=$2, updated_at=now() WHERE id=$1`, [w.id, t.providerRef ?? null]);
         if (t.status !== "pending") await db.tx((q) => closeWithdrawal(q, w, t.status as "success" | "failed", t.reason));
       } catch (e) {
@@ -256,6 +262,6 @@ export function walletRoutes(app: FastifyInstance, db: Db) {
 }
 
 const withdrawalView = (w: any) => ({
-  id: w.id, status: w.status as "processing" | "settled" | "failed", amountKobo: Number(w.amount_kobo), bankName: w.bank_name,
+  id: w.id, status: w.status as "processing" | "settled" | "failed", amountKobo: Number(w.amount_kobo), bankName: w.bank_name, method: w.method,
   accountNo: `••••••${String(w.account_no).slice(-4)}`, accountName: w.account_name, provider: w.provider, failureReason: w.failure_reason ?? null, at: w.created_at,
 });

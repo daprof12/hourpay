@@ -1,8 +1,12 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, NavLink, useNavigate, useParams } from "react-router-dom";
-import { api, ApiError, naira, when } from "../api";
+import { Loading } from "../Loading";
+import { api, ApiError, moneyIn, when } from "../api";
 import { useApp } from "../App";
 import { AdminPage } from "./AdminOps";
+
+// Deals are Hourpay's own business, kept in naira.
+const naira = moneyIn("NG");
 
 /**
  * Admin → CRM (docs/21-crm.md): leads and partners, the employer and partnership pipelines, calls and tasks,
@@ -63,7 +67,7 @@ export function CrmDashboard() {
   const [d, setD] = useState<any>(null);
   const [sender, setSender] = useState<string | null>(null);
   useEffect(() => { api("GET", "/v1/admin/crm/dashboard").then(setD); api("GET", "/v1/admin/crm/settings").then((s) => setSender(s.sender.senderName ?? "")); }, []);
-  if (!d) return <CrmShell title="CRM"><p className="muted">Loading…</p></CrmShell>;
+  if (!d) return <CrmShell title="CRM"><Loading as="stats" /></CrmShell>;
   const m = d.messages30d;
   const funnel = ["lead", "contacted", "qualified", "customer", "partner"];
   const maxF = Math.max(1, ...funnel.map((k) => d.lifecycle[k] ?? 0));
@@ -254,7 +258,7 @@ export function CrmContacts() {
           {seqs.filter((s) => s.active).map((s) => <button key={s.id} className="btn sm secondary" onClick={() => enrol(s.id)}>{s.name}</button>)}
           <button className="btn sm ghost" onClick={() => setPicked([])}>Clear</button></div>
       )}
-      {!list ? <p className="muted">Loading…</p> : list.length === 0 ? <p className="muted">No contacts match.</p> : (
+      {!list ? <Loading as="list" /> : list.length === 0 ? <p className="muted">No contacts match.</p> : (
         <div className="table-wrap">
           <table className="admin-table">
             <thead><tr><th><input type="checkbox" aria-label="Select all" checked={picked.length === list.length} onChange={(e) => setPicked(e.target.checked ? list.map((c) => c.id) : [])} /></th><th>Name</th><th>Type</th><th>Stage</th><th>Score</th><th>Owner</th><th>Last activity</th></tr></thead>
@@ -394,7 +398,7 @@ export function CrmContact() {
   const [seqs, setSeqs] = useState<any[]>([]);
   const load = () => api("GET", `/v1/admin/crm/contacts/${id}`).then(setC);
   useEffect(() => { load(); api("GET", "/v1/admin/crm/sequences").then(setSeqs); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (!c) return <CrmShell title="Contact"><p className="muted">Loading…</p></CrmShell>;
+  if (!c) return <CrmShell title="Contact"><Loading as="detail" /></CrmShell>;
   async function patch(b: object, ok = "Saved") { try { await api("PATCH", `/v1/admin/crm/contacts/${c.id}`, b); toast(ok); load(); } catch (e) { toast(errOf(e, "Couldn't save")); } }
   async function enrol(sid: string) { try { const r = await api("POST", `/v1/admin/crm/sequences/${sid}/enroll`, { contactIds: [c.id] }); toast(r.enrolled ? "Sequence started" : "Already in it, or closed"); load(); } catch (e) { toast(errOf(e, "Couldn't start")); } }
   async function newDeal(pipeline: string) {
@@ -528,7 +532,7 @@ export function CrmTasks() {
         <div className="seg">{(["me", "all"] as const).map((w) => <button key={w} aria-pressed={who === w} onClick={() => setWho(w)}>{w === "me" ? "Mine" : "Everyone"}</button>)}</div>
         <div className="seg">{[["", "All"], ["call", "Calls"], ["task", "Tasks"], ["linkedin", "LinkedIn"]].map(([k, l]) => <button key={k} aria-pressed={kind === k} onClick={() => setKind(k)}>{l}</button>)}</div>
       </div>
-      {!list ? <p className="muted">Loading…</p> : list.length === 0 ? <p className="muted">Nothing to do. 🎉</p> : groups.filter(([, l]) => l.length).map(([g, l]) => (
+      {!list ? <Loading as="list" /> : list.length === 0 ? <p className="muted">Nothing to do. 🎉</p> : groups.filter(([, l]) => l.length).map(([g, l]) => (
         <section key={g} className="stack-sm"><h2 className="h3">{g} · {l.length}</h2>{l.map((a) => <TaskRow key={a.id} a={a} onChange={load} showContact />)}</section>
       ))}
     </CrmShell>
@@ -570,7 +574,7 @@ export function CrmPipeline() {
           <span className="small muted">Tip: open deals from a contact's page to link them.</span>
         </div>
       )}
-      {!data ? <p className="muted">Loading…</p> : (
+      {!data ? <Loading as="cards" /> : (
         <div className="crm-board">
           {data.stages.map((s) => {
             const deals = data.deals.filter((d) => d.stage === s.key);
@@ -617,7 +621,7 @@ export function CrmCampaigns() {
     <CrmShell title="Campaigns" sub="One message to a segment. Before anything goes out you see who it can reach, and who it can't (and why)."
       actions={<button className="btn primary" onClick={() => setCreating(!creating)}>New campaign</button>}>
       {creating && settings && <CampaignForm segments={settings.appSegments} onDone={() => { setCreating(false); load(); }} />}
-      {!list ? <p className="muted">Loading…</p> : list.length === 0 ? <p className="muted">No campaigns yet.</p> : (
+      {!list ? <Loading as="cards" /> : list.length === 0 ? <p className="muted">No campaigns yet.</p> : (
         <div className="table-wrap">
           <table className="admin-table">
             <thead><tr><th>Campaign</th><th>Audience</th><th>Status</th><th className="num">Sent</th><th className="num">Opened</th><th className="num">Clicked</th><th className="num">Replied</th><th className="num">Unsub.</th><th className="num">Skipped</th><th /></tr></thead>
@@ -719,7 +723,7 @@ export function CrmSequences() {
     <CrmShell title="Sequences" sub="Cadences across email, LinkedIn, WhatsApp and calls. A contact leaves the moment they reply, unsubscribe, are won or lost, or you speak to them."
       actions={<button className="btn primary" onClick={() => setBuilding(!building)}>New sequence</button>}>
       {building && <SequenceBuilder tpls={tpls} onDone={() => { setBuilding(false); load(); }} />}
-      {!list ? <p className="muted">Loading…</p> : list.map((s) => (
+      {!list ? <Loading as="cards" /> : list.map((s) => (
         <section key={s.id} className="card stack-sm">
           <div className="row between wrap">
             <div><b>{s.name}</b><div className="small muted">{s.enrolled.active} active · {s.enrolled.completed} finished · reply rate {pct(s.replyRate)}</div></div>
@@ -783,7 +787,7 @@ export function CrmAutomations() {
     <CrmShell title="Automations" sub="When something happens, do the next step automatically. Each rule runs once per contact or deal."
       actions={<button className="btn primary" onClick={() => setBuilding(!building)}>New rule</button>}>
       {building && <WorkflowBuilder onDone={() => { setBuilding(false); load(); }} />}
-      {!list ? <p className="muted">Loading…</p> : list.map((w) => (
+      {!list ? <Loading as="cards" /> : list.map((w) => (
         <section key={w.id} className="card stack-sm">
           <div className="row between wrap">
             <b>{w.name}</b>
@@ -901,7 +905,7 @@ export function CrmTemplates() {
           <div className="row"><button className="btn primary" disabled={!edit.name || (edit.body ?? "").length < 5} onClick={save}>{edit.status === "pending" ? "Approve" : "Save"}</button><button className="btn ghost" onClick={() => setEdit(null)}>Cancel</button></div>
         </div>
       )}
-      {!list ? <p className="muted">Loading…</p> : list.length === 0 ? <p className="muted">None here.</p> : (
+      {!list ? <Loading as="cards" /> : list.length === 0 ? <p className="muted">None here.</p> : (
         <div className="crm-cards">
           {list.map((t) => (
             <article key={t.id} className="card stack-sm">
@@ -931,7 +935,7 @@ export function CrmSettings() {
   const [add, setAdd] = useState({ channel: "all", address: "", reason: "" });
   const load = () => { api("GET", "/v1/admin/crm/settings").then((x) => { setS(x); setSender(x.sender); }); api("GET", "/v1/admin/crm/suppressions").then(setSupp); };
   useEffect(() => { load(); }, []);
-  if (!s) return <CrmShell title="CRM settings"><p className="muted">Loading…</p></CrmShell>;
+  if (!s) return <CrmShell title="CRM settings"><Loading as="form" /></CrmShell>;
   async function saveSender() { try { await api("PUT", "/v1/admin/crm/settings", sender); toast("Saved"); } catch (e) { toast(errOf(e, "Couldn't save")); } }
   return (
     <CrmShell title="CRM settings" sub="Who messages come from, which providers are connected, and the people who said no.">

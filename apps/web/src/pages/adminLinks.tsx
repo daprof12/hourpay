@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { api, naira, when } from "../api";
+import { api, cachedGet, getAdminCountry, naira, RegionWord, regionWord, when } from "../api";
 
 /** Shared by the admin lists and detail pages: labels, and where each kind of record opens. */
 export const SHIFT_LABEL: Record<string, string> = {
@@ -17,7 +17,7 @@ export const ENTRY_LABEL: Record<string, string> = {
   assessment_refund: "Assessment refunded", assessment_settled: "Assessment settled", training_payment: "Course fee paid", training_payout: "Course paid to provider", training_refund: "Course refunded",
 };
 /** "+₦1,000" / "−₦1,000" */
-export const signedNaira = (k: number) => (k < 0 ? `−${naira(-k)}` : `+${naira(k)}`);
+export const signedNaira = (k: number, country?: string) => (k < 0 ? `−${naira(-k, { country })}` : `+${naira(k, { country })}`);
 export const entryLabel = (kind: string) => ENTRY_LABEL[kind] ?? kind.replace(/_/g, " ");
 
 const isId = (s?: string | null) => !!s && /^[0-9a-f-]{36}$/i.test(s);
@@ -75,14 +75,14 @@ interface Entry { id: string; kind: string; memo: string | null; at: string; amo
 interface Hist { id: number; action: string; target: string; detail: any; at: string; actor: string | null }
 
 /** Ledger entries, each opening its detail. `signed`: amounts as seen from one wallet (+ in, − out). */
-export function LedgerList({ entries, empty = "No money moved yet.", signed = false }: { entries: Entry[]; empty?: string; signed?: boolean }) {
+export function LedgerList({ entries, empty = "No money moved yet.", signed = false, country }: { entries: Entry[]; empty?: string; signed?: boolean; country?: string }) {
   if (!entries.length) return <p className="muted small">{empty}</p>;
   return (
     <ul className="ledger">
       {entries.map((e) => (
         <RowLink key={e.id} to={`/admin/ledger/${e.id}`}>
           <div><b>{entryLabel(e.kind)}</b><span className="small muted">{e.memo ? `${e.memo} · ` : ""}{when(e.at)}</span></div>
-          <span className={`mono ${signed ? (e.amountKobo < 0 ? "danger-text" : "ok-text") : ""}`}>{signed ? signedNaira(e.amountKobo) : naira(e.amountKobo)}</span>
+          <span className={`mono ${signed ? (e.amountKobo < 0 ? "danger-text" : "ok-text") : ""}`}>{signed ? signedNaira(e.amountKobo, country) : naira(e.amountKobo, { country })}</span>
         </RowLink>
       ))}
     </ul>
@@ -107,7 +107,7 @@ export function HistoryList({ items, empty = "No staff actions recorded." }: { i
 export interface StatePlaces { state: string; cities: string[] }
 let placesCache: Promise<StatePlaces[]> | null = null;
 /** Nigeria's states and the cities Hourpay knows, loaded once. */
-export const loadPlaces = () => (placesCache ??= api<StatePlaces[]>("GET", "/v1/locations").catch((e) => { placesCache = null; throw e; }));
+export const loadPlaces = () => cachedGet<StatePlaces[]>("/v1/locations");
 export function usePlaces() {
   const [places, setPlaces] = useState<StatePlaces[]>([]);
   useEffect(() => { loadPlaces().then(setPlaces).catch(() => {}); }, []);
@@ -121,14 +121,16 @@ export const PLACE_SOURCE: Record<string, string> = {
 export const placeText = (p: { state: string; city?: string | null } | null | undefined) => (p ? [p.city, p.state].filter(Boolean).join(", ") : "");
 
 /** State then city pickers; the city list follows the state. Empty value = all. */
-export function PlaceFilter({ state, city, onChange, allLabel = "All states" }: {
+export function PlaceFilter({ state, city, onChange, allLabel = `All ${regionWord()}s` }: {
   state: string; city: string; onChange: (state: string, city: string) => void; allLabel?: string;
 }) {
   const places = usePlaces();
+  const country = getAdminCountry();
+  if (country && country !== "NG" && country !== "GH") return null; // only Nigeria's and Ghana's places are known so far
   const cities = places.find((p) => p.state === state)?.cities ?? [];
   return (
     <>
-      <select className="input auto" value={state} onChange={(e) => onChange(e.target.value, "")} aria-label="State">
+      <select className="input auto" value={state} onChange={(e) => onChange(e.target.value, "")} aria-label={RegionWord()}>
         <option value="">{allLabel}</option>
         {places.map((p) => <option key={p.state} value={p.state}>{p.state}</option>)}
       </select>

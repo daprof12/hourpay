@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 import { z } from "zod";
 import type { Db, Q } from "../db.js";
 import { config } from "../config.js";
+import { timeZoneOf } from "../lib/countries.js";
 import { ApiError, bad, randomDigits, sha256 } from "../lib/util.js";
 import { requireUser } from "./auth.js";
 import { codeChannel, codeHash, codeNotSent, sendCode } from "./codes.js";
@@ -51,8 +52,8 @@ export async function lockedUntil(q: Q, userId: string): Promise<Date | null> {
   return u?.pin_locked_until && new Date(u.pin_locked_until) > new Date() ? new Date(u.pin_locked_until) : null;
 }
 
-const lockedError = (until: Date) =>
-  new ApiError(423, "pin_locked", `Too many wrong PINs. Money actions are paused until ${until.toLocaleTimeString("en-NG", { hour: "2-digit", minute: "2-digit", timeZone: "Africa/Lagos" })}`, { lockedUntil: until.toISOString() });
+const lockedError = (until: Date, country: string) =>
+  new ApiError(423, "pin_locked", `Too many wrong PINs. Money actions are paused until ${until.toLocaleTimeString("en-NG", { hour: "2-digit", minute: "2-digit", timeZone: timeZoneOf(country) })}`, { lockedUntil: until.toISOString() });
 
 /**
  * Check the caller's transaction PIN before money leaves their wallet or escrow. Throws:
@@ -61,8 +62,8 @@ const lockedError = (until: Date) =>
  * pinOnly: refuse a biometric token (e.g. turning biometric unlock on must prove the PIN itself).
  */
 export async function requirePin(q: Q, req: FastifyRequest, opts: { pinOnly?: boolean } = {}) {
-  const u = await q.one(`SELECT pin_hash, pin_locked_until FROM users WHERE id=$1`, [req.user!.id]);
-  if (u.pin_locked_until && new Date(u.pin_locked_until) > new Date()) throw lockedError(new Date(u.pin_locked_until));
+  const u = await q.one(`SELECT pin_hash, pin_locked_until, country FROM users WHERE id=$1`, [req.user!.id]);
+  if (u.pin_locked_until && new Date(u.pin_locked_until) > new Date()) throw lockedError(new Date(u.pin_locked_until), u.country);
   if (!u.pin_hash) throw new ApiError(428, "pin_setup_required", "Set a transaction PIN to protect your money. You'll enter it for every withdrawal and payment release.");
   const auth = req.headers[AUTH_HEADER];
   if (!opts.pinOnly && typeof auth === "string" && auth) {
@@ -94,7 +95,7 @@ export async function requirePin(q: Q, req: FastifyRequest, opts: { pinOnly?: bo
   await q.query(`INSERT INTO audit_log (actor_id, action, target, detail) VALUES ($1,'pin.wrong',$3,$2)`, [req.user!.id, JSON.stringify({ tries: r.pin_failed, path: req.url }), req.user!.id]);
   if (r.pin_locked_until) {
     await q.query(`UPDATE users SET pin_failed=0 WHERE id=$1`, [req.user!.id]);
-    throw lockedError(new Date(r.pin_locked_until));
+    throw lockedError(new Date(r.pin_locked_until), u.country);
   }
   const left = MAX_TRIES - r.pin_failed;
   throw new ApiError(403, "pin_invalid", `Wrong PIN. ${left} ${left === 1 ? "try" : "tries"} left before money actions pause for ${LOCK_MINUTES} minutes`, { attemptsLeft: left });

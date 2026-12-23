@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Loading } from "../Loading";
 import { BackButton } from "../Back";
 import { api, ApiError, naira, price, runFaceCheck, when, type PayType } from "../api";
 import { useApp, usePosition } from "../App";
@@ -373,7 +374,7 @@ export function HandshakePage() {
     const t = setInterval(load, 4000);
     return () => clearInterval(t);
   }, [id]);
-  if (!h) return <p className="muted">Loading…</p>;
+  if (!h) return <Loading as="detail" />;
 
   async function confirm() {
     setBusy(true);
@@ -419,7 +420,7 @@ export function HandshakePage() {
         <div>
           <h2>{h.worker.name}</h2>
           {h.worker.faceCheckedAt && <p className="small"><span className="stamp approved">Face checked</span> {when(h.worker.faceCheckedAt)}{h.worker.matchScore ? ` · match ${(h.worker.matchScore * 100).toFixed(0)}%` : ""}</p>}
-          <p className="small muted">NIN verified · Level {h.worker.kycLevel}</p>
+          <p className="small muted">ID verified · Level {h.worker.kycLevel}</p>
         </div>
       </div>
 

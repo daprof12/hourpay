@@ -17,6 +17,7 @@ export default {
     // Hosts in between rewrite X-Forwarded-For, so the visitor's address travels in its own header. The API believes it
     // only with the secret, which also stops anyone calling the API's own address directly.
     headers.set("x-hourpay-visitor", req.headers.get("cf-connecting-ip") ?? "0.0.0.0");
+    headers.set("x-hourpay-country", String(req.cf?.country ?? "")); // a first guess for the sign-up country picker
     headers.set("x-hourpay-edge", env.EDGE_SECRET);
     try {
       // Redirects (tracked links) are for the visitor, not for us to follow.

@@ -87,6 +87,7 @@ export class HourpayApi extends DurableObject<Env> {
     const headers = new Headers(req.headers);
     // Only Cloudflare knows who is really calling. A caller's own X-Forwarded-For would dodge the sign-in code limits.
     headers.set("x-forwarded-for", req.headers.get("cf-connecting-ip") ?? "0.0.0.0");
+    headers.set("x-hourpay-country", req.headers.get("cf-ipcountry") ?? ""); // a first guess for the sign-up country picker
     headers.set("x-forwarded-proto", "https");
     const to = new URL(req.url);
     to.protocol = "http:"; // inside Cloudflare, from this object to its own container

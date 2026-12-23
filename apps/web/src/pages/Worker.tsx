@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
+import { Loading } from "../Loading";
 import { BackButton } from "../Back";
-import { api, ApiError, fixedGross, km, naira, price, when, type PayType } from "../api";
+import { amountText, api, ApiError, currencyWord, fixedGross, km, koboOf, moneyIn, moneySteps, price as basePrice, regionWord, shownAmount, when, type PayType } from "../api";
 import { useApp } from "../App";
 import { useLocationSearch } from "../Location";
+import { CountryNote, useCantBook } from "../Country";
 import { MarketPulse } from "../Insights";
 import { Stars } from "../Stars";
 import { Countdown, TrustChip, type TrustChipData } from "../Trust";
@@ -16,6 +18,7 @@ export interface Job {
   id: string;
   /** The hirer's photos, videos or plans of the work; proof: after photos needed to clock out. */
   media?: MediaItem[]; proofRequired?: boolean;
+  country?: string; countryName?: string;
   title: string;
   description: string;
   category: string;
@@ -75,6 +78,7 @@ export const isDirect = (p?: { method: string } | null) => !!p && p.method !== "
 export const methodLabel = (m?: string) => (m === "cash" ? "Cash" : m === "transfer" ? "Bank transfer" : "Hourpay wallet");
 
 export function JobTicket({ job, footer }: { job: Job; footer?: React.ReactNode }) {
+  const naira = moneyIn(job.country);
   const earn = job.payType === "fixed" ? fixedGross(job.rateKobo, job.days) : Math.round(job.rateKobo * job.hoursPerDay * job.days);
   return (
     <article className="ticket">
@@ -118,7 +122,7 @@ export function Feed() {
   const { me } = useApp();
   // Remote jobs need no location: a worker who hasn't shared one can still see them.
   const [remoteOnly, setRemoteOnly] = useState(false);
-  const { data: all, problem, bar, needed, prefs } = useLocationSearch<Job[]>("/v1/feed", remoteOnly ? "work=remote" : "");
+  const { data: all, problem, bar, needed, prefs, view } = useLocationSearch<Job[]>("/v1/feed", remoteOnly ? "work=remote" : "");
   const err = problem && !needed ? problem.title : "";
   const [on, setOn] = useState<Set<Chip>>(new Set());
   const [skill, setSkill] = useState<string | null>(null);
@@ -138,21 +142,22 @@ export function Feed() {
     (!on.has("mine") || !!j.myOffer) &&
     (!on.has("escrow") || !isDirect(j.payment)) &&
     (!on.has("cash") || isDirect(j.payment)));
-  const chips: Chip[] = ["remote", "onsite", ...(prefs?.mode === "areas" ? [] : (["near"] as Chip[])), "today", "escrow", "cash", "vplus", "trusted", "mine"];
+  const chips: Chip[] = ["remote", "onsite", ...(prefs?.mode === "areas" || !view.local ? [] : (["near"] as Chip[])), "today", "escrow", "cash", "vplus", "trusted", "mine"];
 
   return (
     <section>
       <div className="page-head">
-        <h1>Jobs {prefs?.mode === "areas" ? "in your areas" : "near you"}</h1>
+        <h1>Jobs {!view.local ? `in ${view.name}` : prefs?.mode === "areas" ? "in your areas" : "near you"}</h1>
         {bar}
       </div>
-      {me && me.skills.length === 0 && (
+      <CountryNote what="jobs" />
+      {me && view.local && me.country.workOpen && me.skills.length === 0 && (
         <p className="banner info">Add your skills and hourly rate in <Link to="/me">My Profile</Link> to get matched to jobs in your trade.</p>
       )}
       <PausedBanner />
       {needed}
       {needed && <p className="small center"><button className="linklike" onClick={() => setRemoteOnly(true)}>Or see remote jobs: online work needs no location →</button></p>}
-      {remoteOnly && <p className="banner info small row-between"><span>Showing <b>remote jobs only</b>, from anywhere in Nigeria.</span><button className="linklike" onClick={() => setRemoteOnly(false)}>Show all jobs</button></p>}
+      {remoteOnly && <p className="banner info small row-between"><span>Showing <b>remote jobs only</b>, from anywhere in {view.name}.</span><button className="linklike" onClick={() => setRemoteOnly(false)}>Show all jobs</button></p>}
       {err && <p className="err">{err}</p>}
       {!!all?.length && <SkillPicker options={skillOptions} value={skill ?? ""} onChange={(s) => setSkill(s || null)} allLabel="All skills" placeholder="Search jobs by skill, e.g. plumber, tailor" />}
       {!!all?.length && (
@@ -162,12 +167,12 @@ export function Feed() {
         </div>
       )}
       <MarketPulse />
-      {!all && !problem && <div className="skeleton-list"><div /><div /><div /></div>}
+      {!all && !problem && <Loading as="cards" n={3} />}
       {all && all.length > 0 && jobs!.length === 0 && <div className="empty"><h3>No jobs match these filters</h3><p className="muted">Turn a filter off to see more.</p></div>}
       {all?.length === 0 && (
         <div className="empty">
-          <h3>Quiet {prefs?.mode === "areas" ? "in these areas" : "around you"} right now</h3>
-          <p className="muted">We'll alert you the moment a funded job lands. {prefs?.mode === "areas" ? "Try adding more states or cities." : "Try a bigger distance, or add states and cities."}</p>
+          <h3>{!view.local ? `No jobs in ${view.name} right now` : `Quiet ${prefs?.mode === "areas" ? "in these areas" : "around you"} right now`}</h3>
+          {view.local && <p className="muted">We'll alert you the moment a funded job lands. {prefs?.mode === "areas" ? `Try adding more ${regionWord()}s or cities.` : "Try a bigger distance, or add states and cities."}</p>}
         </div>
       )}
       {/* Jobs in your skills first (and anything sent only to you), then every other job around you. */}
@@ -177,7 +182,7 @@ export function Feed() {
         const other = jobs?.filter((j) => !(j.matchesSkill || j.directHire)) ?? [];
         const list = (js: Job[]) => <div className="list">{js.map((j) => <FeedItem key={j.id} j={j} />)}</div>;
         if (!jobs?.length) return null;
-        if (!hasSkills) return list(jobs);
+        if (!hasSkills || !view.local) return list(jobs);
         return (
           <>
             <div className="feed-group">
@@ -221,15 +226,17 @@ export function JobDetail() {
   const [busy, setBusy] = useState(false);
   const [needVetting, setNeedVetting] = useState(false);
 
+  const cantBook = useCantBook(job?.country, job?.countryName);
   const [typed, setTyped] = useState("");
   const load = () => api<Job>("GET", `/v1/jobs/${id}`).then((j) => { setJob(j); const r = j.myOffer?.rate_kobo ?? j.rateKobo; setRate(r); setTyped(String(r / 100)); });
   const setBoth = (k: number) => { setRate(k); setTyped(String(k / 100)); };
   useEffect(() => { load().catch((e) => setErr((e as ApiError).problem?.title)); }, [id]);
-  if (!job) return <p className="muted">{err || "Loading…"}</p>;
+  if (!job) return err ? <p className="err">{err}</p> : <Loading as="detail" />;
 
   const hours = job.hoursPerDay * job.days;
   const fixed = job.payType === "fixed";
-  const stepKobo = fixed ? 1000_00 : 100_00;
+  const naira = moneyIn(job.country), price = (k: number, t?: string) => basePrice(k, t, job.country);
+  const steps = moneySteps(), stepKobo = fixed ? steps.fixed : steps.hour;
   const gross = fixed ? fixedGross(rate, job.days) : Math.round(rate * hours);
   const fee = Math.round((gross * job.cost.workerFeeBps) / 10_000);
 
@@ -286,7 +293,7 @@ export function JobDetail() {
     <section>
       <BackButton to="/jobs" />
       <JobTicket job={job} />
-      {job.verifiedPlusOnly && !job.myOffer && (me?.kycLevel ?? 0) < 3 && (
+      {!cantBook && job.verifiedPlusOnly && !job.myOffer && (me?.kycLevel ?? 0) < 3 && (
         <div className="banner warn stack-sm">
           <b>Verified+ workers only</b>
           <span>Home, family and driving jobs need Verified+: your address, a bank account in your name, and two guarantors who confirm by text. It usually takes a day or two.</span>
@@ -316,7 +323,7 @@ export function JobDetail() {
         {cashGate === "commission_due" && <p className="banner warn">Pay what you owe Hourpay to take cash or transfer jobs again. <Link to="/wallet">Pay from your wallet</Link>. Escrow jobs are still open to you.</p>}
       </div>
 
-      {job.verifiedPlusOnly && !job.myOffer && (me?.kycLevel ?? 0) < 3 ? null : job.myOffer && !hirerCountered ? (
+      {cantBook ? <p className="banner info">{cantBook}</p> : job.verifiedPlusOnly && !job.myOffer && (me?.kycLevel ?? 0) < 3 ? null : job.myOffer && !hirerCountered ? (
         <div className="banner info stack-sm">
           <span>Your offer: <b className="mono">{price(job.myOffer.rate_kobo, job.payType)}</b> · {job.myOffer.status === "pending" ? "waiting for the hirer" : job.myOffer.status}
           {job.myOffer.status === "pending" && <> · <Countdown to={job.myOffer.expiresAt} label="expires in" /></>}</span>
@@ -348,15 +355,15 @@ export function JobDetail() {
             <h2>{job.title}</h2>
             <span className="field-label">{fixed ? "Your price for the whole job" : "Your rate per hour"}</span>
             <div className="money-field">
-              <button aria-label={`Decrease ${naira(stepKobo)}`} onClick={() => setBoth(Math.max(100_00, rate - stepKobo))}>−</button>
-              <input className="val mono" inputMode="numeric" aria-label={fixed ? "Your price for the whole job in naira" : "Your rate per hour in naira"} value={typed ? `₦${Number(typed).toLocaleString("en-NG")}` : ""}
-                onChange={(e) => { const d = e.target.value.replace(/\D/g, "").slice(0, 7); setTyped(d); setRate(Number(d) * 100); }} />
+              <button aria-label={`Decrease ${naira(stepKobo)}`} onClick={() => setBoth(Math.max(steps.hour, rate - stepKobo))}>−</button>
+              <input className="val mono" inputMode="decimal" aria-label={`${fixed ? "Your price for the whole job" : "Your rate per hour"} in ${currencyWord()}`} value={shownAmount(typed)}
+                onChange={(e) => { const d = amountText(e.target.value); setTyped(d); setRate(koboOf(d)); }} />
               <button aria-label={`Increase ${naira(stepKobo)}`} onClick={() => setBoth(rate + stepKobo)}>+</button>
             </div>
             {g && band ? (
               <>
                 <div className="bandbar" aria-hidden="true"><div className="band" style={{ left: band.left, width: band.width }} /><div className="posted" style={{ left: band.posted }} /><div className="you" style={{ left: band.you }} /></div>
-                <p className="guide small">Most {job.categoryName.toLowerCase()}s {g.scope === "Nigeria" ? "on Hourpay" : `in ${g.scope}`} charge {g.lowKobo === g.highKobo ? <>about <span className="mono">{naira(g.lowKobo)}/h</span></> : <span className="mono">{naira(g.lowKobo)}–{naira(g.highKobo)}/h</span>}. Posted rate: <span className="mono">{price(job.rateKobo, job.payType)}</span>.
+                <p className="guide small">Most {job.categoryName.toLowerCase()}s {g.scope === "Nigeria" || g.scope === job.countryName ? "on Hourpay" : `in ${g.scope}`} charge {g.lowKobo === g.highKobo ? <>about <span className="mono">{naira(g.lowKobo)}/h</span></> : <span className="mono">{naira(g.lowKobo)}–{naira(g.highKobo)}/h</span>}. Posted rate: <span className="mono">{price(job.rateKobo, job.payType)}</span>.
                   {rate > g.highKobo * 1.25 && <> <b className="warn-text">Well above the usual range: the hirer may decline.</b></>}</p>
               </>
             ) : <p className="muted small">{fixed ? "Posted price" : "Posted rate"}: <span className="mono">{price(job.rateKobo, job.payType)}</span>{fixed && <> · about <span className="mono">{naira(Math.round(rate / hours))}/h</span> for the {hours} h expected</>}</p>}
@@ -366,7 +373,7 @@ export function JobDetail() {
               <span>Platform fee ({job.cost.workerFeeBps / 100}%)</span><span className="mono">−{naira(fee)}</span>
               <span className="strong">You receive</span><span className="mono strong">{naira(gross - fee)}</span>
             </div>
-            <button className="btn primary block lg" onClick={() => send(true)} disabled={busy || rate === job.rateKobo || rate < 100_00 || (!!job.myOffer && rate === job.myOffer.rate_kobo)}>
+            <button className="btn primary block lg" onClick={() => send(true)} disabled={busy || rate === job.rateKobo || rate < steps.hour || (!!job.myOffer && rate === job.myOffer.rate_kobo)}>
               Send counter · <span className="mono">{rate >= job.rateKobo ? "+" : "−"}{naira(Math.abs(rate - job.rateKobo))}{fixed ? "" : "/h"}</span>
             </button>
             <p className="sos-hint">{roundsAfter > 0 ? `The hirer can accept, decline or counter (${roundsAfter} counter${roundsAfter === 1 ? "" : "s"} left between you).` : "This is the last counter: the hirer can only accept or decline."} Offers lapse after 24 hours.</p>

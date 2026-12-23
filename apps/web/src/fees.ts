@@ -7,11 +7,14 @@ export interface PublicFees { employerPct: number; workerPct: number; trainingCo
 // Shown until the server answers (and if it can't): the built-in rates.
 const FALLBACK: PublicFees = { employerPct: 10, workerPct: 5, trainingCommissionPct: 15, centreSharePct: 70 };
 let cache: PublicFees | null = null;
+let country = "NG";
+/** Fees can differ by country: use this person's. */
+export function setFeeCountry(code: string) { if (code !== country) { country = code; refreshFees(); } }
 let inflight: Promise<PublicFees> | null = null;
 const listeners = new Set<(f: PublicFees) => void>();
 
 function fetchFees() {
-  inflight ??= api("GET", "/v1/public/fees")
+  inflight ??= api("GET", `/v1/public/fees?country=${country}`)
     .then((f: PublicFees) => { cache = f; listeners.forEach((l) => l(f)); return f; })
     .catch(() => { inflight = null; return cache ?? FALLBACK; });
   return inflight;

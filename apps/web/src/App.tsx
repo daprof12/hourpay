@@ -1,6 +1,7 @@
 import { createContext, lazy, useCallback, useContext, useEffect, useState, type ComponentType, type ReactNode } from "react";
 import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-import { api, isLoggedIn, saveTokens, setOnLoggedOut } from "./api";
+import { Loading } from "./Loading";
+import { api, isLoggedIn, saveTokens, setAdminCountry, setHomeCountry, setOnLoggedOut } from "./api";
 import { LivenessHost } from "./Liveness";
 import { PinHost } from "./Pin";
 import { OfflineBanner } from "./Offline";
@@ -27,6 +28,8 @@ import { PrivacyPage, TermsPage } from "./pages/Legal";
 import { CertificatePage } from "./pages/Certificate";
 import { Logo } from "./Logo";
 import { WhatsAppAsk } from "./WhatsAppAsk";
+import { NotOpenHere, setViewCountry } from "./Country";
+import { setFeeCountry } from "./fees";
 import { Messages, ThreadPage } from "./pages/Messages";
 import { Notifications } from "./pages/Alerts";
 import { hasPushSubscription, registerServiceWorker, showSystemNotification } from "./push";
@@ -42,6 +45,7 @@ const adminOps = () => import("./pages/AdminOps");
 const adminCore = () => import("./pages/Admin");
 const adminCrm = () => import("./pages/AdminCrm");
 const adminDetail = () => import("./pages/AdminDetail");
+const AdminCountries = page(() => import("./pages/AdminCountries"), "AdminCountries");
 const AdminLocations = page(() => import("./pages/AdminLocations"), "AdminLocations");
 const AdminJobDetail = page(adminDetail, "AdminJobDetail");
 const AdminShiftDetail = page(adminDetail, "AdminShiftDetail");
@@ -90,6 +94,13 @@ export interface MeData {
   skills: { category: string; name: string; rateKobo: number; radiusKm: number; lat: number; lng: number; vetted: boolean; vettedUntil: string | null; reassessAfter?: string | null; badgePaused?: boolean }[];
   lastFaceCheckAt: string | null;
   avatarUrl?: string | null;
+  /** Home country: where they work, hire and get paid. workOpen false: they can only look around for now. */
+  country: { code: string; name: string; workOpen: boolean; hasPlaces: boolean; idName: string; timeZone: string };
+  maxShieldKobo: number;
+  minShieldKobo: number;
+  /** Smallest top-up and withdrawal, and the most a cash or transfer job may pay one worker a day. */
+  limits: { minDepositKobo: number; minWithdrawKobo: number; cashDailyCapKobo: number };
+  canChangeCountry: boolean;
 }
 type Mode = "work" | "hire";
 interface Ctx {
@@ -108,7 +119,7 @@ export type GeoStatus = "pending" | "on" | "off";
  * Current position. `status` says whether we really know it: "off" means the browser denied or timed out,
  * and lat/lng is then only a Lagos placeholder (callers must not treat it as the user's location).
  */
-export function usePosition() {
+export function usePosition(enabled = true) {
   const [pos, setPos] = useState<{ lat: number; lng: number; accuracy: number; real: boolean; status: GeoStatus }>(
     { lat: 6.4474, lng: 3.4723, accuracy: 50, real: false, status: navigator.geolocation ? "pending" : "off" },
   );
@@ -121,7 +132,7 @@ export function usePosition() {
       { enableHighAccuracy: true, timeout: 8000, maximumAge: 60_000 },
     );
   }, []);
-  useEffect(detect, [detect]);
+  useEffect(() => { if (enabled) detect(); }, [detect, enabled]);
   return { ...pos, detect };
 }
 
@@ -176,7 +187,7 @@ function Shell({ children }: { children: ReactNode }) {
         {mode === "hire" && <NavLink to="/me"><svg viewBox="0 0 24 24" aria-hidden="true"><path d={workNav[4].icon} /></svg><span>My Profile</span></NavLink>}
       </nav>
       <main className="content">
-        {(loc.pathname === "/jobs" || loc.pathname === "/hire") && <WhatsAppAsk />}
+        {(loc.pathname === "/jobs" || loc.pathname === "/hire") && me?.country.workOpen && <WhatsAppAsk />}
         {children}
       </main>
     </div>
@@ -233,11 +244,17 @@ function InboxButtons() {
   );
 }
 
+const LOOK_ONLY = /^\/(jobs(\/[^/]+)?|hire\/workers|gigs\/(?!mine)[^/]+|notifications)$/;
 function Gate({ children }: { children: ReactNode }) {
   const { me } = useApp();
+  const { pathname } = useLocation();
   if (!isLoggedIn()) return <Navigate to="/login" replace />;
-  if (!me) return <div className="center muted">Loading…</div>;
-  if (me.kycLevel < 1) return <Navigate to="/onboarding" replace />;
+  if (!me) return <Loading as="page" />;
+  if (me.kycLevel < 1) {
+    if (me.country.workOpen) return <Navigate to="/onboarding" replace />;
+    // Their country isn't open yet, so there's no ID check to do: they can look around, and nothing else.
+    if (!LOOK_ONLY.test(pathname)) return <Shell><NotOpenHere profile={pathname === "/me"} /></Shell>;
+  }
   return <Shell>{children}</Shell>;
 }
 
@@ -258,7 +275,10 @@ function Root() {
   const reload = useCallback(async () => {
     if (!isLoggedIn()) return setMe(null);
     try {
-      setMe(await api<MeData>("GET", "/v1/me"));
+      const m = await api<MeData>("GET", "/v1/me");
+      setHomeCountry(m.country.code);
+      setFeeCountry(m.country.code);
+      setMe(m);
       sendAcquisition();
     } catch {
       setMe(null);
@@ -267,6 +287,9 @@ function Root() {
   const logout = useCallback(() => {
     api("POST", "/v1/auth/logout").catch(() => {});
     saveTokens(null);
+    setViewCountry(null);
+    setAdminCountry("");
+    setHomeCountry("NG");
     setMe(null);
     navigate("/login");
   }, [navigate]);
@@ -358,6 +381,7 @@ function Root() {
         <Route path="/admin/social" element={<AdminShell><AdminSocial /></AdminShell>} />
         <Route path="/admin/social/canva-return" element={<AdminShell><CanvaReturn /></AdminShell>} />
         <Route path="/admin/crm" element={<AdminShell><CrmDashboard /></AdminShell>} />
+        <Route path="/admin/countries" element={<AdminShell><AdminCountries /></AdminShell>} />
         <Route path="/admin/locations" element={<AdminShell><AdminLocations /></AdminShell>} />
         <Route path="/admin/crm/contacts" element={<AdminShell><CrmContacts /></AdminShell>} />
         <Route path="/admin/crm/contacts/:id" element={<AdminShell><CrmContact /></AdminShell>} />

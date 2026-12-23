@@ -1,5 +1,8 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import { adminCountry, inCountry } from "./countries.js";
+import { aheadOfUtc, countryOf, HOME, isCountry, requireWorkOpen, timeZoneOf } from "../lib/countries.js";
+import { money, testFeeFor } from "../lib/money.js";
 import type { Db, Q } from "../db.js";
 import { config } from "../config.js";
 import { ApiError, bad, conflict, forbidden, notFound, randomDigits } from "../lib/util.js";
@@ -41,9 +44,9 @@ async function effectiveMode(q: Q, cat: { slug: string; assessment_mode: Mode })
   return "physical"; // no usable test yet: the centre assesses theory and practice in person
 }
 
-/** Calendar day in Lagos (UTC+1, no daylight saving), e.g. "2026-12-08". */
-export const lagosDay = (d: Date | string | number) => new Date(new Date(d).getTime() + 3_600_000).toISOString().slice(0, 10);
-const missedSlot = (a: any) => a.status === "booked" && !!a.slot_at && lagosDay(Date.now()) > lagosDay(a.slot_at);
+/** Calendar day where the candidate is (Lagos unless said), e.g. "2026-12-08". */
+export const lagosDay = (d: Date | string | number, ahead = 3_600_000) => new Date(new Date(d).getTime() + ahead).toISOString().slice(0, 10);
+const missedSlot = (a: any) => a.status === "booked" && !!a.slot_at && lagosDay(Date.now(), aheadOfUtc(a.country)) > lagosDay(a.slot_at, aheadOfUtc(a.country));
 /** What the candidate can still do with a booked practical. */
 function bookingRules(a: any) {
   if (a.status !== "booked" || !a.slot_at) return null;
@@ -57,7 +60,7 @@ function bookingRules(a: any) {
     canCancel: msLeft >= config.vetting.cancelBookingHours * 3_600_000,
     // Cancelling a practical-only assessment refunds the fee; with an online part already passed, it just frees the slot.
     cancelRefunds: a.mode === "physical" || !!a.online_carried_from, // a practical-only retake used nothing yet
-    canCheckIn: !missed && (lagosDay(Date.now()) === lagosDay(a.slot_at) || msLeft <= config.vetting.checkinEarlyMin * 60_000),
+    canCheckIn: !missed && (lagosDay(Date.now(), aheadOfUtc(a.country)) === lagosDay(a.slot_at, aheadOfUtc(a.country)) || msLeft <= config.vetting.checkinEarlyMin * 60_000),
   };
 }
 
@@ -65,6 +68,8 @@ const FAILED = ["failed", "online_failed"];
 /** A retake offer from staff that can still be used. */
 const offerOpen = (a: any) => !!a.retake_offer_at && !a.retake_offer_used_by && (!a.retake_offer_until || new Date(a.retake_offer_until).getTime() > Date.now());
 /** The price of the next attempt with this failed attempt's offer (full price without one). */
+/** Today's price of this test where the candidate lives. */
+const fullFee = (a: any) => testFeeFor(a.category_fee_kobo ?? a.fee_kobo, a.country);
 export const offerPrice = (full: number, a: any) => (offerOpen(a) && a.retake_discount_pct ? Math.round((full * (100 - a.retake_discount_pct)) / 100) : full);
 /** When a retake opens: at once if staff opened it early. */
 /** A pass whose vetting was taken back (result voided in audit, or revoked by staff). */
@@ -106,8 +111,8 @@ const view = (a: any, latest = true) => ({
       at: retakeFrom(a).toISOString(), open: retakeFrom(a).getTime() <= Date.now(), cooldownDays: config.vetting.retakeCooldownDays,
       // Staff's offer for this retake: free or a discount, maybe opened early, maybe with a course to take first.
       offer: offerOpen(a) ? {
-        discountPct: a.retake_discount_pct ?? 0, free: a.retake_discount_pct === 100, priceKobo: offerPrice(Number(a.category_fee_kobo ?? a.fee_kobo), a),
-        fullPriceKobo: Number(a.category_fee_kobo ?? a.fee_kobo), openedEarly: !!a.retake_open_now, note: a.retake_offer_note, until: a.retake_offer_until,
+        discountPct: a.retake_discount_pct ?? 0, free: a.retake_discount_pct === 100, priceKobo: offerPrice(fullFee(a), a),
+        fullPriceKobo: fullFee(a), openedEarly: !!a.retake_open_now, note: a.retake_offer_note, until: a.retake_offer_until,
       } : null,
       // Online test passed, practical failed: the retake is the practical only (while the online pass is recent enough).
       // The retake can't be at this centre (it was revoked or voided over the centre's assessment).
@@ -133,7 +138,7 @@ function nextStep(a: any): string | null {
     default: return null;
   }
 }
-const SELECT = `SELECT a.*, c.name AS category_name, c.pass_mark, c.assessment_fee_kobo AS category_fee_kobo, b.name AS centre_name, b.address AS centre_address, b.city AS centre_city, b.state AS centre_state,
+const SELECT = `SELECT a.*, c.name AS category_name, c.pass_mark, c.assessment_fee_kobo AS category_fee_kobo, (SELECT country FROM users WHERE id=a.user_id) AS country, b.name AS centre_name, b.address AS centre_address, b.city AS centre_city, b.state AS centre_state,
        (SELECT ct.number FROM certificates ct WHERE ct.assessment_id=a.id AND ct.revoked_at IS NULL) AS certificate_no
   FROM assessments a JOIN categories c ON c.slug=a.category LEFT JOIN businesses b ON b.id=a.center_id`;
 
@@ -233,7 +238,7 @@ export async function notifyVoid(db: Db, a: any, note: string, res: { forfeitedK
   });
   if (o.owner !== false && info?.owner_id) await notify(db, info.owner_id, {
     kind: "payment", title: `A practical at ${info.centre} was voided in audit`, chat: true, outside: "always", link: "/business",
-    body: `${note}${res.forfeitedKobo ? " The centre's share of the fee is forfeited." : ""}${res.clawedKobo ? ` The ₦${(res.clawedKobo / 100).toLocaleString("en-NG")} share already paid has been taken back.` : ""} Repeated voided results can lead to suspension.`,
+    body: `${note}${res.forfeitedKobo ? " The centre's share of the fee is forfeited." : ""}${res.clawedKobo ? ` The ${money(res.clawedKobo, await countryOf(db, info.owner_id))} share already paid has been taken back.` : ""} Repeated voided results can lead to suspension.`,
     ref: `audit-void-centre:${a.id}`,
   });
 }
@@ -395,11 +400,12 @@ function practicalReview(a: any) {
 
 export function assessmentRoutes(app: FastifyInstance, db: Db) {
   // What it takes to get vetted in each trade (shown before paying).
-  app.get("/v1/vetting/catalog", async () => {
+  app.get("/v1/vetting/catalog", async (req) => {
+    const asked = String((req.query as any)?.country ?? "").toUpperCase(), country = isCountry(asked) ? asked : HOME;
     const cats = await db.query(`SELECT slug, name, group_name, assessment_mode, assessment_fee_kobo, pass_mark FROM categories WHERE active ORDER BY group_name, name`);
     const out = [];
     for (const c of cats) {
-      out.push({ category: c.slug, name: c.name, group: c.group_name, mode: await effectiveMode(db, c), feeKobo: Number(c.assessment_fee_kobo), passMark: c.pass_mark, validityMonths: config.vetting.validityMonths,
+      out.push({ category: c.slug, name: c.name, group: c.group_name, mode: await effectiveMode(db, c), feeKobo: testFeeFor(c.assessment_fee_kobo, country), passMark: c.pass_mark, validityMonths: config.vetting.validityMonths,
       onlineQuestions: config.vetting.onlineQuestions, onlineMinutes: config.vetting.onlineMinutes, aiWritten: canGenerateTests() });
     }
     return out;
@@ -478,7 +484,7 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
       const until = retakeFrom(gate).getTime();
       if (until > Date.now()) throw conflict("retake_cooldown", `You can retake this assessment from ${new Date(until).toDateString()}`, { retakeAt: new Date(until).toISOString() });
     }
-    const full = Number(cat.assessment_fee_kobo);
+    const country = await requireWorkOpen(db, u.id), full = testFeeFor(cat.assessment_fee_kobo, country);
     const useOffer = offer && offerOpen(offer) ? offer : null;
     const fee = useOffer ? offerPrice(full, useOffer) : full; // what the candidate pays
     const subsidy = full - fee;                                  // what Hourpay pays, so the centre's share stays whole
@@ -505,7 +511,7 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
           lines: [{ account: userAvail(u.id), amountKobo: -fee }, ...(useOffer && subsidy ? [{ account: platform("assessment_promos"), amountKobo: -subsidy }] : []), { account: assessmentEscrow(row.id), amountKobo: fee + (useOffer ? subsidy : 0) }],
         });
       } catch (e) {
-        if (e instanceof ApiError && e.code === "insufficient_funds") throw conflict("insufficient_funds", `Add ₦${(fee / 100).toLocaleString()} to your wallet to pay for this assessment`, e.extra);
+        if (e instanceof ApiError && e.code === "insufficient_funds") throw conflict("insufficient_funds", `Add ${money(fee, country)} to your wallet to pay for this assessment`, e.extra);
         throw e;
       }
       return row;
@@ -666,7 +672,8 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
     const { category } = z.object({ category: z.string() }).parse(req.query);
     const rows = await db.query(
       `SELECT id, name, address, city, state, about FROM businesses
-        WHERE status='approved' AND offers_assessment AND $1 = ANY(assessment_categories) AND owner_id <> $2`,
+        WHERE status='approved' AND offers_assessment AND $1 = ANY(assessment_categories) AND owner_id <> $2
+          AND (SELECT country FROM users WHERE id=owner_id) = (SELECT country FROM users WHERE id=$2)`,
       [category, req.user!.id],
     );
     const u = await db.one(`SELECT base_lat, base_lng FROM users WHERE id=$1`, [req.user!.id]);
@@ -703,7 +710,8 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
       if (rules.reschedulesLeft === 0) throw conflict("reschedule_limit", `You've already moved this practical ${config.vetting.rescheduleLimit} times${a.mode === "physical" && rules.canCancel ? ". You can cancel it for a refund" : ""}`);
       if (!rules.canReschedule) throw conflict("too_late_to_reschedule", `Practicals can be moved up to ${config.vetting.rescheduleCutoffMin / 60} hours before. Go to the centre at your booked time`);
     }
-    const c = await db.one(`SELECT id, owner_id FROM businesses WHERE id=$1 AND status='approved' AND offers_assessment AND $2 = ANY(assessment_categories)`, [b.centreId, a.category]);
+    const c = await db.one(`SELECT id, owner_id FROM businesses WHERE id=$1 AND status='approved' AND offers_assessment AND $2 = ANY(assessment_categories)
+        AND (SELECT country FROM users WHERE id=owner_id) = $3`, [b.centreId, a.category, a.country]);
     if (!c) throw bad("That centre doesn't assess this trade");
     if (a.exclude_centre_id === c.id) throw conflict("centre_excluded", "This retake has to be at a different centre. Choose another one");
     // Conflict of interest: nobody is assessed at a centre they own.
@@ -726,7 +734,7 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
     if (a.status !== "booked") throw conflict("bad_state", "Book a centre first");
     const rules = bookingRules(a)!;
     if (!rules.canCheckIn) {
-      const day = new Date(a.slot_at).toLocaleDateString("en-NG", { weekday: "short", day: "numeric", month: "short", timeZone: "Africa/Lagos" });
+      const day = new Date(a.slot_at).toLocaleDateString("en-NG", { weekday: "short", day: "numeric", month: "short", timeZone: timeZoneOf(a.country) });
       throw conflict(rules.missed ? "slot_missed" : "not_today", rules.missed
         ? `You missed this practical on ${day}. Reschedule it to check in`
         : `Your practical is on ${day}. You can check in on that day`);
@@ -735,13 +743,13 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
     const check = await db.one(`SELECT id FROM liveness_checks WHERE user_id=$1 AND result='pass' ORDER BY decided_at DESC LIMIT 1`, [a.user_id]);
     const code = randomDigits(6);
     // One visit: the same code checks the candidate in for every practical they've booked at this centre on the
-    // same day (Lagos time, UTC+1). A practical booked for another day keeps its own visit.
+    // same day, by the local clock. A practical booked for another day keeps its own visit.
     const rows = await db.query(
       `UPDATE assessments SET checkin_code=$3, checkin_expires_at=now() + make_interval(mins => $4::int), candidate_check_id=$5
         WHERE user_id=$1 AND center_id=$2 AND status='booked'
-          AND (id=$6 OR ((slot_at AT TIME ZONE 'UTC') + interval '1 hour')::date = (($7::timestamptz AT TIME ZONE 'UTC') + interval '1 hour')::date)
+          AND (id=$6 OR ((slot_at AT TIME ZONE 'UTC') + make_interval(secs => $8::int))::date = (($7::timestamptz AT TIME ZONE 'UTC') + make_interval(secs => $8::int))::date)
        RETURNING id, category, checkin_expires_at`,
-      [a.user_id, a.center_id, code, config.vetting.checkinMinutes, check?.id ?? null, a.id, a.slot_at],
+      [a.user_id, a.center_id, code, config.vetting.checkinMinutes, check?.id ?? null, a.id, a.slot_at, aheadOfUtc(a.country) / 1000],
     );
     const names = await db.query(`SELECT slug, name FROM categories WHERE slug = ANY($1)`, [rows.map((r) => r.category)]);
     return {
@@ -954,9 +962,9 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
    * Each centre's record: pass rate against the network, how its vetted workers do afterwards (disputes, ratings),
    * results waiting for audit, and money held. Centres far above the network pass rate are flagged.
    */
-  app.get("/v1/admin/centres/quality", { preHandler: requireAdmin }, async () => {
+  app.get("/v1/admin/centres/quality", { preHandler: requireAdmin }, async (req) => {
     const rows = await db.query(
-      `SELECT b.id, b.name, b.city, b.state, b.status,
+      `SELECT b.id, b.name, b.city, b.state, b.status, (SELECT country FROM users WHERE id=b.owner_id) AS country,
               count(a.id) FILTER (WHERE a.status IN ('passed','failed'))::int AS results,
               count(a.id) FILTER (WHERE a.status='passed')::int AS passes,
               count(a.id) FILTER (WHERE a.audit_status='pending')::int AS audits_pending,
@@ -970,7 +978,7 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
                  JOIN assessments p ON p.user_id=e.worker_id AND p.category=j.category AND p.center_id=b.id AND p.status='passed'
                 WHERE s.status IN ('disputed','no_show') AND s.scheduled_start > p.decided_at) AS later_problems
          FROM businesses b LEFT JOIN assessments a ON a.center_id=b.id
-        WHERE b.offers_assessment GROUP BY b.id ORDER BY b.name`);
+        WHERE b.offers_assessment AND ${inCountry("b.owner_id", 1)} GROUP BY b.id ORDER BY b.name`, [adminCountry(req.query)]);
     const net = await db.one(`SELECT count(*) FILTER (WHERE status='passed')::float / greatest(count(*),1) AS r FROM assessments WHERE center_id IS NOT NULL AND status IN ('passed','failed')`);
     const networkPct = Math.round(Number(net.r) * 100);
     return {
@@ -983,7 +991,7 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
         if (r.later_rating != null && r.later_rating < 3.5) flags.push("vetted_workers_low_rated");
         if (r.voided > 0) flags.push("results_voided");
         return {
-          id: r.id, name: r.name, city: r.city, state: r.state, status: r.status, results: r.results, passes: r.passes, passPct,
+          id: r.id, country: r.country, name: r.name, city: r.city, state: r.state, status: r.status, results: r.results, passes: r.passes, passPct,
           assessors: r.assessors, auditsPending: r.audits_pending, voided: r.voided, heldKobo: Number(r.held_kobo),
           laterRating: r.later_rating != null ? Math.round(r.later_rating * 10) / 10 : null, laterProblems: r.later_problems, flags,
         };
@@ -1023,11 +1031,11 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
               retake_offer_until = now() + make_interval(days => $7::int) WHERE id=$1 RETURNING *`,
       [a.id, pct, b.openNow, b.programId ?? null, b.note, req.user!.id, b.validDays]);
     await db.query(`INSERT INTO audit_log (actor_id, action, target, detail) VALUES ($1,'assessment.retake_offer',$2,$3)`, [req.user!.id, a.id, JSON.stringify({ pct, openNow: b.openNow, programId: b.programId ?? null, note: b.note })]);
-    const price = offerPrice(Number(a.category_fee_kobo), r);
+    const price = offerPrice(fullFee(a), r);
     await notify(db, a.user_id, {
       kind: "booked", ref: `retake-offer:${a.id}:${Date.now()}`, link: `/grow/assessments/${a.id}/review`,
       title: pct === 100 ? `Your ${a.category_name} retake is free` : `${pct}% off your ${a.category_name} retake`,
-      body: `${b.note}${b.openNow ? " You can retake now." : ""}${pct < 100 ? ` It's ₦${(price / 100).toLocaleString("en-NG")} instead of ₦${(Number(a.category_fee_kobo) / 100).toLocaleString("en-NG")}.` : ""}${b.programId ? " We've also picked a course that can help you prepare." : ""}`,
+      body: `${b.note}${b.openNow ? " You can retake now." : ""}${pct < 100 ? ` It's ${money(price, a.country)} instead of ${money(fullFee(a), a.country)}.` : ""}${b.programId ? " We've also picked a course that can help you prepare." : ""}`,
     });
     return { offer: view({ ...a, ...r }).retake?.offer ?? null };
   });
@@ -1050,11 +1058,11 @@ export function assessmentRoutes(app: FastifyInstance, db: Db) {
     };
   });
 
-  app.get("/v1/admin/assessments/audits", { preHandler: requireAdmin }, async () => {
+  app.get("/v1/admin/assessments/audits", { preHandler: requireAdmin }, async (req) => {
     const rows = await db.query(
       `${SELECT.replace("SELECT a.*", "SELECT a.*, u.name AS candidate_name, u.phone AS candidate_phone, s.name AS assessor_name")}
          JOIN users u ON u.id=a.user_id LEFT JOIN users s ON s.id=a.assessor_id
-        WHERE a.audit_status='pending' ORDER BY a.decided_at`);
+        WHERE a.audit_status='pending' AND ($1::text IS NULL OR u.country=$1) ORDER BY a.decided_at`, [adminCountry(req.query)]);
     return rows.map((r) => ({ ...view(r), candidate: { name: r.candidate_name, phone: r.candidate_phone }, assessor: r.assessor_name, releaseAt: r.centre_release_at }));
   });
 

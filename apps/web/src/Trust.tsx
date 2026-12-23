@@ -20,7 +20,7 @@ export function LevelStamp({ level }: { level: number }) {
   if (level < 1) return null;
   return level >= 3
     ? <span className="stamp verified-plus" title="ID, face, address, own bank account and two guarantors checked">Verified+</span>
-    : <span className="stamp verified" title="ID (NIN) and live face checked">Verified</span>;
+    : <span className="stamp verified" title="ID and live face checked">Verified</span>;
 }
 
 /** Live "23:41:07" until a time; "expired" after. Updates every second. */

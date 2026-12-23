@@ -1,5 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import { rulesFor } from "../lib/rules.js";
+import { aheadOfUtc, countryOf, HOME } from "../lib/countries.js";
 import type { Db, Q } from "../db.js";
 import { config } from "../config.js";
 import { bad, conflict } from "../lib/util.js";
@@ -15,35 +17,36 @@ import { requireUser } from "./auth.js";
  *  - Availability (the worker's own choice): paused for a day, a period or until further notice; weekly working hours;
  *    the most hours a day. Job alerts and auto-apply follow it. Applying by hand is always the worker's call.
  *
- * All days and hours are Lagos time (UTC+1, no daylight saving).
+ * All days and hours are the job's country's time (a block's `ahead`): Lagos is UTC+1 and Accra UTC, no daylight saving.
  */
 
 const H = 3_600_000;
-const LAGOS = H;
 export const ACTIVE_SHIFT = ["scheduled", "arrived", "in_progress"];
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-export interface Block { start: number; end: number; onsite: boolean; title?: string; engagementId?: string }
+export interface Block { start: number; end: number; onsite: boolean; /** Minutes needed before and after another on-site booking (the job's country's rule). */ gapMin?: number;
+  /** The country's clock, ms ahead of UTC (Nigeria's when missing). */ ahead?: number; title?: string; engagementId?: string }
 export interface Availability { paused: boolean; pausedFrom: string | null; resumeAt: string | null; weekly: (null | [number, number])[] | null; maxHoursPerDay: number | null }
 
-const lagos = (t: number) => new Date(t + LAGOS);
-export const lagosDate = (t: number) => lagos(t).toISOString().slice(0, 10);
+const local = (t: number, ahead = H) => new Date(t + ahead);
+export const lagosDate = (t: number, ahead = H) => local(t, ahead).toISOString().slice(0, 10);
 const hourText = (h: number) => (h === 0 || h === 24 ? "midnight" : h === 12 ? "noon" : h < 12 ? `${h} am` : `${h - 12} pm`);
-const clock = (t: number) => {
-  const d = lagos(t), h = d.getUTCHours(), m = d.getUTCMinutes();
+const clock = (t: number, ahead = H) => {
+  const d = local(t, ahead), h = d.getUTCHours(), m = d.getUTCMinutes();
   if (!m) return hourText(h);
   return `${h % 12 || 12}:${String(m).padStart(2, "0")} ${h < 12 ? "am" : "pm"}`;
 };
-export const dayText = (t: number) => { const d = lagos(t); return `${DAYS[d.getUTCDay()]} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`; };
-export const blockText = (b: Pick<Block, "start" | "end">) => `${dayText(b.start)}, ${clock(b.start)}–${clock(b.end)}`;
+export const dayText = (t: number, ahead = H) => { const d = local(t, ahead); return `${DAYS[d.getUTCDay()]} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`; };
+export const blockText = (b: Pick<Block, "start" | "end" | "ahead">) => `${dayText(b.start, b.ahead)}, ${clock(b.start, b.ahead)}–${clock(b.end, b.ahead)}`;
 
 /** The hours a job takes, day by day. Empty for remote fixed-price work (done whenever suits). */
-export function jobBlocks(j: { starts_at: string | Date; hours_per_day: number | string; days: number; work_mode?: string | null; pay_type?: string | null; title?: string }): Block[] {
+export function jobBlocks(j: { starts_at: string | Date; hours_per_day: number | string; days: number; work_mode?: string | null; pay_type?: string | null; title?: string; country?: string }): Block[] {
   const onsite = (j.work_mode ?? "onsite") !== "remote";
   if (!onsite && j.pay_type === "fixed") return [];
   const start = new Date(j.starts_at).getTime(), len = Number(j.hours_per_day) * H;
-  return Array.from({ length: Math.max(1, Number(j.days)) }, (_, i) => ({ start: start + i * 24 * H, end: start + i * 24 * H + len, onsite, title: j.title }));
+  const gapMin = rulesFor(j.country ?? HOME).matching.travelBufferMin, ahead = aheadOfUtc(j.country ?? HOME);
+  return Array.from({ length: Math.max(1, Number(j.days)) }, (_, i) => ({ start: start + i * 24 * H, end: start + i * 24 * H + len, onsite, gapMin, ahead, title: j.title }));
 }
 
 /** Everything these workers are booked for from yesterday on (shifts not yet finished), by worker. */
@@ -52,7 +55,7 @@ export async function bookedBlocks(q: Pick<Q, "query">, workerIds: string[], opt
   const ids = [...new Set(workerIds)];
   if (!ids.length) return out;
   const rows = await q.query(
-    `SELECT e.worker_id, e.id AS engagement_id, s.scheduled_start, e.hours_per_day, e.pay_type, j.work_mode, j.title
+    `SELECT e.worker_id, e.id AS engagement_id, s.scheduled_start, e.hours_per_day, e.pay_type, j.work_mode, j.title, j.country
        FROM shifts s JOIN engagements e ON e.id=s.engagement_id JOIN jobs j ON j.id=e.job_id
       WHERE e.worker_id = ANY($1::uuid[]) AND s.status = ANY($2::text[]) AND s.scheduled_start > now() - interval '1 day'
         AND ($3::uuid IS NULL OR e.id <> $3::uuid)`,
@@ -62,7 +65,7 @@ export async function bookedBlocks(q: Pick<Q, "query">, workerIds: string[], opt
     if (!onsite && r.pay_type === "fixed") continue;
     const start = new Date(r.scheduled_start).getTime();
     const list = out.get(r.worker_id) ?? [];
-    list.push({ start, end: start + Number(r.hours_per_day) * H, onsite, title: r.title, engagementId: r.engagement_id });
+    list.push({ start, end: start + Number(r.hours_per_day) * H, onsite, ahead: aheadOfUtc(r.country), title: r.title, engagementId: r.engagement_id });
     out.set(r.worker_id, list);
   }
   return out;
@@ -70,9 +73,8 @@ export async function bookedBlocks(q: Pick<Q, "query">, workerIds: string[], opt
 
 /** The first booking a job would collide with, counting travel time between two on-site jobs. */
 export function findClash(job: Block[], booked: Block[]): { mine: Block; theirs: Block } | null {
-  const gap = config.matching.travelBufferMin * 60_000;
   for (const a of job) for (const b of booked) {
-    const buf = a.onsite && b.onsite ? gap : 0;
+    const buf = a.onsite && b.onsite ? (a.gapMin ?? config.matching.travelBufferMin) * 60_000 : 0;
     if (a.start < b.end + buf && b.start < a.end + buf) return { mine: a, theirs: b };
   }
   return null;
@@ -91,9 +93,9 @@ export async function assertNoClash(q: Pick<Q, "query">, workerId: string, block
   if (!c) return;
   const travel = c.mine.onsite && c.theirs.onsite && !(c.mine.start < c.theirs.end && c.theirs.start < c.mine.end);
   throw conflict("schedule_clash", who === "worker"
-    ? `You're already booked for ${clashText(c)}${travel ? `, too close to get from one to the other (${config.matching.travelBufferMin} min between on-site jobs)` : ""}. Choose a job at another time, or cancel that day first`
-    : `${opts.workerName ?? "This worker"} is already booked at that time (${dayText(c.mine.start)}). Choose someone else, or ask them about another time`,
-    { day: lagosDate(c.mine.start) });
+    ? `You're already booked for ${clashText(c)}${travel ? `, too close to get from one to the other (${c.mine.gapMin ?? config.matching.travelBufferMin} min between on-site jobs)` : ""}. Choose a job at another time, or cancel that day first`
+    : `${opts.workerName ?? "This worker"} is already booked at that time (${dayText(c.mine.start, c.mine.ahead)}). Choose someone else, or ask them about another time`,
+    { day: lagosDate(c.mine.start, c.mine.ahead) });
 }
 
 /** The worker-facing clash message for this job, or null when they are free then (for the job page and feed). */
@@ -109,7 +111,7 @@ export async function clashMessage(q: Pick<Q, "query">, workerId: string, blocks
 export async function withdrawClashingOffers(q: Q, workerId: string, booked: Block[], notifyHirer: (hirerId: string, jobTitle: string) => Promise<unknown>): Promise<number> {
   if (!booked.length) return 0;
   const pend = await q.query(
-    `SELECT o.id, j.hirer_id, j.title, j.starts_at, j.hours_per_day, j.days, j.work_mode, j.pay_type FROM offers o JOIN jobs j ON j.id=o.job_id
+    `SELECT o.id, j.hirer_id, j.title, j.starts_at, j.hours_per_day, j.days, j.work_mode, j.pay_type, j.country FROM offers o JOIN jobs j ON j.id=o.job_id
       WHERE o.worker_id=$1 AND o.status='pending' AND j.invited_worker_id IS NULL`, [workerId]);
   let n = 0;
   for (const p of pend) {
@@ -146,15 +148,15 @@ export const pausedNow = (a: Availability, now = Date.now()) => pauseCovers(a, n
  * Why a job doesn't suit this worker's own availability, or null if it does. `window` is the job's span, for remote
  * fixed-price work that has no set hours (only a pause applies to it).
  */
-export function availabilityBlock(a: Availability | undefined, blocks: Block[], booked: Block[], window: { start: number; end: number }): string | null {
+export function availabilityBlock(a: Availability | undefined, blocks: Block[], booked: Block[], window: { start: number; end: number; ahead?: number }): string | null {
   a ??= NONE;
   if (a.paused) {
     const hit = blocks.length ? blocks.find((b) => pauseCovers(a, b.start)) : (pauseCovers(a, window.start) || pauseCovers(a, window.end - 1) ? { start: window.start } : null);
-    if (hit) return a.resumeAt ? `You paused work until ${dayText(new Date(a.resumeAt).getTime())}` : "You paused work";
+    if (hit) return a.resumeAt ? `You paused work until ${dayText(new Date(a.resumeAt).getTime(), window.ahead)}` : "You paused work";
   }
   if (a.weekly) {
     for (const b of blocks) {
-      const d = lagos(b.start), day = d.getUTCDay(), w = a.weekly[day];
+      const d = local(b.start, b.ahead), day = d.getUTCDay(), w = a.weekly[day];
       const from = d.getUTCHours() + d.getUTCMinutes() / 60, to = from + (b.end - b.start) / H;
       if (!w) return `You don't work on ${DAYS[day]}s`;
       if (from < w[0] || to > w[1]) return `Outside your working hours (${DAYS[day]} ${hourText(w[0])}–${hourText(w[1])})`;
@@ -162,10 +164,10 @@ export function availabilityBlock(a: Availability | undefined, blocks: Block[], 
   }
   if (a.maxHoursPerDay) {
     const byDay = new Map<string, number>();
-    for (const b of booked) byDay.set(lagosDate(b.start), (byDay.get(lagosDate(b.start)) ?? 0) + (b.end - b.start) / H);
+    for (const b of booked) byDay.set(lagosDate(b.start, b.ahead), (byDay.get(lagosDate(b.start, b.ahead)) ?? 0) + (b.end - b.start) / H);
     for (const b of blocks) {
-      const day = lagosDate(b.start), have = byDay.get(day) ?? 0;
-      if (have + (b.end - b.start) / H > a.maxHoursPerDay) return `Over your ${a.maxHoursPerDay}-hour day (${dayText(b.start)}: ${Math.round(have * 10) / 10} h already booked)`;
+      const day = lagosDate(b.start, b.ahead), have = byDay.get(day) ?? 0;
+      if (have + (b.end - b.start) / H > a.maxHoursPerDay) return `Over your ${a.maxHoursPerDay}-hour day (${dayText(b.start, b.ahead)}: ${Math.round(have * 10) / 10} h already booked)`;
     }
   }
   return null;
@@ -178,7 +180,7 @@ export function availabilityBlock(a: Availability | undefined, blocks: Block[], 
 export async function whoIsFree(q: Pick<Q, "query">, workerIds: string[], j: Parameters<typeof jobBlocks>[0]): Promise<Map<string, string | null>> {
   const blocks = jobBlocks(j);
   const start = new Date(j.starts_at).getTime();
-  const window = { start, end: start + Math.max(1, Number(j.days)) * 24 * H };
+  const window = { start, end: start + Math.max(1, Number(j.days)) * 24 * H, ahead: aheadOfUtc(j.country ?? HOME) };
   const [booked, avail] = await Promise.all([bookedBlocks(q, workerIds), availabilityFor(q, workerIds)]);
   const out = new Map<string, string | null>();
   for (const id of workerIds) {
@@ -200,8 +202,8 @@ const AvailabilityBody = z.object({
   weekly: z.array(hourPair.nullable()).length(7).nullable().optional(),
   maxHoursPerDay: z.number().int().min(1).max(24).nullable().optional(),
 });
-/** Midnight at the start of a Lagos date. */
-const lagosMidnight = (date: string) => new Date(`${date}T00:00:00+01:00`).getTime();
+/** Midnight at the start of a date on that country's clock. */
+const midnight = (date: string, ahead: number) => new Date(`${date}T00:00:00Z`).getTime() - ahead;
 
 export function availabilityRoutes(app: FastifyInstance, db: Db) {
   async function view(userId: string) {
@@ -210,17 +212,17 @@ export function availabilityRoutes(app: FastifyInstance, db: Db) {
     const now = Date.now();
     const days = new Map<string, { date: string; label: string; hours: number; jobs: { title: string; when: string }[] }>();
     for (const b of mine.filter((x) => x.end > now).sort((x, y) => x.start - y.start)) {
-      const d = lagosDate(b.start);
-      const e = days.get(d) ?? { date: d, label: dayText(b.start), hours: 0, jobs: [] };
+      const d = lagosDate(b.start, b.ahead);
+      const e = days.get(d) ?? { date: d, label: dayText(b.start, b.ahead), hours: 0, jobs: [] };
       e.hours = Math.round((e.hours + (b.end - b.start) / H) * 10) / 10;
-      e.jobs.push({ title: b.title ?? "Job", when: `${clock(b.start)}–${clock(b.end)}` });
+      e.jobs.push({ title: b.title ?? "Job", when: `${clock(b.start, b.ahead)}–${clock(b.end, b.ahead)}` });
       days.set(d, e);
     }
     const ended = a.paused && a.resumeAt && new Date(a.resumeAt).getTime() <= now;
     return {
       paused: a.paused && !ended, pausedNow: pausedNow(a, now), pausedFrom: ended ? null : a.pausedFrom, resumeAt: ended ? null : a.resumeAt,
       weekly: a.weekly, maxHoursPerDay: a.maxHoursPerDay, booked: [...days.values()].slice(0, 14),
-      travelBufferMin: config.matching.travelBufferMin,
+      travelBufferMin: rulesFor(await countryOf(db, userId)).matching.travelBufferMin,
     };
   }
   app.get("/v1/me/availability", { preHandler: requireUser }, async (req) => view(req.user!.id));
@@ -231,17 +233,17 @@ export function availabilityRoutes(app: FastifyInstance, db: Db) {
     const cur = (await availabilityFor(db, [u])).get(u) ?? NONE;
     let { paused, pausedFrom, resumeAt } = cur;
     if (b.pause) {
-      const today = lagosDate(Date.now());
+      const ahead = aheadOfUtc(await countryOf(db, u)), today = lagosDate(Date.now(), ahead);
       if (b.pause.mode === "off") { paused = false; pausedFrom = null; resumeAt = null; }
       else if (b.pause.mode === "indefinite") { paused = true; pausedFrom = null; resumeAt = null; }
-      else if (b.pause.mode === "today") { paused = true; pausedFrom = null; resumeAt = new Date(lagosMidnight(today) + 24 * H).toISOString(); }
+      else if (b.pause.mode === "today") { paused = true; pausedFrom = null; resumeAt = new Date(midnight(today, ahead) + 24 * H).toISOString(); }
       else {
         if (b.pause.until < b.pause.from) throw bad("The last day must be on or after the first day");
         if (b.pause.until < today) throw bad("Choose dates from today on");
-        if (lagosMidnight(b.pause.until) - lagosMidnight(b.pause.from) > 365 * 24 * H) throw bad("Pause for a year at most. To stop for longer, choose Until I turn it back on");
+        if (midnight(b.pause.until, ahead) - midnight(b.pause.from, ahead) > 365 * 24 * H) throw bad("Pause for a year at most. To stop for longer, choose Until I turn it back on");
         paused = true;
-        pausedFrom = b.pause.from <= today ? null : new Date(lagosMidnight(b.pause.from)).toISOString();
-        resumeAt = new Date(lagosMidnight(b.pause.until) + 24 * H).toISOString(); // back on the morning after the last day
+        pausedFrom = b.pause.from <= today ? null : new Date(midnight(b.pause.from, ahead)).toISOString();
+        resumeAt = new Date(midnight(b.pause.until, ahead) + 24 * H).toISOString(); // back on the morning after the last day
       }
     }
     const weekly = b.weekly === undefined ? cur.weekly : b.weekly;

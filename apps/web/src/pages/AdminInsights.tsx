@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Loading } from "../Loading";
 import { api, ApiError, when } from "../api";
 import { useApp } from "../App";
 
@@ -70,7 +71,7 @@ export function Insights() {
       toast(msg);
     } finally { setBusy(null); }
   }
-  if (!g) return <p className="muted">Loading…</p>;
+  if (!g) return <Loading as="stats" />;
   const d = g.digest, s = d.social;
   const signups = d.funnel.reduce((t, r) => t + r.signups, 0);
   const engagements = s.byPlatform.reduce((t: number, r: Row) => t + r.engagements, 0), seen = s.byPlatform.reduce((t: number, r: Row) => t + r.impressions, 0);

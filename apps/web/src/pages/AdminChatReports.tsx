@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { Loading } from "../Loading";
 import { api, when } from "../api";
 import { useApp } from "../App";
 import { useAdminCounts } from "../AdminShell";
@@ -39,7 +40,7 @@ export function AdminChatReports() {
       <div className="seg nocap" role="group" aria-label="Show">
         {([["open", "Needs review"], ["reviewed", "Reviewed"]] as const).map(([v, l]) => <button key={v} aria-pressed={status === v} onClick={() => setStatus(v)}>{l}</button>)}
       </div>
-      {list === null ? <p className="muted">Loading…</p> : list.length === 0 ? (
+      {list === null ? <Loading as="cards" /> : list.length === 0 ? (
         <div className="empty"><h3>{status === "open" ? "No reports to review" : "No reviewed reports yet"}</h3><p className="muted small">Reports from Messages land here.</p></div>
       ) : list.map((r) => {
         const repeat = r.reported.distinctReporters > 1 || r.reported.priorReports > 0;

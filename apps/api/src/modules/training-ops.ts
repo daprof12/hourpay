@@ -1,5 +1,8 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import { adminCountry, inCountry } from "./countries.js";
+import { currencyOf, HOME } from "../lib/countries.js";
+import { money } from "../lib/money.js";
 import type { Db, Q } from "../db.js";
 import { config } from "../config.js";
 import { conflict, notFound } from "../lib/util.js";
@@ -17,7 +20,6 @@ import { textUser } from "./outreach.js";
 const Reason = z.string().trim().min(10, "Give a reason of at least 10 characters").max(500);
 const DAY = 86_400_000;
 const n = (v: unknown) => Number(v ?? 0);
-const naira = (k: number) => `₦${(k / 100).toLocaleString("en-NG")}`;
 const support = () => `WhatsApp +${config.whatsapp.supportNumber}`;
 
 /** When the course should be over, and whether the provider is late marking it (course length + grace period). */
@@ -71,7 +73,7 @@ export function trainingOpsRoutes(app: FastifyInstance, db: Db) {
     const qs = z.object({ filter: z.enum(["all", "live", "paused", "attention"]).default("all"), q: z.string().trim().max(60).optional() }).parse(req.query ?? {});
     const rows = await db.query(
       `SELECT p.*, c.name AS category_name, b.id AS biz_id, b.name AS business, b.status AS biz_status, b.city, b.state,
-              o.id AS owner_id, o.name AS owner_name, o.phone AS owner_phone,
+              o.id AS owner_id, o.name AS owner_name, o.phone AS owner_phone, o.country,
               count(e.id) FILTER (WHERE e.status='enrolled')::int AS learning,
               count(e.id) FILTER (WHERE e.status='completed')::int AS completed,
               count(e.id) FILTER (WHERE e.status IN ('cancelled','refunded'))::int AS refunded,
@@ -80,24 +82,26 @@ export function trainingOpsRoutes(app: FastifyInstance, db: Db) {
               count(e.id) FILTER (WHERE e.status='enrolled' AND e.issue IS NOT NULL)::int AS issues
          FROM training_programs p JOIN categories c ON c.slug=p.category JOIN businesses b ON b.id=p.business_id JOIN users o ON o.id=b.owner_id
          LEFT JOIN training_enrollments e ON e.program_id=p.id
-        WHERE ($1::text IS NULL OR p.title ILIKE '%'||$1||'%' OR b.name ILIKE '%'||$1||'%' OR c.name ILIKE '%'||$1||'%')
+        WHERE ($1::text IS NULL OR p.title ILIKE '%'||$1||'%' OR b.name ILIKE '%'||$1||'%' OR c.name ILIKE '%'||$1||'%') AND ($2::text IS NULL OR o.country=$2)
         GROUP BY p.id, c.name, b.id, o.id
         ORDER BY count(e.id) FILTER (WHERE e.status='enrolled' AND e.issue IS NOT NULL) DESC, count(e.id) FILTER (WHERE ${OVERDUE_SQL}) DESC, p.created_at DESC`,
-      [qs.q && qs.q.length >= 2 ? qs.q : null],
+      [qs.q && qs.q.length >= 2 ? qs.q : null, adminCountry(req.query)],
     );
+    const moneyCountry = adminCountry(req.query) ?? HOME; // totals are in one currency
     const live = (r: any) => r.active && !r.admin_paused && r.biz_status === "approved";
     const keep = rows.filter((r) =>
       qs.filter === "live" ? live(r) : qs.filter === "paused" ? !live(r) : qs.filter === "attention" ? r.issues + r.overdue > 0 : true);
     const s = await db.one(
       `SELECT count(*) FILTER (WHERE e.status='enrolled')::int AS learning,
               count(*) FILTER (WHERE e.status='completed')::int AS completed,
-              coalesce(sum(e.price_kobo) FILTER (WHERE e.status='enrolled'),0)::bigint AS held,
+              coalesce(sum(e.price_kobo) FILTER (WHERE e.status='enrolled' AND e.learner_id IN (SELECT id FROM users WHERE country=$2)),0)::bigint AS held,
               count(*) FILTER (WHERE ${OVERDUE_SQL})::int AS overdue,
               count(*) FILTER (WHERE e.status='enrolled' AND e.issue IS NOT NULL)::int AS issues
-         FROM training_enrollments e JOIN training_programs p ON p.id=e.program_id`,
+         FROM training_enrollments e JOIN training_programs p ON p.id=e.program_id WHERE ${inCountry("e.learner_id", 1)}`, [adminCountry(req.query), moneyCountry],
     );
-    const rev = await db.one(`SELECT abs(balance_kobo)::bigint AS k FROM ledger_accounts WHERE owner_type='platform' AND kind='training_revenue'`);
+    const rev = await db.one(`SELECT abs(balance_kobo)::bigint AS k FROM ledger_accounts WHERE owner_type='platform' AND kind='training_revenue' AND currency=$1`, [currencyOf(moneyCountry)]);
     return {
+      moneyCountry,
       summary: {
         courses: rows.length, live: rows.filter(live).length, learning: s.learning, completed: s.completed, heldKobo: n(s.held),
         commissionKobo: n(rev?.k), overdue: s.overdue, issues: s.issues, commissionPct: config.training.commissionBps / 100,
@@ -105,7 +109,7 @@ export function trainingOpsRoutes(app: FastifyInstance, db: Db) {
       },
       programs: keep.map((r) => ({
         id: r.id, title: r.title, description: r.description, mode: r.mode, durationWeeks: r.duration_weeks, priceKobo: n(r.price_kobo), seats: r.seats,
-        categoryName: r.category_name, createdAt: r.created_at,
+        categoryName: r.category_name, createdAt: r.created_at, country: r.country,
         active: r.active, adminPaused: r.admin_paused, adminNote: r.admin_note, live: live(r),
         business: { id: r.biz_id, name: r.business, status: r.biz_status, place: `${r.city}, ${r.state}`, owner: { id: r.owner_id, name: r.owner_name, phone: r.owner_phone } },
         learning: r.learning, completed: r.completed, refunded: r.refunded, heldKobo: n(r.held), overdue: r.overdue, issues: r.issues,
@@ -150,7 +154,7 @@ export function trainingOpsRoutes(app: FastifyInstance, db: Db) {
     const b = z.object({ action: z.enum(["refund", "complete"]), reason: Reason }).parse(req.body);
     const r = await db.tx(async (q) => {
       const e = await q.one(
-        `SELECT e.*, p.title, b.owner_id, l.phone AS learner_phone, o.phone AS owner_phone
+        `SELECT e.*, p.title, b.owner_id, l.country, l.phone AS learner_phone, o.phone AS owner_phone
            FROM training_enrollments e JOIN training_programs p ON p.id=e.program_id JOIN businesses b ON b.id=p.business_id
            JOIN users l ON l.id=e.learner_id JOIN users o ON o.id=b.owner_id
           WHERE e.id=$1 FOR UPDATE OF e`,
@@ -178,10 +182,10 @@ export function trainingOpsRoutes(app: FastifyInstance, db: Db) {
     });
     const { e, out, price } = r;
     if (b.action === "refund") {
-      await textUser(db, e.learner_phone, `Hourpay refunded your training "${e.title}"${price ? `: ${naira(price)} is back in your wallet` : ""}. ${support()}`);
+      await textUser(db, e.learner_phone, `Hourpay refunded your training "${e.title}"${price ? `: ${money(price, e.country)} is back in your wallet` : ""}. ${support()}`);
       await textUser(db, e.owner_phone, `Hourpay refunded a learner on "${e.title}": ${b.reason}. ${support()}`);
     } else {
-      await textUser(db, e.owner_phone, `Hourpay marked a learner on "${e.title}" complete${out.paidKobo ? `: ${naira(out.paidKobo)} is in your wallet` : ""}.`);
+      await textUser(db, e.owner_phone, `Hourpay marked a learner on "${e.title}" complete${out.paidKobo ? `: ${money(out.paidKobo, e.country)} is in your wallet` : ""}.`);
       await textUser(db, e.learner_phone, `Your training "${e.title}" is marked complete. Next: get vetted from the Grow tab. ${support()}`);
     }
     return { status: b.action === "refund" ? "refunded" : "completed", ...out };

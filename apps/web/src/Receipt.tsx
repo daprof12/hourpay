@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Loading } from "./Loading";
 import { api, ApiError, naira } from "./api";
 import { useApp } from "./App";
 import { Logo } from "./Logo";
@@ -49,7 +50,7 @@ export function ReceiptSheet({ id, onClose }: { id: string; onClose: () => void 
       <div className="sheet receipt-sheet" role="dialog" aria-modal="true" aria-label="Transaction receipt">
         <div className="handle" />
         {err && <p className="err" role="alert">{err}</p>}
-        {!r && !err && <div className="skeleton-list"><div /><div /></div>}
+        {!r && !err && <Loading as="lines" n={3} />}
         {r && (
           <>
             <article className="receipt" aria-labelledby="receipt-title">

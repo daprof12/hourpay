@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Loading } from "../Loading";
 import { BackButton } from "../Back";
-import { api, ApiError, naira, when } from "../api";
+import { api, ApiError, cachedGet, naira, when } from "../api";
 import { useApp } from "../App";
 import { SkillPicker } from "../Skills";
 import { WalletCheck } from "../PayIn";
@@ -196,7 +197,7 @@ export function ReviewPage() {
   const [r, setR] = useState<Review | null>(null);
   const [err, setErr] = useState("");
   useEffect(() => { api<Review>("GET", `/v1/assessments/${id}/review`).then(setR).catch((e) => setErr((e as ApiError).problem?.title ?? "Couldn't load your result")); }, [id]);
-  if (!r) return <section><BackButton to={`/grow/assessments/${id}`} label="Assessment" /><p className={err ? "err" : "muted"}>{err || "Loading…"}</p></section>;
+  if (!r) return <section><BackButton to={`/grow/assessments/${id}`} label="Assessment" />{err ? <p className="err">{err}</p> : <Loading as="detail" />}</section>;
   const o = r.online, p = r.practical;
   return (
     <section className="stack">
@@ -234,10 +235,9 @@ const STATUS: Record<string, string> = {
   booked: "Practical booked", checked_in: "At the centre", passed: "Passed", failed: "Not passed", cancelled: "Refunded",
 };
 
-let catalogCache: Promise<CatalogItem[]> | null = null;
 const useCatalog = () => {
   const [c, setC] = useState<CatalogItem[]>([]);
-  useEffect(() => { (catalogCache ??= api<CatalogItem[]>("GET", "/v1/vetting/catalog")).then(setC); }, []);
+  useEffect(() => { cachedGet<CatalogItem[]>("/v1/vetting/catalog").then(setC).catch(() => {}); }, []);
   return c;
 };
 
@@ -391,7 +391,7 @@ export function AssessmentPage() {
   const [moving, setMoving] = useState(false);
   const load = () => api<Assessment[]>("GET", "/v1/assessments").then((l) => setA(l.find((x) => x.id === id) ?? null));
   useEffect(() => { load(); }, [id]);
-  if (!a) return <p className="muted">Loading…</p>;
+  if (!a) return <Loading as="detail" />;
 
   const act = async (fn: () => Promise<unknown>) => {
     setBusy(true);

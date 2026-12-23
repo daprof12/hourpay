@@ -1,9 +1,13 @@
 import { useEffect, useState } from "react";
-import { api, ApiError, naira, when } from "../api";
+import { Loading } from "../Loading";
+import { api, ApiError, moneyIn, when } from "../api";
 import { useApp } from "../App";
 import { AdminPage } from "./AdminOps";
 import { Insights } from "./AdminInsights";
 import { CanvaConnection, DesignEditor, type Card, type CustomMedia, type EditorInfo, type Video } from "./DesignEditor";
+
+// Ad spend is Hourpay's own money, kept in naira.
+const naira = moneyIn("NG");
 
 interface Channel {
   platform: string; label: string; media: string; limit: number; connected: boolean; manualOnly: boolean; enabled: boolean; autoPublish: boolean; dailyJobs: boolean; countdown: boolean; postTime: string;
@@ -53,7 +57,7 @@ export function AdminSocial() {
       load();
     } catch (e) { toast((e as ApiError).problem?.title ?? "Couldn't run the autopilot"); } finally { setBusy(false); }
   }
-  if (!o) return <AdminPage title="Social"><p className="muted">Loading…</p></AdminPage>;
+  if (!o) return <AdminPage title="Social"><Loading as="stats" /></AdminPage>;
   const connected = o.channels.filter((c) => c.connected).length;
 
   return (
@@ -143,7 +147,7 @@ function Queue({ overview, onChange }: { overview: Overview; onChange: () => voi
         <TypeFilter types={overview.contentTypes} value={type} onChange={setType} />
         {status === "draft" && posts && posts.length > 1 && <ApproveAll posts={posts} onDone={refresh} />}
       </div>
-      {posts === null && <p className="muted">Loading…</p>}
+      {posts === null && <Loading as="cards" />}
       {posts?.length === 0 && <p className="muted">Nothing here. {status === "draft" ? "Run today's autopilot, generate content above, or create a post." : ""}</p>}
       <div className="social-grid">
         {posts?.map((p) => <PostCard key={p.id} post={p} types={overview.contentTypes} limit={overview.channels.find((c) => c.platform === p.platform)?.limit ?? 5000} ffmpeg={overview.ffmpeg} onChange={refresh} />)}
@@ -300,7 +304,7 @@ function Create({ overview, onDone, initialKey }: { overview: Overview; onDone: 
       )}
       {kind === "job" && (
         <label className="field"><span>Job</span>
-          {jobs === null ? <span className="muted small">Loading jobs…</span> : jobs.length === 0 ? <span className="muted small">No live jobs.</span> : (
+          {jobs === null ? <Loading as="lines" /> : jobs.length === 0 ? <span className="muted small">No live jobs.</span> : (
             <select className="input" value={jobId} onChange={(e) => setJobId(e.target.value)}>{jobs.map((j) => <option key={j.id} value={j.id}>{j.title} · {j.area}</option>)}</select>
           )}
         </label>
@@ -679,7 +683,7 @@ function LibCard({ p, bust, ffmpeg, types, onUse, onQueueAll, onEdit, onPatch }:
       {p.placeholders && p.use === "post" && <p className="banner warn small">Fill in the [bracketed] parts with Edit before you post it.</p>}
       {p.flags.length > 0 && <p className="banner warn small">Brand check: {p.flags.join("; ")}</p>}
       <div className="row wrap">
-        {onQueueAll && p.status !== "archived" && <button className="btn sm primary" disabled={!postable || p.flags.length > 0} title={p.flags.length ? "Fix the brand issues first (Edit in the Kit library)" : undefined} onClick={onQueueAll}>{p.status === "pending" ? "Approve & queue on all platforms" : "Queue on all platforms"}</button>}
+        {onQueueAll && p.status !== "archived" && <button className="btn sm primary" disabled={!postable || p.flags.length > 0} title={p.flags.length ? "Fix the brand issues first (Edit in the Kit library)" : undefined} onClick={onQueueAll}>{p.status === "pending" ? "Approve & queue" : "Queue on all platforms"}</button>}
         {onUse && p.status === "active" && p.use === "post" && <button className="btn sm primary" disabled={p.placeholders} onClick={onUse}>Use</button>}
         {!onQueueAll && p.status === "pending" && <button className="btn sm primary" disabled={p.flags.length > 0} title={p.flags.length ? "Fix the brand issues first (Edit)" : undefined} onClick={() => onPatch({ status: "active" }, "Approved: it's ready to post")}>Approve</button>}
         {onEdit && <button className="btn sm secondary" onClick={onEdit}>Edit</button>}
@@ -742,7 +746,7 @@ function Library({ onUse, ffmpeg, types, aiEnabled }: { onUse: (key: string) => 
             </>}
           </>} />
       )}
-      {!data ? <p className="muted">Loading…</p> : items.length === 0 ? <p className="muted">{status === "pending" ? "Nothing waiting. Generate more above." : "No designs here."}</p> : (
+      {!data ? <Loading as="cards" /> : items.length === 0 ? <p className="muted">{status === "pending" ? "Nothing waiting. Generate more above." : "No designs here."}</p> : (
         <div className="kit-grid">
           {items.map((p) => (
             <LibCard key={p.id} p={p} bust={bust} ffmpeg={ffmpeg} types={types} onUse={() => onUse(p.key)} onPatch={(b, ok) => patch(p.id, b, ok)}

@@ -1,10 +1,13 @@
 import type { FastifyInstance } from "fastify";
+import { rulesFor } from "../lib/rules.js";
 import { notifyRetakesOpen, releaseCentreShares } from "./assessments.js";
 import { openComplaintReviews } from "./integrity.js";
 import { z } from "zod";
 import type { Db, Q } from "../db.js";
 import { config } from "../config.js";
 import { feesOf, JOB_FEES, type Fees } from "../lib/fees.js";
+import { money } from "../lib/money.js";
+import { timeZoneOf } from "../lib/countries.js";
 import { ApiError, bad, bps, conflict, forbidden, haversineM, notFound, randomDigits, rotatingCode, verifyRotatingCode } from "../lib/util.js";
 import { requireUser } from "./auth.js";
 import { hasAfterProof } from "./media.js";
@@ -24,15 +27,15 @@ async function paidNotice(db: Db, r: any) {
   if (!r?.amounts || r.direct || !r.worker_id) return;
   await notify(db, r.worker_id, {
     kind: "payment", ref: `paid:${r.id}`, critical: true, outside: "prefs",
-    title: `₦${Math.round(r.amounts.workerNet / 100).toLocaleString("en-NG")} is in your wallet`,
-    body: `For day ${r.day_index + 1} of "${r.title}". Withdraw to your bank any time.`, link: "/wallet",
+    title: `${money(r.country === "NG" ? Math.round(r.amounts.workerNet / 100) * 100 : r.amounts.workerNet, r.country)} is in your wallet`,
+    body: `For day ${r.day_index + 1} of "${r.title}". Withdraw it any time.`, link: "/wallet",
   });
 }
 
 export async function loadShift(q: Q, shiftId: string, lock = false) {
   const s = await q.one(
     `SELECT s.*, e.worker_id, e.hirer_id, e.rate_kobo, e.hours_per_day, e.pay_type, e.days AS eng_days, e.qr_secret, e.job_id, e.status AS eng_status,
-            j.lat, j.lng, j.payment_rule, j.auto_hours, j.title, j.payment_method, j.work_mode, j.proof_required, c.high_safety, ${JOB_FEES}
+            j.lat, j.lng, j.payment_rule, j.auto_hours, j.title, j.payment_method, j.work_mode, j.proof_required, j.country, c.high_safety, ${JOB_FEES}
        FROM shifts s JOIN engagements e ON e.id=s.engagement_id JOIN jobs j ON j.id=e.job_id JOIN categories c ON c.slug=j.category
       WHERE s.id=$1 ${lock ? "FOR UPDATE OF s" : ""}`,
     [shiftId],
@@ -155,7 +158,7 @@ export function workRoutes(app: FastifyInstance, db: Db) {
     if (s.status !== "scheduled") throw conflict("bad_state", `Shift is ${s.status}`);
     const opensAt = new Date(new Date(s.scheduled_start).getTime() - config.clockInEarlyMin * 60_000);
     if (Date.now() < opensAt.getTime()) {
-      const t = opensAt.toLocaleString("en-NG", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "Africa/Lagos" });
+      const t = opensAt.toLocaleString("en-NG", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false, timeZone: timeZoneOf(s.country) });
       throw conflict("too_early", `This day hasn't started yet. You can clock in from ${t}`, { opensAt: opensAt.toISOString() });
     }
     if (s.work_mode === "remote") {
@@ -169,7 +172,7 @@ export function workRoutes(app: FastifyInstance, db: Db) {
     if (b.lat === undefined || b.lng === undefined) throw bad("Turn on location to clock in at the job");
     const { lat, lng } = b as { lat: number; lng: number };
     const dist = haversineM(lat, lng, s.lat, s.lng);
-    if (dist > config.geofenceM + Math.min(b.accuracyM, 50)) {
+    if (dist > rulesFor(s.country).geofenceM + Math.min(b.accuracyM, 50)) {
       throw new ApiError(422, "outside_geofence", `You're about ${Math.round(dist)} m from the job. Move closer to clock in`, { distanceM: Math.round(dist) });
     }
     const prior = await db.one(
