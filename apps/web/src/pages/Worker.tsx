@@ -147,7 +147,7 @@ export function Feed() {
         {bar}
       </div>
       {me && me.skills.length === 0 && (
-        <p className="banner info">Add your skills and hourly rate in <Link to="/me">Me</Link> to get matched to jobs in your trade.</p>
+        <p className="banner info">Add your skills and hourly rate in <Link to="/me">My Profile</Link> to get matched to jobs in your trade.</p>
       )}
       <PausedBanner />
       {needed}

@@ -22,7 +22,7 @@ const PARTS: [keyof Trust["parts"], string, number, string][] = [
   ["repeat", "Repeat work", 10, "2 points for each repeat booking with the same person, up to 5"],
 ];
 
-/** Me → Verification & trust: the three levels, what's left to do, and how the trust score is made up. */
+/** My Profile → Verification & trust: the three levels, what's left to do, and how the trust score is made up. */
 export function VerificationCard({ onChange }: { onChange?: () => void }) {
   const { toast, me } = useApp();
   const [v, setV] = useState<V | null>(null);

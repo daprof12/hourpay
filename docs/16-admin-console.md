@@ -1,6 +1,6 @@
 # 16 · Admin console: its own area, and every admin flow
 
-The admin console is a **separate area at `/admin`**. It has its own layout (dark top bar and sidebar on desktop, a slide-in menu on phones) and never uses the worker/hirer bottom bar. Staff open it from **Me → Admin console**, or go straight to `/admin`; **Open app** goes back. Anyone who isn't staff sees "Admins only".
+The admin console is a **separate area at `/admin`**. It has its own layout (dark top bar and sidebar on desktop, a slide-in menu on phones) and never uses the worker/hirer bottom bar. Staff open it from **My Profile → Admin console**, or go straight to `/admin`; **Open app** goes back. Anyone who isn't staff sees "Admins only".
 
 The sidebar groups the pages and shows live counts, refreshed every 30 seconds. A count turns red when something urgent is waiting (an SOS, safety words on WhatsApp, a disputed payment). On phones a red dot on the menu button shows the same thing.
 
@@ -43,7 +43,7 @@ The sidebar groups the pages and shows live counts, refreshed every 30 seconds. 
 ## Support WhatsApp number
 
 **0813 377 4698** (`+2348133774698`) is the default for `SUPPORT_WHATSAPP_NUMBER`. It appears in:
-- Me → Help
+- My Profile → Help
 - the login screen
 - the suspended-account notice
 - every SMS listed above

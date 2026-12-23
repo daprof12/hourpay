@@ -103,7 +103,7 @@ CLOSE: "May we present the platform to your team, and propose a three-month pilo
   { key: "app_finish_verification", channel: "whatsapp", audience: "app", name: "App · finish NIN verification",
     body: `You're one step from paid shifts near you: check your NIN in the Hourpay app and you can take jobs from day one. #EverySkillPays` },
   { key: "app_add_skill", channel: "whatsapp", audience: "app", name: "App · add your first skill",
-    body: `Your skill is your CV. Add it with your hourly rate in Hourpay (Me → Skills) and jobs in your trade come to you first.` },
+    body: `Your skill is your CV. Add it with your hourly rate in Hourpay (My Profile → Skills) and jobs in your trade come to you first.` },
   { key: "app_first_shift", channel: "whatsapp", audience: "app", name: "App · take your first shift",
     body: `Experience shouldn't need experience. Start with one paid shift near you: open Hourpay → Jobs, and turn on alerts so new shifts in your skills find you.` },
   { key: "app_get_vetted", channel: "whatsapp", audience: "app", name: "App · get vetted",

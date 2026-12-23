@@ -8,7 +8,7 @@ Every user gets a shareable profile link as soon as they set their name (older a
 
 **Never on the page:** phone number, NIN, exact location, wallet or job addresses.
 
-**Privacy controls (Me → Profile & portfolio):**
+**Privacy controls (My Profile → Profile & portfolio):**
 - *Public profile*: on by default. When it's off the link returns "not found", and the person is not linked from Market pulse or Nearby workers.
 - *Show my full name*: off by default, so the page shows "Tunde B.".
 - *Show how much I've earned*: on by default. Off hides the total and per-job earnings from everyone but the worker.
@@ -36,7 +36,7 @@ A worker's portfolio is **built only from work done and paid on Hourpay**. Nobod
 - Phone numbers in comments are replaced with "[number removed]".
 - Admins can **hide** an abusive, false or off-topic review with a reason (never just because it's negative). A hidden review stops counting and disappears from the profile but is kept. See [doc 16](16-admin-console.md).
 
-**Where ratings appear:** the public profile, Me → Profile (a preview), job tickets (hirer rating), the offers list and Nearby workers (worker rating and jobs done).
+**Where ratings appear:** the public profile, My Profile → Profile (a preview), job tickets (hirer rating), the offers list and Nearby workers (worker rating and jobs done).
 
 ## 2a. Trust score and verification levels
 
@@ -49,11 +49,11 @@ A worker's portfolio is **built only from work done and paid on Hourpay**. Nobod
 | Reliability | 20 | approved shifts ÷ (approved + no-shows + shifts you cancelled); none yet = 10 |
 | Repeat work | 10 | 2 per repeat booking with the same person, up to 5 |
 
-Users see their own breakdown in Me → Verification & trust.
+Users see their own breakdown in My Profile → Verification & trust.
 
 **Paying on cash and transfer jobs.** On a hirer's cash or transfer jobs, workers also see **"Paid workers on time X of Y"**: days the worker confirmed being paid without a report, out of days settled or confirmed unpaid by support. Two confirmed "I wasn't paid" reports and the hirer can only pay through the wallet (`cashRecordFor` in `modules/cash.ts`; see docs/02 §3.4).
 
-**Verification levels** (Me → Verification & trust, `modules/verification.ts`):
+**Verification levels** (My Profile → Verification & trust, `modules/verification.ts`):
 
 | Level | Needs | Badge |
 |---|---|---|
@@ -63,7 +63,7 @@ Users see their own breakdown in Me → Verification & trust.
 
 Guarantors can't be the user's own number; each can vouch once per person; pending ones can be removed. The address is never shown to anyone. *Production TODO:* bank-name lookup via the payout provider and an optional background check at Level 3. Workers can filter the feed by "Verified+ hirers".
 
-**Verified+ is required for high-safety jobs** (categories with `high_safety`: cleaner, nanny, caregiver, driver, security guard, home tutor), as the PRD asks. The API refuses an offer from a worker below Level 3 (403 `verified_plus_required`), and checks again when an offer is accepted (by either side, before the hirer's face check), so an offer made before a worker's level dropped can't turn into a booking. Job tickets and job detail say "Verified+ workers only"; a worker below Level 3 sees a "Get Verified+" button that opens Me → Verification instead of Accept/Counter. Hirers are told at posting time, and an offer from a worker who isn't Verified+ shows without an Accept button. Set `VERIFIED_PLUS_FOR_HIGH_SAFETY=false` to switch it off (for example while the guarantor pool is small at launch).
+**Verified+ is required for high-safety jobs** (categories with `high_safety`: cleaner, nanny, caregiver, driver, security guard, home tutor), as the PRD asks. The API refuses an offer from a worker below Level 3 (403 `verified_plus_required`), and checks again when an offer is accepted (by either side, before the hirer's face check), so an offer made before a worker's level dropped can't turn into a booking. Job tickets and job detail say "Verified+ workers only"; a worker below Level 3 sees a "Get Verified+" button that opens My Profile → Verification instead of Accept/Counter. Hirers are told at posting time, and an offer from a worker who isn't Verified+ shows without an Accept button. Set `VERIFIED_PLUS_FOR_HIGH_SAFETY=false` to switch it off (for example while the guarantor pool is small at launch).
 
 ## 3. Business pages (`/b/<id>`)
 
@@ -95,7 +95,7 @@ Either way, workers with that skill then get matched and the jobs count in Marke
 ## 5. Skill search (autocomplete)
 
 Every place you pick a skill now uses the same type-to-search box:
-- Me → add skill
+- My Profile → add skill
 - Post a job
 - Nearby workers
 - Learn a skill

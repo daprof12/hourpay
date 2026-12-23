@@ -86,7 +86,7 @@ Same example as §3.3, one day: ₦12,000 of work. The hirer transfers ₦1,200 
 **Guardrails:**
 - Cash and transfer are for days of up to **₦50,000** per worker . Bigger days go through the wallet.
 - Days are paid daily: there's no auto-pay rule.
-- Workers opt in (Me → Payments) and can filter the feed by "Escrow-protected" or "Cash or transfer".
+- Workers opt in (My Profile → Payments) and can filter the feed by "Escrow-protected" or "Cash or transfer".
 - Each hirer's cash jobs show a **"Paid workers on time X of Y"** record. If support confirms **two** "I wasn't paid" reports, the hirer can only pay through the wallet.
 
 In the ledger, a worker's debt is a `commission_due` account allowed to go negative, and the matching revenue is booked to `fee_revenue` when the day is settled. Admins see everyone who owes money in Admin → Payouts & ledger.

@@ -25,7 +25,7 @@ export function WhatsAppAsk() {
   return (
     <section className="card stack wa-ask" aria-labelledby="wa-ask-title">
       <h2 id="wa-ask-title">Get job alerts and updates on WhatsApp?</h2>
-      <p className="muted small">We'll message {me?.phone ? me.phone.replace(/^\+234/, "0") : "your number"}. You can change this any time in Me, under Notifications.</p>
+      <p className="muted small">We'll message {me?.phone ? me.phone.replace(/^\+234/, "0") : "your number"}. You can change this any time in My Profile, under Notifications.</p>
       <div className="row wrap">
         <button className="btn whatsapp" disabled={busy} onClick={() => answer(true)}>Yes, use WhatsApp</button>
         <button className="btn secondary" disabled={busy} onClick={() => answer(false)}>No thanks</button>

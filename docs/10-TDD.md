@@ -253,7 +253,7 @@ Weights are versioned (`trust_weights_v`). "New" label until 3 completed engagem
 
 Code: `apps/api/src/modules/safety.ts`, migration `009_safety_contacts.sql`; web `Safety.tsx` (HoldSos, Safety contacts card, tracking page) and `pages/Shift.tsx`.
 
-- **Safety contacts.** Up to 3 per user (Me → Safety contacts), Nigerian mobiles only, not the user's own number, no duplicates. The contact gets an SMS when added. `GET/POST /v1/me/safety-contacts`, `DELETE /v1/me/safety-contacts/:id`.
+- **Safety contacts.** Up to 3 per user (My Profile → Safety contacts), Nigerian mobiles only, not the user's own number, no duplicates. The contact gets an SMS when added. `GET/POST /v1/me/safety-contacts`, `DELETE /v1/me/safety-contacts/:id`.
 - **When contacts are texted** (`notifyContacts`, never blocks the action if SMS fails):
 
   | Event | Text |

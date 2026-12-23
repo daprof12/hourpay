@@ -139,7 +139,7 @@ export function AlertSettings({ inline = false }: { inline?: boolean }) {
         <div className="row-between"><h2>Auto-apply</h2>{p.autoApply && <span className="stamp approved">On</span>}</div>
         <p className="muted small">When a new job matches your rules, Hourpay sends an offer at the posted rate for you, then tells you. The hirer still chooses, and you can withdraw any time before they accept.</p>
         {me && me.skills.length === 0 ? (
-          <p className="banner info">Add a skill and your hourly rate in <Link to="/me">Me</Link> first. Auto-apply only works for jobs in your skills.</p>
+          <p className="banner info">Add a skill and your hourly rate in <Link to="/me">My Profile</Link> first. Auto-apply only works for jobs in your skills.</p>
         ) : (
           <>
             <Toggle label="Apply for me automatically" checked={p.autoApply} onChange={(v) => set({ autoApply: v })} hint="For new jobs from now on." />

@@ -94,7 +94,7 @@ export function Me() {
       </div>
       {!me.avatarUrl && <p className="small muted">Add a clear photo of your face so people you work with recognise you at the door. It's shown on your profile and offers; your ID checks use the live face check, not this photo.</p>}
 
-      <div className="me-tabs" ref={tabBar} role="tablist" aria-label="Me">
+      <div className="me-tabs" ref={tabBar} role="tablist" aria-label="My Profile">
         {TABS.map((t) => <button key={t.id} role="tab" aria-selected={tab === t.id} onClick={() => go(t.id)}>{t.label}</button>)}
       </div>
 

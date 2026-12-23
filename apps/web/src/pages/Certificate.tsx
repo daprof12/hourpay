@@ -122,7 +122,7 @@ export function CertificatePage() {
   );
 }
 
-/** Me → Certificates: one per vetted skill, to view, share or save as PDF. */
+/** My Profile → Certificates: one per vetted skill, to view, share or save as PDF. */
 export function MyCertificates() {
   const { toast } = useApp();
   const [list, setList] = useState<Certificate[] | null>(null);

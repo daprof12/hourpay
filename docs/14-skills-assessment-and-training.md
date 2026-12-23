@@ -80,7 +80,7 @@ Settings: `vetting.checkinEarlyMin` (60), `rescheduleLimit` (2), `rescheduleCuto
 
 ## 3a. Certificates: view, share, save as PDF
 
-Every Vetted badge comes with a **certificate**, one per worker per trade, listed under **Me → Certificates**. The worker can **View** it, **Share** it (the phone's share sheet, WhatsApp first) and **Save PDF** (a print layout of A4, no PDF library).
+Every Vetted badge comes with a **certificate**, one per worker per trade, listed under **My Profile → Certificates**. The worker can **View** it, **Share** it (the phone's share sheet, WhatsApp first) and **Save PDF** (a print layout of A4, no PDF library).
 
 - **The certificate is a page we host**, at `/v/<number>` (e.g. `/v/HP-ELE-7K3Q9`), with a QR code that opens it. Anyone can check it without logging in, and the page shows **Valid**, **Expired** or **Revoked** at the top. A doctored printout or screenshot still points to the real page, so forgery doesn't work.
 - **What it shows:** full name (it's an identity credential the worker chooses to share), the trade, how they were vetted (online test, practical, both, or a trade qualification checked by staff), the centre for a practical, first issued, renewed, valid until, and identity level (ID verified or Verified+).

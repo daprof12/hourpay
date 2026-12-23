@@ -64,7 +64,7 @@ export function HoldSos({ shiftId, compact }: { shiftId?: string; compact?: bool
 
 interface Contact { id: string; name: string; phone: string; relation: string | null }
 
-/** Me → Safety contacts: up to 3 people who get a text when a shift starts and ends, and straight away on SOS. */
+/** My Profile → Safety contacts: up to 3 people who get a text when a shift starts and ends, and straight away on SOS. */
 export function SafetyContactsCard() {
   const { toast } = useApp();
   const [list, setList] = useState<Contact[] | null>(null);

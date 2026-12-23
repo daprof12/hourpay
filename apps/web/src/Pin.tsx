@@ -239,7 +239,7 @@ export function PinHost() {
   );
 }
 
-/* ───────────── Me → Settings → Security ───────────── */
+/* ───────────── My Profile → Settings → Security ───────────── */
 
 interface Bio { id: string; label: string; createdAt: string; lastUsedAt: string | null; thisDevice: boolean }
 

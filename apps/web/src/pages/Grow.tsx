@@ -304,7 +304,7 @@ function Vetting() {
         <p>Hirers trust a <b>Vetted</b> badge: it means Hourpay confirmed your identity with a live face check and you passed a skills test{""}
           {" "}online, in person at an approved centre, or both. Vetted workers show first and can take "vetted only" jobs.</p>
       </div>
-      {me.skills.length === 0 && <p className="banner info">Add your trades in <Link to="/me">Me</Link> first. You can get vetted in each one.</p>}
+      {me.skills.length === 0 && <p className="banner info">Add your trades in <Link to="/me">My Profile</Link> first. You can get vetted in each one.</p>}
       <ul className="vet-list">
         {me.skills.map((s) => {
           const info = catalog.find((c) => c.category === s.category);

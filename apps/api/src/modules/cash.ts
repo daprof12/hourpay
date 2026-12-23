@@ -95,7 +95,7 @@ export async function debtOf(q: Q, userId: string) {
 export async function requireDirectOk(q: Q, workerId: string, forHirer = false) {
   const d = await debtOf(q, workerId);
   if (!d.acceptsCash) {
-    throw conflict("cash_opt_in", forHirer ? "This worker doesn't take cash or transfer jobs" : "Turn on cash and transfer jobs in Me → Payments first", {});
+    throw conflict("cash_opt_in", forHirer ? "This worker doesn't take cash or transfer jobs" : "Turn on cash and transfer jobs in My Profile → Payments first", {});
   }
   if (d.blocked) {
     throw conflict("commission_due", forHirer

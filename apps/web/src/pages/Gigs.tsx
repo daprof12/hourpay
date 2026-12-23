@@ -224,7 +224,7 @@ export function MyGigs() {
     <section>
       <div className="page-head"><h2>My gigs</h2>{!open && !!me?.skills.length && <button className="btn primary" onClick={() => start()}>List a gig</button>}</div>
       <p className="muted">A gig is a ready-made offer hirers can book in one step, like "I'll design your logo: ₦25,000 in 3 days". Booked gigs arrive as direct hires, paid through escrow.</p>
-      {!me?.skills.length && <p className="banner info">Add your skills in <Link to="/me?tab=skills">Me → Skills</Link> first. Gigs are listed under your skills.</p>}
+      {!me?.skills.length && <p className="banner info">Add your skills in <Link to="/me?tab=skills">My Profile → Skills</Link> first. Gigs are listed under your skills.</p>}
       {open && (
         <div className="card stack">
           <SkillPicker label="Skill" options={options} value={f.category} onChange={(c) => setF({ ...f, category: c })} />

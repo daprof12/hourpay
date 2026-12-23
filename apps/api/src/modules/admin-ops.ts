@@ -127,7 +127,7 @@ export function adminOpsRoutes(app: FastifyInstance, db: Db) {
       await q.query(`UPDATE users SET avatar_at=NULL WHERE id=$1`, [id]);
       await audit(q, req.user!.id, "user.avatar_remove", id, { reason: b.reason });
     });
-    await textUser(db, u.phone, "Hourpay removed your profile photo because it didn't meet our rules. You can add a clear photo of yourself in Me.");
+    await textUser(db, u.phone, "Hourpay removed your profile photo because it didn't meet our rules. You can add a clear photo of yourself in My Profile.");
     return { ok: true };
   });
 

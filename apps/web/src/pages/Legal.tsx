@@ -124,7 +124,7 @@ export function PrivacyPage() {
       <p>Face-check records: 30 days, or 90 if you choose (we don't keep the camera images after the check). Financial records: as long as the law requires. Account data: while your account is open, then deleted or anonymised within a reasonable time unless we must keep it for a dispute, fraud or legal reason.</p>
 
       <h2>5. Your rights</h2>
-      <p>You can ask to see, correct or delete your data, to get a copy, to object to or limit how we use it, and to withdraw consent (for example to marketing, in Me → Notifications). Contact us using the details below; we answer within the time the law sets. You can also complain to the Nigeria Data Protection Commission (NDPC).</p>
+      <p>You can ask to see, correct or delete your data, to get a copy, to object to or limit how we use it, and to withdraw consent (for example to marketing, in My Profile → Notifications). Contact us using the details below; we answer within the time the law sets. You can also complain to the Nigeria Data Protection Commission (NDPC).</p>
 
       <h2>6. Security</h2>
       <p>We encrypt data in transit, encrypt your NIN at rest, limit staff access to what their job needs, record staff actions in an audit log, and ask for face checks before sensitive actions. No system is perfect: if a breach puts you at risk, we will tell you and the NDPC as the law requires.</p>

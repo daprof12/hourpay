@@ -50,7 +50,7 @@ export function PausedBanner() {
   );
 }
 
-/** The full editor, at the top of Me → Notifications. */
+/** The full editor, at the top of My Profile → Notifications. */
 export function AvailabilityCard() {
   const { toast } = useApp();
   const [a, setA] = useAvailability();

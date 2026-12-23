@@ -121,7 +121,7 @@ const JOB_SELECT = `SELECT j.*, CASE WHEN j.category='custom' THEN j.custom_skil
 export const needsVerifiedPlus = (highSafety: boolean, workerLevel: number) => config.verifiedPlusForHighSafety && highSafety && workerLevel < 3;
 const verifiedPlusError = (forHirer: boolean) => new ApiError(403, "verified_plus_required", forHirer
   ? "This worker isn't Verified+ yet. Home, family and driving jobs need a worker with two confirmed guarantors"
-  : "Home, family and driving jobs need Verified+. Add two guarantors in Me → Verification & trust, then come back", {});
+  : "Home, family and driving jobs need Verified+. Add two guarantors in My Profile → Verification & trust, then come back", {});
 
 /**
  * A worker's offer on a listed job: at the posted rate (rateKobo omitted) or their counter. Used by the Apply button

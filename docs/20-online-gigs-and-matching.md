@@ -307,7 +307,7 @@ Code: `apps/api/src/modules/availability.ts`, `ranking.ts` (`pickForAlerts`, `of
   clash. The worker hears what they're booked for; a hirer only hears that the worker is busy then. Once someone is
   booked, their other pending offers for the same time are withdrawn and those hirers are told. The feed marks jobs at a
   booked time ("Clashes with your booking on …") and sinks them; the job page says so before they apply.
-- **Availability (the worker's choice).** Me → Notifications → Availability: pause today, for some days, or until
+- **Availability (the worker's choice).** My Profile → Notifications → Availability: pause today, for some days, or until
   turned back on; optional weekly working hours; most hours a day. Job alerts and auto-apply follow it. Applying by
   hand is always allowed.
 - **Who hears about a new job.** Only workers free to take it. Ranked by `matchScore`; workers within 5 points of each

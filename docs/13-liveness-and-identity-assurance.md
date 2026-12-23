@@ -169,7 +169,7 @@ Biometric data is **sensitive personal data** under the Nigeria Data Protection 
 | Retention | Routine checks: **30 days**. Clock-in captures for high-safety categories: **90 days** (so a household can report an incident to the police with proof of who was there). Under dispute or incident: legal hold. Templates are **not** stored by Hourpay. Providers are contractually barred from reuse or training without consent |
 | Access | Hirer sees the worker's arrival selfie **only during the handshake and for 24 h after**, and can't download it. Admin access is purpose-bound and logged |
 | Cross-border | Prefer providers processing in Nigeria/Africa. Otherwise apply the NDPA transfer safeguards |
-| User rights | Users can view their verification history (time, reason, result) in **Me → Verification → Activity** |
+| User rights | Users can view their verification history (time, reason, result) in **My Profile → Verification → Activity** |
 
 ---
 

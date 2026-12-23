@@ -4,7 +4,7 @@ import "../../../design-system/tokens.css";
 import "./app.css";
 import { App } from "./App";
 
-// Theme follows the OS unless the user picked one in Me → Appearance.
+// Theme follows the OS unless the user picked one in My Profile → Appearance.
 const saved = localStorage.getItem("hp.theme");
 if (saved === "light" || saved === "dark") document.documentElement.setAttribute("data-theme", saved);
 

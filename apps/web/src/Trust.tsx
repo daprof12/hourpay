@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 
 export interface TrustChipData { score: number; rehired: number; level: number }
 
-/** "Trust 87 · Rehired 11×", with Verified+ for Level 3. The score is earned on Hourpay (see Me → Verification). */
+/** "Trust 87 · Rehired 11×", with Verified+ for Level 3. The score is earned on Hourpay (see My Profile → Verification). */
 export function TrustChip({ t, rating, reviews }: { t: TrustChipData | null | undefined; rating?: number | null; reviews?: number }) {
   if (!t) return null;
   const tone = t.score >= 80 ? "high" : t.score >= 60 ? "mid" : "low";

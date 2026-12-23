@@ -46,7 +46,7 @@ export async function shareLink(url: string, title: string, toast: (m: string) =
   }
 }
 
-/** Me → Profile: public page details, share link, and a preview of the earned portfolio. */
+/** My Profile → Profile: public page details, share link, and a preview of the earned portfolio. */
 export function ProfileEditor() {
   const { me, reload, toast } = useApp();
   const [p, setP] = useState<MyProfile | null>(null);

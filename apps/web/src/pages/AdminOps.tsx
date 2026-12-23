@@ -847,7 +847,7 @@ function SettingsCard({ title, fields, edit, onSaved, note, children }: {
 }
 
 const SUPPORT_FIELDS: SettingSpec[] = [
-  { key: "support.whatsappNumber", label: "WhatsApp number", kind: "phone", hint: "Shown under Me → Help, on the login screen and in SMS about suspensions, disputes and removed jobs." },
+  { key: "support.whatsappNumber", label: "WhatsApp number", kind: "phone", hint: "Shown under My Profile → Help, on the login screen and in SMS about suspensions, disputes and removed jobs." },
 ];
 const FEE_FIELDS: SettingSpec[] = [
   { key: "fees.employerPct", label: "Hirer fee", kind: "pct", show: (v) => `${v}% on top of pay` },

@@ -144,7 +144,7 @@ function Shell({ children }: { children: ReactNode }) {
     { to: "/work", label: "Work", icon: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2" },
     { to: "/grow", label: "Grow", icon: "M12 20V10M12 10c0-4 3-6 7-6 0 4-3 6-7 6zM12 13c0-3-2-5-6-5 0 3 2 5 6 5" },
     { to: "/wallet", label: "Wallet", icon: "M3 6h18v13H3zM16 12h2" },
-    { to: "/me", label: "Me", icon: "M5 4h14v16H5zM12 7a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM8 17c1-2 7-2 8 0" },
+    { to: "/me", label: "My Profile", icon: "M5 4h14v16H5zM12 7a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM8 17c1-2 7-2 8 0" },
   ];
   const hireNav = [
     { to: "/hire", label: "My jobs", icon: "M3 7h18v13H3zM8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" },
@@ -173,7 +173,7 @@ function Shell({ children }: { children: ReactNode }) {
             {n.to === "/hire" && waiting > 0 && <b className="nav-badge" aria-label={`${waiting} offer${waiting === 1 ? "" : "s"} to answer`}>{waiting > 9 ? "9+" : waiting}</b>}
           </NavLink>
         ))}
-        {mode === "hire" && <NavLink to="/me"><svg viewBox="0 0 24 24" aria-hidden="true"><path d={workNav[4].icon} /></svg><span>Me</span></NavLink>}
+        {mode === "hire" && <NavLink to="/me"><svg viewBox="0 0 24 24" aria-hidden="true"><path d={workNav[4].icon} /></svg><span>My Profile</span></NavLink>}
       </nav>
       <main className="content">
         {(loc.pathname === "/jobs" || loc.pathname === "/hire") && <WhatsAppAsk />}
