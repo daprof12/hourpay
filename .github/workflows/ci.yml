@@ -16,6 +16,7 @@ jobs:
         with: { node-version: 26, cache: npm }
       - run: npm ci
       - run: npm run typecheck
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg # without it the video tests are skipped
       - run: npm test
       - run: npm run build -w @hourpay/web
       - run: npm run check:cloudflare

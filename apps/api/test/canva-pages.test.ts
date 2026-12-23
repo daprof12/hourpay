@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { cardSvg, type Format } from "../src/modules/social/cards.js";
+import { cardSvg, hasFfmpeg, type Format } from "../src/modules/social/cards.js";
 import { imagePages, segments, videoPages } from "../src/modules/social/canva-pages.js";
 import { KIT_DESIGNS, KIT_POSTS } from "../src/modules/social/kit.js";
 import { readSvg, toPptx, unknownShapes } from "../src/modules/social/pptx.js";
 
+const ffmpeg = await hasFfmpeg(); // the page-length clips are made with it
 const cards: any[] = [...KIT_POSTS, ...KIT_DESIGNS].map((k: any) => k.card).filter(Boolean);
 const texts = (items: any[]): any[] => items.flatMap((i) => (i.k === "group" ? texts(i.items) : i.k === "text" ? [i] : []));
 const said = (svg: string) => svg.replace(/<!--[\s\S]*?-->/g, "").replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#(\d+);/g, (_m, n) => String.fromCodePoint(Number(n))).replace(/\s+/g, "");
@@ -36,7 +37,7 @@ describe("designs as separate elements for Canva", () => {
     expect(s.reduce((n, x) => n + x.seconds, 0)).toBe(7);
   });
 
-  it("gives each page its own length, and fades only between clips that fade", async () => {
+  it.runIf(ffmpeg)("gives each page its own length, and fades only between clips that fade", async () => {
     const p = await videoPages({ frames: [{ text: "One", seconds: 1, transition: "fade" }, { text: "Two", seconds: 0.5 }, { use: "design", seconds: 0.5 }] } as any, cards.find((c) => c.template === "ad"));
     expect(p.map((x) => !!x.fade)).toEqual([false, true, false]);
     expect(p.map((x) => x.clips!.map((c) => c.name))).toEqual([["Page length"], ["Page length"], ["Page length"]]);
