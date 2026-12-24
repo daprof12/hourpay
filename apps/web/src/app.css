@@ -389,7 +389,14 @@ a.tile:hover { border-color: var(--brand); }
 .admin-tag { display: inline-flex; align-items: center; margin-left: var(--space-2); padding: 1px 8px; border-radius: var(--radius-full); background: var(--accent); color: var(--text-on-accent); font-family: var(--font-mono); font-size: 11px; font-weight: var(--weight-bold); text-transform: uppercase; letter-spacing: 0.06em; vertical-align: middle; }
 .admin-tag.sm { font-size: 10px; padding: 0 6px; background: var(--bg-sunken); color: var(--text-secondary); }
 .admin-top-right { margin-left: auto; display: flex; align-items: center; gap: var(--space-3); }
-.admin-who { color: color-mix(in srgb, var(--text-inverse) 70%, transparent); }
+.admin-top .logo { flex: none; } /* on a phone the country box gives way, not the logo */
+.admin-top-right, .admin-country { min-width: 0; }
+.admin-account { flex: none; }
+@media (max-width: 480px) { .admin-top .admin-tag { display: none; } }
+.admin-account .avatar-btn { display: block; }
+.admin-account .avatar { width: 36px; height: 36px; font-size: var(--text-sm); }
+.admin-account .avatar-btn::after { content: ""; position: absolute; inset: -4px; } /* a 44px target */
+.admin-account-who { display: grid; margin: 0 0 4px; padding: 8px 12px 10px; border-bottom: 1px solid var(--line-subtle); color: var(--text-primary); font-size: var(--text-sm); }
 .admin-menu { position: relative; display: grid; place-items: center; width: 40px; height: 40px; margin-left: calc(-1 * var(--space-2)); border: 0; border-radius: var(--radius-md); background: transparent; color: inherit; cursor: pointer; }
 .admin-menu svg, .admin-nav svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 .admin-dot { position: absolute; top: 8px; right: 8px; width: 9px; height: 9px; border-radius: 50%; background: var(--danger); box-shadow: 0 0 0 2px var(--bg-inverse); }
@@ -432,7 +439,6 @@ a.tile:hover { border-color: var(--brand); }
   .admin-main { padding: var(--space-6) var(--space-8); width: 100%; }
   .admin-cols { grid-template-columns: 1.4fr 1fr; }
 }
-@media (max-width: 520px) { .admin-who { display: none; } }
 .seg.nocap button { text-transform: none; }
 .admin-nav { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--text-inverse) 25%, transparent) transparent; }
 
@@ -1108,4 +1114,4 @@ img.avatar.photo { object-fit: cover; background: var(--bg-sunken); padding: 0; 
 .country-chip:focus-within { outline: 2px solid var(--brand); outline-offset: 2px; }
 .admin-country { width: auto; max-width: 180px; min-height: 36px; padding-block: 0; }
 .admin-scope { margin: 0 0 var(--space-4); }
-@media (max-width: 640px) { .admin-country { max-width: 142px; padding-inline: var(--space-2); } .admin-top .admin-who { display: none; } }
+@media (max-width: 640px) { .admin-country { max-width: 142px; padding-inline: var(--space-2); } }

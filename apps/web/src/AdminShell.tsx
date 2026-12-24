@@ -1,5 +1,6 @@
-import { createContext, Suspense, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, Suspense, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, Navigate, NavLink, useLocation } from "react-router-dom";
+import { Avatar } from "./Avatar";
 import { Loading } from "./Loading";
 import { api, getAdminCountry, isLoggedIn, setAdminCountry } from "./api";
 import { useCountries } from "./Country";
@@ -70,6 +71,41 @@ export const ADMIN_NAV: { title: string; items: Item[] }[] = [
 /** Pages about Hourpay as a whole: the country filter doesn't change what they show. */
 const EVERYWHERE = /^\/admin\/(countries|skills|questions|audit|social|crm)(\/|$)/;
 
+/** The signed-in staff member's photo or initials. Tap for who's signed in, the app and signing out. */
+function AccountMenu() {
+  const { me, logout } = useApp();
+  const [open, setOpen] = useState(false);
+  const wrap = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const { pathname } = useLocation();
+  useEffect(() => setOpen(false), [pathname]);
+  useEffect(() => {
+    if (!open) return;
+    const outside = (e: Event) => { if (!wrap.current?.contains(e.target as Node)) setOpen(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") { setOpen(false); button.current?.focus(); } };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("focusin", outside);
+    document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("pointerdown", outside); document.removeEventListener("focusin", outside); document.removeEventListener("keydown", esc); };
+  }, [open]);
+  if (!me) return null;
+  return (
+    <div className="menu-wrap admin-account" ref={wrap}>
+      <button ref={button} type="button" className="avatar-btn" aria-label="Your account" aria-expanded={open} aria-controls="admin-account-menu" onClick={() => setOpen(!open)}>
+        <Avatar name={me.name ?? "Admin"} url={me.avatarUrl} />
+      </button>
+      {open && (
+        <div className="menu" id="admin-account-menu">
+          <p className="admin-account-who"><b>{me.name ?? "Admin"}</b><span className="small muted">{me.phone}</span></p>
+          <Link to="/me">My Profile</Link>
+          <Link to="/jobs">Open app</Link>
+          <button type="button" onClick={logout}>Log out</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** The admin area: its own layout and navigation, separate from the worker/hirer app and its bottom bar. */
 export function AdminShell({ children }: { children: ReactNode }) {
   const { me, logout } = useApp();
@@ -120,8 +156,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
               {country && !list && <option value={country}>{country}</option>}
               {list?.map((c) => <option key={c.code} value={c.code}>{c.name}</option>)}
             </select>
-            <span className="small muted admin-who">{me.name ?? me.phone}</span>
-            <Link className="btn ghost sm on-dark" to="/jobs">Open app</Link>
+            <AccountMenu />
           </div>
         </header>
         <nav className={`admin-nav ${open ? "open" : ""}`} aria-label="Admin">
