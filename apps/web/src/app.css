@@ -143,7 +143,7 @@ input[type="range"] { accent-color: var(--brand); }
 .sk-row > span, .sk-field { display: flex; flex-direction: column; gap: 8px; }
 .sk-ends { display: flex; justify-content: space-between; align-items: center; margin-top: var(--space-2); }
 .sk-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: var(--space-3); }
-.clock { display: block; }
+.clock { display: block; opacity: 1; } /* index.html hides its clock until this loads */
 .clock-face { fill: #f9f1de; stroke: #1b432c; stroke-width: 7.1; }
 .clock-mark { stroke: #1b432c; animation: clock-mark 2.4s infinite linear; }
 .clock-hour, .clock-minute { stroke: #e09c2e; stroke-width: 3.5; transform-box: view-box; transform-origin: 50% 50%; animation: clock-turn 2.4s infinite linear; }
